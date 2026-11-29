@@ -31,6 +31,7 @@ mod integrations;
 mod pages;
 mod shortcuts_settings_view;
 mod sticky_settings_view;
+mod ticktick;
 mod updates;
 
 const ROW_HEIGHT: f32 = 40.;
@@ -204,6 +205,17 @@ struct SyncSettingsState {
     dirty: bool,
 }
 
+/// Settings → Integrations → TickTick: the developer app's credentials, the import state, and
+/// the running connect/import task.
+struct TickTickSettingsState {
+    client_id: Entity<TextInput>,
+    client_secret: Entity<TextInput>,
+    connected: bool,
+    busy: bool,
+    status: Option<(String, bool)>,
+    task: Option<Task<()>>,
+}
+
 struct SubscriptionSettingsState {
     form: Option<(Option<Id>, Option<String>)>,
     name: Entity<TextInput>,
@@ -259,6 +271,7 @@ pub struct SettingsWindow {
     release_notes: Option<Rc<ReleaseNotes>>,
     cloud: cloud_page::CloudSettingsState,
     sync: SyncSettingsState,
+    ticktick: TickTickSettingsState,
     subs: SubscriptionSettingsState,
     backups: BackupSettingsState,
     shortcuts: ShortcutSettingsState,
@@ -362,6 +375,33 @@ impl SettingsWindow {
         let sync_server = field("https://fern.example.org", config.server, false, cx);
         let sync_token = field("", config.token, true, cx);
         let sync_passphrase = field(i18n::t(cx).sync_passphrase_placeholder, config.passphrase, true, cx);
+        let ticktick_field = |placeholder: &'static str, text: String, masked: bool, cx: &mut Context<Self>| {
+            let input = cx.new(|cx| {
+                let mut input = TextInput::new(Mode::SingleLine, placeholder, cx);
+                if masked {
+                    input = input.masked();
+                }
+                input.set_text(text, cx);
+                input
+            });
+            cx.subscribe(&input, |_: &mut Self, _, _: &Changed, cx| cx.notify())
+                .detach();
+            input
+        };
+        let ticktick = store.ticktick_credentials().ok().flatten();
+        let ticktick_connected = ticktick.is_some();
+        let ticktick_client_id = ticktick_field(
+            "",
+            ticktick.as_ref().map(|c| c.client_id.clone()).unwrap_or_default(),
+            false,
+            cx,
+        );
+        let ticktick_client_secret = ticktick_field(
+            "",
+            ticktick.as_ref().map(|c| c.client_secret.clone()).unwrap_or_default(),
+            true,
+            cx,
+        );
         let cloud = cloud_page::CloudSettingsState::new(cx);
         let updates = (host.observe_updater)(cx);
         let feeds = subscriptions::feeds(cx).map(|feeds| cx.observe(&feeds, |_, _, cx| cx.notify()));
@@ -414,6 +454,14 @@ impl SettingsWindow {
                 passphrase: sync_passphrase,
                 save_task: None,
                 dirty: false,
+            },
+            ticktick: TickTickSettingsState {
+                client_id: ticktick_client_id,
+                client_secret: ticktick_client_secret,
+                connected: ticktick_connected,
+                busy: false,
+                status: None,
+                task: None,
             },
             subs: SubscriptionSettingsState {
                 form: None,

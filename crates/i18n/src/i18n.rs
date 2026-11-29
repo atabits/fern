@@ -730,6 +730,21 @@ pub struct Strings {
     pub sync_off: &'static str,
     /// Settings → Sync: the local data folder above the optional server.
     pub data_and_sync: &'static str,
+    /// Settings → Integrations: importing from TickTick through its Open API.
+    pub ticktick_description: &'static str,
+    pub ticktick_client_id: &'static str,
+    pub ticktick_client_secret: &'static str,
+    pub ticktick_connect: &'static str,
+    pub ticktick_connecting: &'static str,
+    pub ticktick_connected: &'static str,
+    pub ticktick_import_now: &'static str,
+    pub ticktick_importing: &'static str,
+    pub ticktick_disconnect: &'static str,
+    /// `{tasks}`, `{lists}` and `{skipped}` are replaced.
+    pub ticktick_import_result: &'static str,
+    pub ticktick_api_limits: &'static str,
+    /// `{error}` is replaced.
+    pub ticktick_auth_error: &'static str,
     /// Settings → Integrations: calendars subscribed to by address.
     pub integrations: &'static str,
     pub subscribed_calendars: &'static str,

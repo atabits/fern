@@ -78,7 +78,62 @@ fn china_holidays_offer_both_sources_in_settings(cx: &mut gpui::TestAppContext) 
 }
 
 #[gpui::test]
-fn caldav_form_saves_and_preserves_credentials_on_visibility_toggle(cx: &mut gpui::TestAppContext) {
+fn ticktick_card_switches_between_connect_and_import(cx: &mut gpui::TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(
+            desktop_common::keymap::load_default(&assets::Assets, cx)
+                .unwrap()
+                .is_empty()
+        );
+        cx.set_global(CurrentLocale(Locale::En));
+        subscriptions::init(store.clone(), cx);
+    });
+    let (settings, cx) = cx.add_window_view(|window, cx| {
+        let mut settings = SettingsWindow::new(store.clone(), SettingsHost::noop(cx), cx);
+        settings.set_page(Page::Integrations, cx);
+        window.focus(&settings.focus_handle, cx);
+        settings
+    });
+    cx.simulate_resize(gpui::size(px(900.), px(720.)));
+
+    assert!(
+        cx.debug_bounds("ticktick-connect").is_some(),
+        "connect action on a fresh install"
+    );
+    assert!(cx.debug_bounds("ticktick-import").is_none());
+
+    cx.update(|_, cx| {
+        settings.update(cx, |settings, cx| {
+            settings.ticktick.connected = true;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("ticktick-import").is_some(),
+        "import action once connected"
+    );
+    assert!(cx.debug_bounds("ticktick-disconnect").is_some());
+    assert!(cx.debug_bounds("ticktick-connect").is_none());
+
+    store
+        .set_ticktick_credentials(&fern_core::ticktick::TickTickCredentials {
+            client_id: "id".into(),
+            client_secret: "secret".into(),
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            expires_at: 0,
+        })
+        .unwrap();
+    assert!(store.ticktick_credentials().unwrap().is_some());
+}
+
+#[gpui::test]
+fn caldav_form_saves_and_preserves_credentials_on_visibility_toggle(
+    cx: &mut gpui::TestAppContext,
+) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     cx.update(|cx| {
         theme::init(cx);

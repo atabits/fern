@@ -187,7 +187,7 @@ Your database (`tasks.db`), attachments, themes, plugins, and daily backups live
 
 - **Automatic Backups & Recovery:** Fern keeps the last 7 daily backups in `backups/`, checks database integrity on startup (preserving any corrupt DB before recovering), and lets you generate/restore `.db` backups in **Settings → About**.
 - **Portable Mode:** Place an empty `.portable` file beside `fern.exe` (Windows), the `fern` binary or `.AppImage` (Linux), or `Fern.app` (macOS). Fern stores everything in a sibling `Data/` folder you can carry on any drive.
-- **Migrating from TickTick:** Export a `.csv` backup in TickTick and import it in **Settings → About → Import Backups** — or install the [TickTick Two-Way Sync](https://github.com/atabits/fern-ticktick-sync) plugin for continuous OAuth 2.0 sync.
+- **Migrating from TickTick:** Import your lists and tasks directly in **Settings → Integrations → TickTick** through the TickTick Open API — see [docs/ticktick-import.md](docs/ticktick-import.md). You can also export a `.csv` backup in TickTick and import it in **Settings → About → Import Backups**, or install the [TickTick Two-Way Sync](https://github.com/atabits/fern-ticktick-sync) plugin for continuous OAuth 2.0 sync.
 
 ---
 

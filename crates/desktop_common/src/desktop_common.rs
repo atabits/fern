@@ -38,6 +38,8 @@ pub mod sync {
 }
 pub mod task_ops;
 pub mod text_input;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod ticktick;
 pub mod touch;
 pub mod touch_keyboard;
 pub mod undo;

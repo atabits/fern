@@ -33,6 +33,7 @@ pub mod summary;
 pub mod sync;
 pub mod task_tree;
 pub mod things;
+pub mod ticktick;
 pub mod timeline;
 
 pub use calendar_options::{CalendarOptions, ColorBy, CountdownColor, HabitColor};

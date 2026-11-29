@@ -224,10 +224,12 @@ fn match_secret_kv(text: &str, i: usize) -> Option<(usize, String)> {
         "recovery_key",
         "refresh_token",
         "access_token",
+        "client_secret",
         "auth_key",
         "vault_key",
         "ticket",
         "token",
+        "secret",
     ]
     .into_iter()
     .find(|kw| starts_with_ascii_ci(rest, kw))
@@ -575,6 +577,7 @@ mod tests {
             "sync_passphrase='single quoted' ",
             "http://[::1]:9000/files/test.pdf ",
             r#"{"token":"json-tok","passphrase":"json-pass"} "#,
+            r#"{"client_secret":"cs-secret","refresh_token":"rt-secret","access_token":"at-secret"} "#,
             r#"SyncConfig { token: "dbg-tok", passphrase: "dbg pass" }"#,
         );
 
@@ -589,6 +592,9 @@ mod tests {
         assert!(redacted.contains(r#""passphrase":"<redacted>""#));
         assert!(redacted.contains(r#"token: "<redacted>""#));
         assert!(redacted.contains(r#"passphrase: "<redacted>""#));
+        assert!(redacted.contains(r#""client_secret":"<redacted>""#));
+        assert!(redacted.contains(r#""refresh_token":"<redacted>""#));
+        assert!(redacted.contains(r#""access_token":"<redacted>""#));
 
         for leaked in [
             "sync.private.example",
@@ -604,6 +610,9 @@ mod tests {
             "test.pdf",
             "json-tok",
             "json-pass",
+            "cs-secret",
+            "rt-secret",
+            "at-secret",
             "dbg-tok",
             "dbg pass",
         ] {

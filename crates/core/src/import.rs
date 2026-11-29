@@ -54,10 +54,19 @@ pub enum Status {
 }
 
 /// What an import added.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ImportSummary {
     pub tasks: usize,
     pub lists: usize,
+    /// Tasks already imported before and therefore left alone (TickTick API imports only).
+    pub skipped: usize,
+}
+
+/// What one import pass did, including the TickTick id → Fern id mappings it created.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ImportResult {
+    pub summary: ImportSummary,
+    pub imported: Vec<(String, Id)>,
 }
 
 /// Splits CSV text into rows of fields: fields may be quoted, with `""` for a quote and line
@@ -234,16 +243,33 @@ impl Store {
     /// as the store's own steps open theirs.
     pub fn import_ticktick(&self, text: &str) -> Result<ImportSummary> {
         let backup = parse_backup(text)?;
+        Ok(self.import_backup_tasks(&backup, &HashMap::new())?.summary)
+    }
+
+    /// Imports tasks already mapped from another source (the TickTick Open API). Tasks imported
+    /// by an earlier run are skipped so pressing Import again never duplicates them.
+    pub fn import_ticktick_tasks(&self, tasks: Vec<BackupTask>) -> Result<ImportSummary> {
+        let known = self.ticktick_imported()?;
+        let result = self.import_backup_tasks(&tasks, &known)?;
+        if !result.imported.is_empty() {
+            let mut ledger = known;
+            ledger.extend(result.imported.iter().map(|(ticktick, id)| (ticktick.clone(), *id)));
+            self.set_ticktick_imported(&ledger)?;
+        }
+        Ok(result.summary)
+    }
+
+    pub fn import_backup_tasks(&self, backup: &[BackupTask], known: &HashMap<String, Id>) -> Result<ImportResult> {
         // Reject malformed hierarchies before adding anything. A cyclic parent tree makes
         // recursive views and lifecycle operations unsafe, and duplicate IDs are ambiguous.
         let mut parents = HashMap::new();
-        for item in &backup {
+        for item in backup {
             if !item.id.is_empty() {
                 anyhow::ensure!(parents.insert(item.id.as_str(), item.parent_id.as_str()).is_none(), "duplicate task ID in backup: {}", item.id);
             }
         }
         let mut validated = HashSet::new();
-        for item in &backup {
+        for item in backup {
             let mut seen = HashSet::new();
             let mut cursor = item.id.as_str();
             while !cursor.is_empty() && !validated.contains(cursor) {
@@ -261,7 +287,7 @@ impl Store {
         let mut imported_columns: Vec<_> = backup.iter().filter(|item| !item.column.is_empty()).collect();
         imported_columns.sort_by_key(|item| item.column_order);
         // Resolve lists in file order, then sections in their explicit column order below.
-        for item in &backup {
+        for item in backup {
             if is_inbox_name(&item.list) { continue; }
             let folder = if item.folder.is_empty() { None } else {
                 let key = item.folder.to_lowercase();
@@ -295,12 +321,18 @@ impl Store {
                 entry.insert(section.id);
             }
         }
-        let mut ids: HashMap<&str, Id> = HashMap::new();
-        for item in &backup {
+        let mut ids: HashMap<String, Id> = known.clone();
+        let mut imported = Vec::new();
+        for item in backup {
+            if !item.id.is_empty() && known.contains_key(&item.id) {
+                summary.skipped += 1;
+                continue;
+            }
             let list = list_for(item);
             let task = self.add_task_at(&item.title, false)?;
             if !item.id.is_empty() {
-                ids.insert(&item.id, task.id);
+                ids.insert(item.id.clone(), task.id);
+                imported.push((item.id.clone(), task.id));
             }
             self.set_list(task.id, list)?;
             if let Some(section) = sections.get(&(list, item.column.to_lowercase())) {
@@ -371,12 +403,12 @@ impl Store {
             )?;
             summary.tasks += 1;
         }
-        for item in &backup {
-            if let (Some(id), Some(parent)) = (ids.get(item.id.as_str()), ids.get(item.parent_id.as_str())) {
+        for item in backup {
+            if let (Some(id), Some(parent)) = (ids.get(&item.id), ids.get(&item.parent_id)) {
                 self.set_parent(*id, Some(*parent))?;
             }
         }
-        Ok(summary)
+        Ok(ImportResult { summary, imported })
     }
 }
 
@@ -446,7 +478,7 @@ mod tests {
         let folder = store.add_list_folder("home")?;
         let existing = store.add_list(&crate::model::ListDraft { name: "chores".into(), folder: Some(folder.id), ..Default::default() })?;
         let summary = store.import_ticktick(BACKUP)?;
-        assert_eq!(summary, ImportSummary { tasks: 4, lists: 0 }, "lists match by name, ignoring case");
+        assert_eq!(summary, ImportSummary { tasks: 4, lists: 0, skipped: 0 }, "lists match by name, ignoring case");
 
         let tasks = store.tasks()?;
         let find = |title: &str| tasks.iter().find(|t| t.title == title).cloned().unwrap();
@@ -485,10 +517,28 @@ mod tests {
 ";
         let store = Store::open_in_memory()?;
         let summary = store.import_ticktick(csv)?;
-        assert_eq!(summary, ImportSummary { tasks: 3, lists: 1 });
+        assert_eq!(summary, ImportSummary { tasks: 3, lists: 1, skipped: 0 });
         let tasks = store.tasks()?;
         assert_eq!(tasks.iter().filter(|t| t.list_id.is_none()).count(), 2);
         assert_eq!(store.lists()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn api_imports_skip_tasks_from_a_previous_run() -> Result<()> {
+        let csv = "\
+\"List Name\",\"Title\",\"taskId\",\"parentId\"
+\"Work\",\"Parent\",\"tt-1\",\"\"
+\"Work\",\"Child\",\"tt-2\",\"tt-1\"
+";
+        let tasks = parse_backup(csv)?;
+        let store = Store::open_in_memory()?;
+        let first = store.import_ticktick_tasks(tasks.clone())?;
+        assert_eq!(first, ImportSummary { tasks: 2, lists: 1, skipped: 0 });
+
+        let second = store.import_ticktick_tasks(tasks)?;
+        assert_eq!(second, ImportSummary { tasks: 0, lists: 0, skipped: 2 });
+        assert_eq!(store.tasks()?.len(), 2, "no duplicates on re-import");
         Ok(())
     }
 }

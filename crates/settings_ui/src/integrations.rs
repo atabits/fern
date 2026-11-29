@@ -679,6 +679,7 @@ impl SettingsWindow {
                 )
             }
         }
+        page.push(self.render_ticktick(cx));
         page
     }
 }

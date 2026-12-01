@@ -35,10 +35,10 @@ A free, open-source, local-first take on TickTick written in Rust and GPU-render
 - **⚡️ Native GPU speed — desktop & browser.** Built in Rust with [GPUI](https://github.com/zed-industries/zed) (no Electron, no bundled browser). Launches fast, renders at native refresh rates, and even runs in the browser as a WebAssembly preview.
 - **🔭 Plan from today to your whole life.** Combine everyday lists, Kanban boards, timelines, and nested subtasks with **Horizons** (Week → Month → Quarter → Year → Decade → Life), an optional calm **Things View (Beta)**, an **Eisenhower Matrix**, **Sticky Notes**, and **Life Clock**.
 - **📅 Calendar, two-way CalDAV, habits & deep focus.** Manage day/week/month/year/agenda views with two-way CalDAV sync and a secondary time zone, track streaks and decimal habits, and stay in flow with Pomodoro/Stopwatch timers, **Focus Mini**, synthesized chimes, and **Ticking** ambient focus sound.
-- **⌨️ Keyboard-first & smart by default.** Natural-language Quick Add (English, Russian, and Simplified Chinese), multi-line Batch Add, Batch Edit, global Undo/Redo, rich Markdown with 11 formatting shortcuts, and interactive keymap customization.
+- **⌨️ Keyboard-first & smart by default.** Natural-language Quick Add across 13 languages, multi-line Batch Add, Batch Edit, global Undo/Redo, rich Markdown with 11 formatting shortcuts, and interactive keymap customization.
 - **🧩 Extensible without Electron bloat.** Sandboxed **QuickJS-NG (ES2022)** plugins and Script Runner render **native GPUI views** with deny-by-default permissions, plus live-reloaded custom **JSONC themes**.
 - **🔐 Local-first with optional E2EE sync.** Works completely offline out of the box with daily backups and portable mode. Sync across devices on your own `fern-server` with optional client-side **ChaCha20-Poly1305** end-to-end encryption.
-- **🌍 Speaks your language & free forever.** English, Russian, and Simplified Chinese (`简体中文`), licensed under AGPL-3.0 — no ads, no paywalls, no tracking.
+- **🌍 Speaks your language & free forever.** English, Russian, Simplified & Traditional Chinese, German, Spanish, French, Brazilian Portuguese, Japanese, Korean, Polish, Italian, and Turkish — licensed under AGPL-3.0 with no ads, no paywalls, and no tracking.
 
 ---
 
@@ -112,7 +112,7 @@ Requirements: stable Rust plus platform build tools:
 
 ### ⌨️ Smart Quick Add & Batch Add
 
-Type naturally in any add bar or in the global **Quick Add** window — Fern highlights recognized tokens live in **English, Russian, and Simplified Chinese**:
+Type naturally in any add bar or in the global **Quick Add** window — Fern highlights recognized tokens live across all supported languages:
 
 | Syntax | Examples | Sets |
 |---|---|---|
@@ -240,7 +240,7 @@ Fern is structured as a modular Cargo workspace so feature crates compile in par
 crates/
   core/            Domain model, SQLite storage & migrations, Quick Add, recurrence, E2EE sync (no GPUI)
   ui/              Reusable GPUI primitives (with crates/theme, crates/icons, crates/assets)
-  i18n/            Static translation tables (EN, RU, ZH_CN)
+  i18n/            Static translation tables (13 locales: EN, RU, ZH_CN, ZH_TW, DE, ES, FR, PT_BR, JA, KO, PL, IT, TR)
   desktop_common/  Shared actions, keymap, text_input, calendar, audio, export, undo, paths
   desktop_sync/    Sync loop, CalDAV & iCal subscriptions
   task_ui/         Shared task rows, menus, date pickers, search modal, task details

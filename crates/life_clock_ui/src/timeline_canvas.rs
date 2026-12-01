@@ -139,6 +139,16 @@ fn locale_tag(locale: Locale) -> u8 {
         Locale::En => 0,
         Locale::Ru => 1,
         Locale::ZhCn => 2,
+        Locale::ZhTw => 3,
+        Locale::De => 4,
+        Locale::Es => 5,
+        Locale::Fr => 6,
+        Locale::PtBr => 7,
+        Locale::Ja => 8,
+        Locale::Ko => 9,
+        Locale::Pl => 10,
+        Locale::It => 11,
+        Locale::Tr => 12,
     }
 }
 

@@ -725,7 +725,7 @@ mod tests {
 
     #[test]
     fn hook_cancel_toast_uses_localized_fallback_when_reason_empty() {
-        for locale in [i18n::Locale::En, i18n::Locale::Ru, i18n::Locale::ZhCn] {
+        for locale in i18n::Locale::available() {
             let strings = locale.strings();
             assert_eq!(
                 desktop_common::plugin_bus::format_hook_cancel_message(

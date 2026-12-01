@@ -13,13 +13,37 @@ pub enum Locale {
     En,
     Ru,
     ZhCn,
+    ZhTw,
+    De,
+    Es,
+    Fr,
+    PtBr,
+    Ja,
+    Ko,
+    Pl,
+    It,
+    Tr,
 }
 
 impl Locale {
     pub fn available() -> impl Iterator<Item = Self> {
-        [Self::En, Self::Ru, Self::ZhCn]
-            .into_iter()
-            .filter(|locale| locale.translation().is_some())
+        [
+            Self::En,
+            Self::Ru,
+            Self::ZhCn,
+            Self::ZhTw,
+            Self::De,
+            Self::Es,
+            Self::Fr,
+            Self::PtBr,
+            Self::Ja,
+            Self::Ko,
+            Self::Pl,
+            Self::It,
+            Self::Tr,
+        ]
+        .into_iter()
+        .filter(|locale| locale.translation().is_some())
     }
 
     pub fn code(self) -> &'static str {
@@ -27,6 +51,16 @@ impl Locale {
             Locale::En => "en",
             Locale::Ru => "ru",
             Locale::ZhCn => "zh-CN",
+            Locale::ZhTw => "zh-TW",
+            Locale::De => "de",
+            Locale::Es => "es",
+            Locale::Fr => "fr",
+            Locale::PtBr => "pt-BR",
+            Locale::Ja => "ja",
+            Locale::Ko => "ko",
+            Locale::Pl => "pl",
+            Locale::It => "it",
+            Locale::Tr => "tr",
         }
     }
 
@@ -46,7 +80,9 @@ impl Locale {
         let mut subtags = tag.split(['-', '_']);
         let language = subtags.next()?;
         let code = match (language, subtags.next()) {
-            ("zh", None | Some("hans" | "cn" | "sg")) => "zh-CN",
+            ("zh", Some("hant" | "tw" | "hk" | "mo")) => "zh-TW",
+            ("zh", _) => "zh-CN",
+            ("pt", _) => "pt-BR",
             _ => language,
         };
         Self::from_code(code)
@@ -58,6 +94,16 @@ impl Locale {
             Locale::En => "English",
             Locale::Ru => "Русский",
             Locale::ZhCn => "简体中文",
+            Locale::ZhTw => "繁體中文",
+            Locale::De => "Deutsch",
+            Locale::Es => "Español",
+            Locale::Fr => "Français",
+            Locale::PtBr => "Português (Brasil)",
+            Locale::Ja => "日本語",
+            Locale::Ko => "한국어",
+            Locale::Pl => "Polski",
+            Locale::It => "Italiano",
+            Locale::Tr => "Türkçe",
         }
     }
 
@@ -70,6 +116,16 @@ impl Locale {
             Locale::En => Some(&EN),
             Locale::Ru => Some(&RU),
             Locale::ZhCn => ZH_CN_STRINGS,
+            Locale::ZhTw => Some(&ZH_TW),
+            Locale::De => Some(&DE),
+            Locale::Es => Some(&ES),
+            Locale::Fr => Some(&FR),
+            Locale::PtBr => Some(&PT_BR),
+            Locale::Ja => Some(&JA),
+            Locale::Ko => Some(&KO),
+            Locale::Pl => Some(&PL),
+            Locale::It => Some(&IT),
+            Locale::Tr => Some(&TR),
         }
     }
 }
@@ -1432,17 +1488,39 @@ pub struct Strings {
     pub cloud_hero_subtitle: &'static str,
 }
 
+mod de;
 mod en;
+mod es;
+mod fr;
+mod it;
+mod ja;
+mod ko;
+mod pl;
+mod pt_br;
 mod ru;
+mod tr;
 mod zh_cn;
+mod zh_tw;
 
+pub use de::DE;
 pub use en::EN;
+pub use es::ES;
+pub use fr::FR;
+pub use it::IT;
+pub use ja::JA;
+pub use ko::KO;
+pub use pl::PL;
+pub use pt_br::PT_BR;
 pub use ru::RU;
+pub use tr::TR;
 pub use zh_cn::ZH_CN;
+pub use zh_tw::ZH_TW;
 
 fn life_clock_plural_index(locale: Locale, n: u32) -> usize {
     match locale {
-        Locale::En => usize::from(n != 1),
+        Locale::En | Locale::De | Locale::Es | Locale::Fr | Locale::PtBr | Locale::It => {
+            usize::from(n != 1)
+        }
         Locale::Ru => {
             let mod100 = n % 100;
             if (11..=14).contains(&mod100) {
@@ -1455,7 +1533,21 @@ fn life_clock_plural_index(locale: Locale, n: u32) -> usize {
                 }
             }
         }
-        Locale::ZhCn => 0,
+        Locale::Pl => {
+            if n == 1 {
+                0
+            } else {
+                let mod100 = n % 100;
+                if (12..=14).contains(&mod100) {
+                    2
+                } else if (2..=4).contains(&(n % 10)) {
+                    1
+                } else {
+                    2
+                }
+            }
+        }
+        Locale::ZhCn | Locale::ZhTw | Locale::Ja | Locale::Ko | Locale::Tr => 0,
     }
 }
 
@@ -1480,11 +1572,19 @@ pub fn format_life_clock_age(
         unit(5, seconds),
     );
     match locale {
-        Locale::ZhCn => format!(
+        Locale::ZhCn | Locale::ZhTw | Locale::Ja | Locale::Ko => format!(
             "{years} {y} {months} {mo} {days} {d} {hours} {h} {minutes} {min} {seconds} {sec}{}",
             s.life_clock_age_suffix,
         ),
-        Locale::En | Locale::Ru => format!(
+        Locale::En
+        | Locale::Ru
+        | Locale::De
+        | Locale::Es
+        | Locale::Fr
+        | Locale::PtBr
+        | Locale::Pl
+        | Locale::It
+        | Locale::Tr => format!(
             "{years} {y}, {months} {mo}, {days} {d}, {hours} {h}, {minutes} {min} {} {seconds} {sec}{}",
             s.life_clock_and, s.life_clock_age_suffix,
         ),
@@ -1513,6 +1613,52 @@ mod tests {
     }
 
     #[test]
+    fn all_locales_welcome_examples_parse_dates() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 11).unwrap();
+        for locale in Locale::available() {
+            let examples: Vec<&str> = locale.strings().welcome_tasks[1]
+                .1
+                .lines()
+                .filter_map(|line| {
+                    line.strip_prefix("- **")?.split_once("**").map(|(input, _)| input)
+                })
+                .collect();
+            assert!(examples.len() >= 2, "expected >=2 quick-add examples for {locale:?}");
+            let first = fern_core::quick_add::parse_quick_add(examples[0], today, &[]);
+            assert_eq!(
+                first.due_date,
+                today.succ_opt(),
+                "first example {:?} failed due_date for {locale:?}",
+                examples[0]
+            );
+            assert_eq!(
+                first.due_time,
+                chrono::NaiveTime::from_hms_opt(18, 0, 0),
+                "first example {:?} failed due_time for {locale:?}",
+                examples[0]
+            );
+            let second = fern_core::quick_add::parse_quick_add(examples[1], today, &[]);
+            assert_eq!(
+                second.due_date,
+                chrono::NaiveDate::from_ymd_opt(2026, 11, 13),
+                "second example {:?} failed due_date for {locale:?}",
+                examples[1]
+            );
+            assert_eq!(
+                second.priority,
+                Some(fern_core::Priority::High),
+                "second example {:?} failed priority for {locale:?}",
+                examples[1]
+            );
+            assert!(
+                !second.tags.is_empty(),
+                "second example {:?} missing tag for {locale:?}",
+                examples[1]
+            );
+        }
+    }
+
+    #[test]
     fn chinese_welcome_examples_set_due_dates() {
         let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 11).unwrap();
         let mut examples = ZH_CN.welcome_tasks[1].1.lines().filter_map(|line| {
@@ -1533,7 +1679,7 @@ mod tests {
 
     #[test]
     fn recovery_sync_and_diagnostic_placeholders_exist_in_all_locales() {
-        for locale in [Locale::En, Locale::Ru, Locale::ZhCn] {
+        for locale in Locale::available() {
             let s = locale.strings();
             assert!(s.sync_incompatible_protocol.contains("{client}"), "{locale:?}");
             assert!(s.sync_incompatible_protocol.contains("{server}"), "{locale:?}");
@@ -1612,7 +1758,7 @@ mod tests {
 
     #[test]
     fn horizons_strings_and_placeholders_valid_in_all_locales() {
-        for locale in [Locale::En, Locale::Ru, Locale::ZhCn] {
+        for locale in Locale::available() {
             let s = locale.strings();
             assert!(!s.section_horizons.is_empty(), "{locale:?}");
             assert_eq!(s.feature_items[6].0, s.section_horizons, "{locale:?}");
@@ -1633,5 +1779,41 @@ mod tests {
                 assert!(!field.is_empty(), "{locale:?}");
             }
         }
+    }
+
+    #[test]
+    fn system_tags_map_to_expected_locales() {
+        assert_eq!(Locale::from_system_tag("en-US"), Some(Locale::En));
+        assert_eq!(Locale::from_system_tag("ru_RU"), Some(Locale::Ru));
+        assert_eq!(Locale::from_system_tag("zh-Hans-CN"), Some(Locale::ZhCn));
+        assert_eq!(Locale::from_system_tag("zh-CN"), Some(Locale::ZhCn));
+        assert_eq!(Locale::from_system_tag("zh-Hant-TW"), Some(Locale::ZhTw));
+        assert_eq!(Locale::from_system_tag("zh_HK"), Some(Locale::ZhTw));
+        assert_eq!(Locale::from_system_tag("de-AT"), Some(Locale::De));
+        assert_eq!(Locale::from_system_tag("es-MX"), Some(Locale::Es));
+        assert_eq!(Locale::from_system_tag("fr-CA"), Some(Locale::Fr));
+        assert_eq!(Locale::from_system_tag("pt-BR"), Some(Locale::PtBr));
+        assert_eq!(Locale::from_system_tag("pt-PT"), Some(Locale::PtBr));
+        assert_eq!(Locale::from_system_tag("ja-JP"), Some(Locale::Ja));
+        assert_eq!(Locale::from_system_tag("ko-KR"), Some(Locale::Ko));
+        assert_eq!(Locale::from_system_tag("pl-PL"), Some(Locale::Pl));
+        assert_eq!(Locale::from_system_tag("it-IT"), Some(Locale::It));
+        assert_eq!(Locale::from_system_tag("tr-TR"), Some(Locale::Tr));
+    }
+
+    #[test]
+    fn format_life_clock_age_polish_plurals() {
+        assert_eq!(
+            format_life_clock_age(Locale::Pl, 1, 1, 1, 1, 1, 1),
+            "1 rok, 1 miesiąc, 1 dzień, 1 godzina, 1 minuta i 1 sekunda",
+        );
+        assert_eq!(
+            format_life_clock_age(Locale::Pl, 2, 3, 4, 2, 3, 4),
+            "2 lata, 3 miesiące, 4 dni, 2 godziny, 3 minuty i 4 sekundy",
+        );
+        assert_eq!(
+            format_life_clock_age(Locale::Pl, 21, 12, 13, 14, 5, 0),
+            "21 lat, 12 miesięcy, 13 dni, 14 godzin, 5 minut i 0 sekund",
+        );
     }
 }

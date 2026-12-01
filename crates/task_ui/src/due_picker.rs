@@ -442,7 +442,8 @@ pub fn repeat_options(date: NaiveDate, strings: &Strings, locale: Locale) -> Vec
     let day = ordinal(date.day(), locale);
     let month = strings.months_short[date.month0() as usize];
     let yearly = match locale {
-        Locale::ZhCn => format!("{}月{day}", date.month()),
+        Locale::ZhCn | Locale::ZhTw | Locale::Ja => format!("{}月{day}", date.month()),
+        Locale::Ko => format!("{}월 {day}", date.month()),
         _ if strings.day_before_month => format!("{} {month}", date.day()),
         _ => format!("{month} {day}"),
     };
@@ -463,7 +464,7 @@ pub fn extended_repeat_options(date: NaiveDate, strings: &Strings, locale: Local
         strings.repeat_forgetting_curve_hint.to_owned(),
     )];
     if let Some(lunar) = fern_core::lunar::gregorian_to_lunar(date) {
-        let hint = fern_core::lunar::format_short(lunar, locale == Locale::ZhCn);
+        let hint = fern_core::lunar::format_short(lunar, matches!(locale, Locale::ZhCn | Locale::ZhTw));
         out.push((Recurrence::lunar(Frequency::Yearly, 1), strings.repeat_lunar_yearly.to_owned(), hint.clone()));
         out.push((Recurrence::lunar(Frequency::Monthly, 1), strings.repeat_lunar_monthly.to_owned(), hint));
     }
@@ -564,7 +565,23 @@ pub fn unit_index(frequency: Frequency) -> usize {
 pub fn ordinal(day: u32, locale: Locale) -> String {
     match locale {
         Locale::Ru => format!("{day}-го"),
-        Locale::ZhCn => format!("{day}日"),
+        Locale::ZhCn | Locale::ZhTw | Locale::Ja => format!("{day}日"),
+        Locale::Ko => format!("{day}일"),
+        Locale::De | Locale::Pl | Locale::Tr => format!("{day}."),
+        Locale::Fr => {
+            if day == 1 {
+                "1er".to_owned()
+            } else {
+                day.to_string()
+            }
+        }
+        Locale::Es | Locale::PtBr | Locale::It => {
+            if day == 1 {
+                "1º".to_owned()
+            } else {
+                day.to_string()
+            }
+        }
         Locale::En => {
             let suffix = match (day % 10, day % 100) {
                 (1, 11) | (2, 12) | (3, 13) => "th",

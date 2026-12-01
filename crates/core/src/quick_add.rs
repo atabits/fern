@@ -221,7 +221,10 @@ fn mark_with_preposition(used: &mut [bool], lower: &[String], start: usize, len:
     used[start..start + len].iter_mut().for_each(|u| *u = true);
     if start > 0
         && !used[start - 1]
-        && matches!(lower[start - 1].as_str(), "в" | "во" | "на" | "к" | "до" | "at" | "on" | "by" | "next")
+        && matches!(
+            lower[start - 1].as_str(),
+            "в" | "во" | "на" | "к" | "до" | "at" | "on" | "by" | "next" | "am" | "um" | "bis" | "à" | "às" | "alle"
+        )
     {
         used[start - 1] = true;
     }
@@ -232,20 +235,28 @@ fn mark_with_preposition(used: &mut [bool], lower: &[String], start: usize, len:
 fn parse_repeat(words: &[String]) -> Option<(Recurrence, Option<Weekday>, usize)> {
     let single = |word: &str| {
         Some(match word {
-            "daily" | "ежедневно" | "每天" => Frequency::Daily,
-            "weekly" | "еженедельно" | "每周" => Frequency::Weekly,
-            "monthly" | "ежемесячно" | "每月" => Frequency::Monthly,
-            "yearly" | "annually" | "ежегодно" | "每年" => Frequency::Yearly,
+            "daily" | "ежедневно" | "每天" | "täglich" | "diario" | "diariamente" | "毎日"
+            | "quotidien" | "quotidiennement" | "매일" | "codziennie" | "giornaliero"
+            | "quotidianamente" | "günlük" => Frequency::Daily,
+            "weekly" | "еженедельно" | "每周" | "每週" | "wöchentlich" | "semanal"
+            | "semanalmente" | "毎週" | "hebdomadaire" | "매주" | "cotygodniowo"
+            | "settimanale" | "settimanalmente" | "haftalık" => Frequency::Weekly,
+            "monthly" | "ежемесячно" | "每月" | "monatlich" | "mensual" | "mensualmente"
+            | "毎月" | "mensuel" | "mensal" | "mensalmente" | "매월" | "매달"
+            | "comiesięcznie" | "mensile" | "mensilmente" | "aylık" => Frequency::Monthly,
+            "yearly" | "annually" | "ежегодно" | "每年" | "jährlich" | "anual" | "anualmente"
+            | "毎年" | "annuel" | "annuellement" | "매년" | "corocznie" | "annuale"
+            | "annualmente" | "yıllık" => Frequency::Yearly,
             _ => return None,
         })
     };
     if let Some(frequency) = single(&words[0]) {
         return Some((Recurrence::new(frequency, 1), None, 1));
     }
-    if matches!(words[0].as_str(), "biweekly" | "fortnightly" | "每两周") {
+    if matches!(words[0].as_str(), "biweekly" | "fortnightly" | "每两周" | "每兩週" | "隔週") {
         return Some((Recurrence::new(Frequency::Weekly, 2), None, 1));
     }
-    if words[0] == "每周末" {
+    if matches!(words[0].as_str(), "每周末" | "每週末") {
         let mut r = Recurrence::new(Frequency::Weekly, 1);
         r.weekdays = 0b0110_0000;
         return Some((r, Some(Weekday::Sat), 1));
@@ -257,7 +268,7 @@ fn parse_repeat(words: &[String]) -> Option<(Recurrence, Option<Weekday>, usize)
         r.weekdays = 1u8 << weekday.num_days_from_monday();
         return Some((r, Some(weekday), 1));
     }
-    if matches!(words[0].as_str(), "weekdays" | "workdays" | "工作日") {
+    if matches!(words[0].as_str(), "weekdays" | "workdays" | "工作日" | "werktags" | "平日" | "평일") {
         let mut r = Recurrence::new(Frequency::Weekly, 1);
         r.weekdays = 0b0001_1111;
         return Some((r, None, 1));
@@ -272,7 +283,22 @@ fn parse_repeat(words: &[String]) -> Option<(Recurrence, Option<Weekday>, usize)
         r.weekdays = 0b0110_0000;
         return Some((r, Some(Weekday::Sat), 2));
     }
-    if !matches!(words[0].as_str(), "every" | "каждый" | "каждую" | "каждое" | "каждые") || words.len() < 2 {
+    if !matches!(
+        words[0].as_str(),
+        "every"
+            | "каждый"
+            | "каждую"
+            | "каждое"
+            | "каждые"
+            | "jeden"
+            | "jede"
+            | "jedes"
+            | "cada"
+            | "chaque"
+            | "ogni"
+            | "her"
+    ) || words.len() < 2
+    {
         return None;
     }
     if matches!(words[1].as_str(), "weekday" | "workday" | "будний" | "рабочий") {
@@ -300,13 +326,50 @@ fn parse_repeat(words: &[String]) -> Option<(Recurrence, Option<Weekday>, usize)
             Err(_) => (1, words[1].as_str(), 2),
         }
     };
-    let frequency = if unit.starts_with("day") || unit.starts_with("дн") || unit.starts_with("ден") {
+    let frequency = if unit.starts_with("day")
+        || unit.starts_with("дн")
+        || unit.starts_with("ден")
+        || unit.starts_with("tag")
+        || unit.starts_with("día")
+        || unit.starts_with("dia")
+        || unit.starts_with("jour")
+        || unit.starts_with("giorn")
+        || unit.starts_with("dzień")
+        || unit.starts_with("dni")
+        || unit.starts_with("gün")
+    {
         Frequency::Daily
-    } else if unit.starts_with("week") || unit.starts_with("недел") {
+    } else if unit.starts_with("week")
+        || unit.starts_with("недел")
+        || unit.starts_with("woch")
+        || unit.starts_with("seman")
+        || unit.starts_with("semain")
+        || unit.starts_with("settiman")
+        || unit.starts_with("tydz")
+        || unit.starts_with("tygod")
+        || unit.starts_with("hafta")
+    {
         Frequency::Weekly
-    } else if unit.starts_with("month") || unit.starts_with("месяц") {
+    } else if unit.starts_with("month")
+        || unit.starts_with("месяц")
+        || unit.starts_with("monat")
+        || unit.starts_with("mes")
+        || unit.starts_with("mês")
+        || unit.starts_with("mois")
+        || unit.starts_with("mies")
+        || unit == "ay"
+    {
         Frequency::Monthly
-    } else if unit.starts_with("year") || unit.starts_with("год") || unit.starts_with("лет") {
+    } else if unit.starts_with("year")
+        || unit.starts_with("год")
+        || unit.starts_with("лет")
+        || unit.starts_with("jahr")
+        || unit.starts_with("año")
+        || unit.starts_with("ano")
+        || unit.starts_with("ann")
+        || unit.starts_with("rok")
+        || unit.starts_with("yıl")
+    {
         Frequency::Yearly
     } else {
         return None;
@@ -325,10 +388,18 @@ fn parse_priority(value: &str) -> Option<Priority> {
 
 fn parse_time(word: &str) -> Option<NaiveTime> {
     match word {
-        "morning" | "утром" | "早上" => return NaiveTime::from_hms_opt(9, 0, 0),
-        "noon" | "днём" | "днем" | "中午" => return NaiveTime::from_hms_opt(12, 0, 0),
-        "afternoon" | "下午" => return NaiveTime::from_hms_opt(14, 0, 0),
-        "evening" | "tonight" | "вечером" | "晚上" => return NaiveTime::from_hms_opt(19, 0, 0),
+        "morning" | "утром" | "早上" | "morgens" | "朝" | "matin" | "manhã" | "아침" | "오전"
+        | "rano" | "mattina" | "sabah" => return NaiveTime::from_hms_opt(9, 0, 0),
+        "noon" | "днём" | "днем" | "中午" | "mittags" | "mediodía" | "正午" | "midi"
+        | "meio-dia" | "정오" | "점심" | "południe" | "mezzogiorno" | "öğle" | "öğlen" => {
+            return NaiveTime::from_hms_opt(12, 0, 0);
+        }
+        "afternoon" | "下午" | "nachmittags" | "tarde" | "午後" | "après-midi" | "오후"
+        | "popołudnie" | "pomeriggio" => return NaiveTime::from_hms_opt(14, 0, 0),
+        "evening" | "tonight" | "вечером" | "晚上" | "abends" | "noche" | "夜" | "夕方"
+        | "soir" | "noite" | "저녁" | "밤" | "wieczorem" | "sera" | "akşam" => {
+            return NaiveTime::from_hms_opt(19, 0, 0);
+        }
         _ => {}
     }
     let (clock, pm) = match word.strip_suffix("pm") {
@@ -431,13 +502,21 @@ fn parse_horizon(words: &[String], today: NaiveDate) -> Option<(Horizon, usize)>
 fn parse_date(words: &[String], today: NaiveDate) -> Option<(NaiveDate, usize)> {
     let first = words[0].as_str();
     match first {
-        "сегодня" | "today" | "今天" => return Some((today, 1)),
-        "завтра" | "tomorrow" | "明天" => return Some((today + Duration::days(1), 1)),
-        "послезавтра" | "后天" => return Some((today + Duration::days(2), 1)),
-        "下周" => return Some((today + Duration::days(7), 1)),
-        "下个月" => return today.checked_add_months(Months::new(1)).map(|d| (d, 1)),
-        "明年" => return today.checked_add_months(Months::new(12)).map(|d| (d, 1)),
-        "weekend" | "выходные" | "выходных" | "周末" => {
+        "сегодня" | "today" | "今天" | "heute" | "hoy" | "今日" | "aujourd'hui" | "hoje"
+        | "오늘" | "dzisiaj" | "dziś" | "oggi" | "bugün" => return Some((today, 1)),
+        "завтра" | "tomorrow" | "明天" | "morgen" | "mañana" | "明日" | "demain" | "amanhã"
+        | "내일" | "jutro" | "domani" | "yarın" => return Some((today + Duration::days(1), 1)),
+        "послезавтра" | "后天" | "後天" | "übermorgen" | "明後日" | "après-demain" | "모레"
+        | "pojutrze" | "dopodomani" => return Some((today + Duration::days(2), 1)),
+        "下周" | "下週" | "来週" | "다음주" => return Some((today + Duration::days(7), 1)),
+        "下个月" | "下個月" | "来月" | "다음달" => {
+            return today.checked_add_months(Months::new(1)).map(|d| (d, 1));
+        }
+        "明年" | "来年" | "내년" => {
+            return today.checked_add_months(Months::new(12)).map(|d| (d, 1));
+        }
+        "weekend" | "выходные" | "выходных" | "周末" | "週末" | "wochenende" | "week-end"
+        | "주말" => {
             let ahead = (Weekday::Sat.num_days_from_monday() as i64
                 - today.weekday().num_days_from_monday() as i64)
                 .rem_euclid(7);
@@ -445,7 +524,7 @@ fn parse_date(words: &[String], today: NaiveDate) -> Option<(NaiveDate, usize)> 
         }
         _ => {}
     }
-    if let Some(rest) = first.strip_prefix("下周")
+    if let Some(rest) = first.strip_prefix("下周").or_else(|| first.strip_prefix("下週"))
         && let Some(weekday) = parse_weekday(&format!("周{rest}"))
     {
         let days_to_next_mon = 7 - today.weekday().num_days_from_monday() as i64;
@@ -610,33 +689,83 @@ fn parse_numeric_date(word: &str, today: NaiveDate) -> Option<NaiveDate> {
 
 fn parse_weekday(word: &str) -> Option<Weekday> {
     Some(match word {
-        "пн" | "понедельник" | "mon" | "monday" | "周一" | "星期一" => Weekday::Mon,
-        "вт" | "вторник" | "tue" | "tuesday" | "周二" | "星期二" => Weekday::Tue,
-        "ср" | "среда" | "среду" | "wed" | "wednesday" | "周三" | "星期三" => Weekday::Wed,
-        "чт" | "четверг" | "thu" | "thursday" | "周四" | "星期四" => Weekday::Thu,
-        "пт" | "пятница" | "пятницу" | "fri" | "friday" | "周五" | "星期五" => Weekday::Fri,
-        "сб" | "суббота" | "субботу" | "sat" | "saturday" | "周六" | "星期六" => Weekday::Sat,
-        "вс" | "воскресенье" | "sun" | "sunday" | "周日" | "星期日" | "星期天" => Weekday::Sun,
+        "пн" | "понедельник" | "mon" | "monday" | "周一" | "週一" | "星期一" | "montag"
+        | "lunes" | "月曜" | "月曜日" | "lundi" | "segunda" | "segunda-feira" | "월요일"
+        | "poniedziałek" | "poniedzialek" | "lunedì" | "lunedi" | "pazartesi" => Weekday::Mon,
+        "вт" | "вторник" | "tue" | "tuesday" | "周二" | "週二" | "星期二" | "dienstag"
+        | "martes" | "火曜" | "火曜日" | "mardi" | "terça" | "terca" | "terça-feira"
+        | "화요일" | "wtorek" | "martedì" | "martedi" | "salı" | "sali" => Weekday::Tue,
+        "ср" | "среда" | "среду" | "wed" | "wednesday" | "周三" | "週三" | "星期三"
+        | "mittwoch" | "miércoles" | "miercoles" | "水曜" | "水曜日" | "mercredi" | "quarta"
+        | "quarta-feira" | "수요일" | "środa" | "sroda" | "mercoledì" | "mercoledi"
+        | "çarşamba" | "carsamba" => Weekday::Wed,
+        "чт" | "четверг" | "thu" | "thursday" | "周四" | "週四" | "星期四" | "donnerstag"
+        | "jueves" | "木曜" | "木曜日" | "jeudi" | "quinta" | "quinta-feira" | "목요일"
+        | "czwartek" | "giovedì" | "giovedi" | "perşembe" | "persembe" => Weekday::Thu,
+        "пт" | "пятница" | "пятницу" | "fri" | "friday" | "周五" | "週五" | "星期五"
+        | "freitag" | "viernes" | "金曜" | "金曜日" | "vendredi" | "sexta" | "sexta-feira"
+        | "금요일" | "piątek" | "piatek" | "venerdì" | "venerdi" | "cuma" => Weekday::Fri,
+        "сб" | "суббота" | "субботу" | "sat" | "saturday" | "周六" | "週六" | "星期六"
+        | "samstag" | "sábado" | "sabado" | "土曜" | "土曜日" | "samedi" | "토요일"
+        | "sobota" | "sabato" | "cumartesi" => Weekday::Sat,
+        "вс" | "воскресенье" | "sun" | "sunday" | "周日" | "週日" | "星期日" | "星期天"
+        | "sonntag" | "domingo" | "日曜" | "日曜日" | "dimanche" | "일요일" | "niedziela"
+        | "domenica" | "pazar" => Weekday::Sun,
         _ => return None,
     })
 }
 
-/// Month by full name or common abbreviation (English, Russian nominative and genitive).
+/// Month by full name or common abbreviation across supported languages.
 /// Exact forms only, so that "5 marbles" is not read as 5 March.
 fn parse_month(word: &str) -> Option<u32> {
     const FORMS: [&[&str]; 12] = [
-        &["jan", "january", "янв", "январь", "января"],
-        &["feb", "february", "фев", "февр", "февраль", "февраля"],
-        &["mar", "march", "мар", "март", "марта"],
-        &["apr", "april", "апр", "апрель", "апреля"],
-        &["may", "май", "мая"],
-        &["jun", "june", "июн", "июнь", "июня"],
-        &["jul", "july", "июл", "июль", "июля"],
-        &["aug", "august", "авг", "август", "августа"],
-        &["sep", "sept", "september", "сен", "сент", "сентябрь", "сентября"],
-        &["oct", "october", "окт", "октябрь", "октября"],
-        &["nov", "november", "ноя", "нояб", "ноябрь", "ноября"],
-        &["dec", "december", "дек", "декабрь", "декабря"],
+        &[
+            "jan", "january", "янв", "январь", "января", "januar", "enero", "janvier",
+            "janeiro", "styczeń", "stycznia", "gennaio", "ocak",
+        ],
+        &[
+            "feb", "february", "фев", "февр", "февраль", "февраля", "februar", "febrero",
+            "février", "fevrier", "fevereiro", "luty", "lutego", "febbraio", "şubat", "subat",
+        ],
+        &[
+            "mar", "march", "мар", "март", "марта", "märz", "marz", "marzo", "mars", "março",
+            "marco", "marzec", "marca", "mart",
+        ],
+        &[
+            "apr", "april", "апр", "апрель", "апреля", "abril", "avril", "kwiecień", "kwietnia",
+            "aprile", "nisan",
+        ],
+        &[
+            "may", "май", "мая", "mai", "mayo", "maio", "maj", "maja", "maggio", "mayıs", "mayis",
+        ],
+        &[
+            "jun", "june", "июн", "июнь", "июня", "juni", "junio", "juin", "junho", "czerwiec",
+            "czerwca", "giugno", "haziran",
+        ],
+        &[
+            "jul", "july", "июл", "июль", "июля", "juli", "julio", "juillet", "julho", "lipiec",
+            "lipca", "luglio", "temmuz",
+        ],
+        &[
+            "aug", "august", "авг", "август", "августа", "agosto", "août", "aout", "sierpień",
+            "sierpnia", "ağustos", "agustos",
+        ],
+        &[
+            "sep", "sept", "september", "сен", "сент", "сентябрь", "сентября", "septiembre",
+            "septembre", "setembro", "wrzesień", "września", "settembre", "eylül", "eylul",
+        ],
+        &[
+            "oct", "october", "окт", "октябрь", "октября", "oktober", "octubre", "octobre",
+            "outubro", "październik", "października", "ottobre", "ekim",
+        ],
+        &[
+            "nov", "november", "ноя", "нояб", "ноябрь", "ноября", "noviembre", "novembre",
+            "novembro", "listopad", "listopada", "kasım", "kasim",
+        ],
+        &[
+            "dec", "december", "дек", "декабрь", "декабря", "dezember", "diciembre", "décembre",
+            "decembre", "dezembro", "grudzień", "grudnia", "dicembre", "aralık", "aralik",
+        ],
     ];
     let word = word.trim_end_matches('.');
     FORMS.iter().position(|forms| forms.contains(&word)).map(|i| i as u32 + 1)

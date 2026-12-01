@@ -542,7 +542,17 @@ impl LifeClockView {
             _ => {
                 let formatted = SharedString::from(match locale {
                     Locale::Ru => format!("\u{00AB}{}\u{00BB}", quote.text),
-                    Locale::En | Locale::ZhCn => format!("\u{201C}{}\u{201D}", quote.text),
+                    Locale::Fr => format!("\u{00AB}\u{00A0}{}\u{00A0}\u{00BB}", quote.text),
+                    Locale::De => format!("\u{201E}{}\u{201C}", quote.text),
+                    Locale::Pl => format!("\u{201E}{}\u{201D}", quote.text),
+                    Locale::Ja | Locale::ZhTw => format!("\u{300C}{}\u{300D}", quote.text),
+                    Locale::En
+                    | Locale::ZhCn
+                    | Locale::Es
+                    | Locale::PtBr
+                    | Locale::Ko
+                    | Locale::It
+                    | Locale::Tr => format!("\u{201C}{}\u{201D}", quote.text),
                 });
                 self.cached_quote = Some((self.quote_index, locale, formatted.clone()));
                 formatted

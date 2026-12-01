@@ -793,7 +793,7 @@ mod tests {
 
     #[test]
     fn platform_shortcut_text_substitutes_platform_modifier_across_locales() {
-        for locale in [i18n::Locale::En, i18n::Locale::Ru, i18n::Locale::ZhCn] {
+        for locale in i18n::Locale::available() {
             let strings = locale.strings();
             for text in strings
                 .shortcut_rule_tips

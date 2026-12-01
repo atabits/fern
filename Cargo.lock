@@ -1815,7 +1815,6 @@ dependencies = [
  "sticky_ui",
  "task_ui",
  "theme",
- "things_ui",
  "todo_ui",
  "ui",
  "ureq",

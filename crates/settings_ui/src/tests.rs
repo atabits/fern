@@ -376,7 +376,7 @@ fn about_page_renders_auto_backups_db_health_and_restore_confirmation(
 }
 
 #[gpui::test]
-fn features_page_prevents_disabling_last_task_frontend_and_plugins_page_renders(
+fn features_page_toggles_sections_omits_things_and_plugins_page_renders(
     cx: &mut gpui::TestAppContext,
 ) {
     let store = Rc::new(Store::open_in_memory().unwrap());
@@ -394,38 +394,16 @@ fn features_page_prevents_disabling_last_task_frontend_and_plugins_page_renders(
     cx.simulate_resize(gpui::size(px(900.), px(780.)));
     cx.run_until_parked();
 
-    // Initially Tasks is on and Things is off: clicking Tasks must keep it on.
-    let tasks_btn = cx.debug_bounds("settings-feature-tasks").unwrap();
-    cx.simulate_click(tasks_btn.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
-    cx.update(|_, cx| {
-        let features = settings.read(cx).preferences.features;
-        assert!(features.tasks);
-        assert!(!features.things);
-        assert!(features.has_any_task_frontend());
-    });
+    // Things toggle is no longer exposed in the main app's Features settings page.
+    assert!(cx.debug_bounds("settings-feature-things").is_none());
+    assert!(cx.debug_bounds("settings-feature-tasks").is_none());
 
-    // Turn Things on, then Tasks can be turned off cleanly.
-    let things_btn = cx.debug_bounds("settings-feature-things").unwrap();
-    cx.simulate_click(things_btn.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
-    let tasks_btn = cx.debug_bounds("settings-feature-tasks").unwrap();
-    cx.simulate_click(tasks_btn.center(), gpui::Modifiers::default());
+    // Toggling a feature section (Calendar = index 0) updates preferences cleanly.
+    let calendar_btn = cx.debug_bounds("settings-feature-0").unwrap();
+    cx.simulate_click(calendar_btn.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     cx.update(|_, cx| {
-        let features = settings.read(cx).preferences.features;
-        assert!(!features.tasks);
-        assert!(features.things);
-    });
-
-    // Now Things is the last enabled frontend: clicking Things keeps it on.
-    let things_btn = cx.debug_bounds("settings-feature-things").unwrap();
-    cx.simulate_click(things_btn.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
-    cx.update(|_, cx| {
-        let features = settings.read(cx).preferences.features;
-        assert!(!features.tasks);
-        assert!(features.things);
+        assert!(!settings.read(cx).preferences.features.calendar);
     });
 
     // Switching to Page::Plugins renders the hosted plugin settings view cleanly.

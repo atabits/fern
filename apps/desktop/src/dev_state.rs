@@ -213,7 +213,6 @@ pub(crate) fn apply(this: &mut AppView, window: &mut Window, cx: &mut Context<Ap
     if state.split(';').any(|part| part == "horizons-seed") {
         seed_horizons(&this.store);
         this.todo.update(cx, |view, cx| view.reload(cx));
-        this.things.update(cx, |view, cx| view.reload(cx));
         this.calendar.update(cx, |view, cx| view.reload(cx));
         this.matrix.update(cx, |view, cx| view.reload(cx));
     }
@@ -348,7 +347,6 @@ pub(crate) fn apply(this: &mut AppView, window: &mut Window, cx: &mut Context<Ap
             cx,
         );
         this.todo.update(cx, |view, cx| view.reload(cx));
-        this.things.update(cx, |view, cx| view.reload(cx));
         this.calendar.update(cx, |view, cx| view.reload(cx));
         this.matrix.update(cx, |view, cx| view.reload(cx));
     }

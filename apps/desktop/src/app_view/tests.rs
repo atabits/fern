@@ -572,44 +572,33 @@ fn complete_sync_updates_live_sync_status_global_with_localized_error(cx: &mut g
 }
 
 #[gpui::test]
-fn open_task_routes_to_things_when_active_or_when_tasks_disabled(cx: &mut gpui::TestAppContext) {
+fn legacy_things_preferences_fall_back_cleanly_to_tasks_section(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         theme::init(cx);
         let _ = crate::keymap::load_default(&assets::Assets, cx);
     });
     let store = Rc::new(Store::open_in_memory().unwrap());
     let task = store.add_task("Route test task").unwrap();
-    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store.clone(), false, window, cx));
-    cx.simulate_resize(gpui::size(px(1200.), px(700.)));
-    cx.run_until_parked();
-
-    // Enable Things and turn off Classic Tasks: apply_settings_changes switches to Things.
     store
         .update_preferences(|p| {
             p.features.tasks = false;
             p.features.things = true;
         })
         .unwrap();
-    cx.update(|window, cx| {
-        app.update(cx, |app, cx| {
-            app.apply_settings_changes(window, cx);
-            assert_eq!(app.section, Section::Things);
-            app.open_task(task.id, window, cx);
-            assert_eq!(app.section, Section::Things);
-        });
-    });
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store.clone(), false, window, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(700.)));
     cx.run_until_parked();
 
-    // Turn Classic Tasks back on and turn Things off: auto-switches to Tasks.
-    store
-        .update_preferences(|p| {
-            p.features.tasks = true;
-            p.features.things = false;
-        })
-        .unwrap();
     cx.update(|window, cx| {
         app.update(cx, |app, cx| {
+            assert_eq!(app.section, Section::Tasks);
             app.apply_settings_changes(window, cx);
+            assert_eq!(app.section, Section::Tasks);
+            app.open_task(task.id, window, cx);
+            assert_eq!(app.section, Section::Tasks);
+            app.show_view(fern_core::View::Today, window, cx);
+            assert_eq!(app.section, Section::Tasks);
+            app.quick_add(window, cx);
             assert_eq!(app.section, Section::Tasks);
         });
     });
@@ -715,44 +704,6 @@ fn settings_window_reopen_while_closing_spawns_fresh_window_and_ignores_stale_di
             second.read_with(cx, |s, _| s.current_page()).unwrap(),
             settings_window::Page::Plugins
         );
-    });
-}
-
-#[gpui::test]
-fn show_view_and_quick_add_do_not_jump_into_disabled_tasks_section(
-    cx: &mut gpui::TestAppContext,
-) {
-    cx.update(|cx| {
-        theme::init(cx);
-        let _ = crate::keymap::load_default(&assets::Assets, cx);
-    });
-    let store = Rc::new(Store::open_in_memory().unwrap());
-    store
-        .update_preferences(|p| {
-            p.features.tasks = false;
-            p.features.things = true;
-        })
-        .unwrap();
-    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store, false, window, cx));
-    cx.simulate_resize(gpui::size(px(1200.), px(700.)));
-
-    cx.update(|window, cx| {
-        app.update(cx, |app, cx| {
-            assert_eq!(app.section, Section::Things);
-            app.show_view(fern_core::View::Today, window, cx);
-            assert_eq!(app.section, Section::Things);
-            assert_eq!(app.things.read(cx).view(), things_ui::ThingsViewKind::Today);
-
-            app.show_view(fern_core::View::Inbox, window, cx);
-            assert_eq!(app.section, Section::Things);
-            assert_eq!(app.things.read(cx).view(), things_ui::ThingsViewKind::Inbox);
-
-            app.show_view(fern_core::View::Trash, window, cx);
-            assert_eq!(app.section, Section::Things, "Trash must not jump to disabled Tasks");
-
-            app.quick_add(window, cx);
-            assert_eq!(app.section, Section::Things);
-        });
     });
 }
 

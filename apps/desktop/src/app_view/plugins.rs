@@ -5,7 +5,7 @@ use ui::prelude::*;
 use crate::settings_window;
 use crate::sidebar::Section;
 
-use super::{AppView, first_enabled_task_section};
+use super::AppView;
 
 fn is_plugin_view_reachable(
     plugin_id: &str,
@@ -123,7 +123,7 @@ impl AppView {
                 } = self.section
                 && !is_plugin_view_reachable(plugin_id.as_ref(), view_id.as_ref(), &active_views, cx)
             {
-                self.section = first_enabled_task_section(self.features);
+                self.section = Section::Tasks;
                 self.sync_active_section(cx);
             }
         }

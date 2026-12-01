@@ -1024,61 +1024,6 @@ impl SettingsWindow {
         let theme = cx.theme().clone();
         let colors = theme.colors();
         let features = self.preferences.features;
-        let warning_color = theme.status().warning;
-        let frontend_row = |id: &'static str,
-                            debug_id: &'static str,
-                            (name, hint): (&'static str, &'static str),
-                            on: bool,
-                            locked: bool,
-                            beta: bool,
-                            toggle: fn(&mut fern_core::Features)| {
-            v_flex()
-                .px_4()
-                .py_1p5()
-                .gap_0p5()
-                .child(
-                    h_flex()
-                        .id(id)
-                        .debug_selector(move || debug_id.to_owned())
-                        .when(!locked, |el| el.cursor_pointer())
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap_2()
-                                .child(Label::new(name))
-                                .when(beta, |row| row.child(Chip::new(strings.beta_badge, warning_color))),
-                        )
-                        .child(
-                            div()
-                                .when(locked, |el| el.opacity(0.6))
-                                .child(Switch::new().toggle_state(on)),
-                        )
-                        .when(!locked, |el| {
-                            el.on_click(cx.listener(move |this, _, window, cx| {
-                                this.update(window, cx, |p| {
-                                    toggle(&mut p.features);
-                                    p.features.sanitize();
-                                });
-                            }))
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(colors.text_muted)
-                        .child(hint),
-                )
-                .when(locked, |el| {
-                    el.child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(colors.text_muted)
-                            .child(strings.feature_last_frontend_hint),
-                    )
-                })
-        };
         let values = [
             features.calendar,
             features.matrix,
@@ -1130,27 +1075,6 @@ impl SettingsWindow {
                                 )
                         }),
                 ),
-            )
-            .child(
-                page_group(colors.surface_background)
-                    .child(frontend_row(
-                        "feature-tasks",
-                        "settings-feature-tasks",
-                        strings.feature_tasks_item,
-                        features.tasks,
-                        features.tasks && !features.things,
-                        false,
-                        |f| f.tasks = !f.tasks,
-                    ))
-                    .child(frontend_row(
-                        "feature-things",
-                        "settings-feature-things",
-                        strings.feature_things_item,
-                        features.things,
-                        features.things && !features.tasks,
-                        true,
-                        |f| f.things = !f.things,
-                    )),
             )
             .into_any_element()
     }

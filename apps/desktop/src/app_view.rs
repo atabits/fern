@@ -7,7 +7,6 @@ use desktop_common::plugin_bus::PluginBus;
 use fern_core::{RailItemId, Store, link::DeepLink};
 use gpui::Focusable as _;
 use plugin_ui::{PluginHost, PluginView, render_plugin_overlays};
-use things_ui::{ThingsEvent, ThingsView};
 use ui::prelude::*;
 use ui::{Placement, PopoverAttachment};
 
@@ -45,16 +44,6 @@ pub(crate) fn dismiss_plugin_modal(cx: &mut App) -> bool {
     plugin_ui::handle_plugin_modal_escape(cx)
 }
 
-fn first_enabled_task_section(features: fern_core::Features) -> Section {
-    if features.tasks {
-        Section::Tasks
-    } else if features.things {
-        Section::Things
-    } else {
-        Section::Tasks
-    }
-}
-
 trait WorkspaceSection {
     fn set_section_active(&self, active: bool, cx: &mut App);
     fn sync_section_external(&self, cx: &mut App);
@@ -88,7 +77,6 @@ macro_rules! impl_workspace_section {
 
 impl_workspace_section!(
     TodoView,
-    ThingsView,
     CalendarView,
     MatrixView,
     CountdownView,
@@ -101,7 +89,6 @@ pub struct AppView {
     pub(crate) store: Rc<Store>,
     section: Section,
     pub(crate) todo: gpui::Entity<TodoView>,
-    pub(crate) things: gpui::Entity<ThingsView>,
     pub(crate) calendar: gpui::Entity<CalendarView>,
     pub(crate) matrix: gpui::Entity<MatrixView>,
     pub(crate) countdown: gpui::Entity<CountdownView>,
@@ -243,38 +230,8 @@ impl AppView {
         );
         let store_features = initial_prefs.features;
         let rail_items = initial_prefs.rail_items.clone();
-        let initial_section = first_enabled_task_section(store_features);
-        let todo = cx.new(|cx| {
-            if initial_section == Section::Tasks {
-                TodoView::new(store.clone(), window, cx)
-            } else {
-                TodoView::new_inactive(store.clone(), window, cx)
-            }
-        });
-        let things = cx.new(|cx| {
-            if initial_section == Section::Things {
-                ThingsView::new(store.clone(), window, cx)
-            } else {
-                ThingsView::new_inactive(store.clone(), window, cx)
-            }
-        });
-        cx.subscribe_in(&things, window, |this, _, event: &ThingsEvent, window, cx| match event {
-            ThingsEvent::StartFocus {
-                task_id,
-                title,
-                stopwatch,
-            } => {
-                let (target_id, title, stopwatch) = (*task_id, title.clone(), *stopwatch);
-                if this.select(Section::Pomodoro, window, cx) {
-                    this.focus
-                        .update(cx, |focus, cx| focus.start_for(Some(target_id), title, stopwatch, cx));
-                }
-            }
-            ThingsEvent::OpenSearch => {
-                this.open_search(window, cx);
-            }
-        })
-        .detach();
+        let initial_section = Section::Tasks;
+        let todo = cx.new(|cx| TodoView::new(store.clone(), window, cx));
         let calendar = cx.new(|cx| CalendarView::new_inactive(store.clone(), window, cx));
         // A task clicked in the calendar opens in the task list with its details.
         cx.subscribe_in(&calendar, window, |this, _, calendar_view::OpenTask(id), window, cx| {
@@ -284,11 +241,7 @@ impl AppView {
         // A picker asked for in the calendar's right-click menu opens with the task in the list.
         cx.subscribe_in(&calendar, window, |this, _, calendar_view::OpenTaskPicker(id, what), window, cx| {
             let (id, what) = (*id, *what);
-            if !this.features.tasks && this.features.things {
-                this.open_task(id, window, cx);
-                return;
-            }
-            if !this.features.tasks || !this.select(Section::Tasks, window, cx) {
+            if !this.select(Section::Tasks, window, cx) {
                 return;
             }
             this.todo.update(cx, |todo, cx| {
@@ -446,7 +399,6 @@ impl AppView {
             store,
             section: initial_section,
             todo,
-            things,
             calendar,
             matrix,
             countdown,
@@ -553,10 +505,9 @@ impl AppView {
         false
     }
 
-    fn builtin_sections(&self) -> [(Section, &dyn WorkspaceSection); 8] {
+    fn builtin_sections(&self) -> [(Section, &dyn WorkspaceSection); 7] {
         [
             (Section::Tasks, &self.todo),
-            (Section::Things, &self.things),
             (Section::Calendar, &self.calendar),
             (Section::Matrix, &self.matrix),
             (Section::Countdown, &self.countdown),
@@ -690,12 +641,8 @@ impl AppView {
                 }
                 SearchEvent::OpenView(fern_core::View::Search(query)) => {
                     let query = query.clone();
-                    if this.features.tasks {
-                        if this.select(Section::Tasks, window, cx) {
-                            this.todo.update(cx, |todo, cx| todo.show_search_results(query, cx));
-                        }
-                    } else if this.features.things {
-                        let _ = this.select(Section::Things, window, cx);
+                    if this.select(Section::Tasks, window, cx) {
+                        this.todo.update(cx, |todo, cx| todo.show_search_results(query, cx));
                     }
                 }
                 SearchEvent::OpenView(view) => {
@@ -704,13 +651,7 @@ impl AppView {
                 }
                 SearchEvent::CreateTask(query) => {
                     let query = query.clone();
-                    let target = if (this.section == Section::Things && this.features.things)
-                        || (!this.features.tasks && this.features.things)
-                    {
-                        Section::Things
-                    } else {
-                        Section::Tasks
-                    };
+                    let target = Section::Tasks;
                     if desktop_common::plugin_bus::PluginHooksGlobal::global(cx)
                         .is_some_and(|hooks| hooks.is_active())
                         && let Some(win) = this.window_handle
@@ -768,7 +709,6 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         self.todo.update(cx, |todo, cx| todo.add_quick_with(text, date, priority, list, cx));
-        self.things.update(cx, |things, cx| things.sync_external(cx));
     }
 
     /// Creates a task from a plugin-modified `beforeTaskCreate` draft.
@@ -795,11 +735,7 @@ impl AppView {
 
     /// The add field of the task list, focused: New Task.
     pub fn quick_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let use_things = (self.section == Section::Things && self.features.things)
-            || (!self.features.tasks && self.features.things);
-        if use_things {
-            self.select(Section::Things, window, cx);
-        } else if self.features.tasks && self.select(Section::Tasks, window, cx) {
+        if self.select(Section::Tasks, window, cx) {
             self.todo.update(cx, |todo, cx| todo.focus_new_task(window, cx));
         }
     }
@@ -817,40 +753,13 @@ impl AppView {
     }
 
     fn show_view(&mut self, view: fern_core::View, window: &mut Window, cx: &mut Context<Self>) {
-        if self.features.tasks {
-            let target = if view == fern_core::View::Horizons && !self.features.horizons {
-                fern_core::View::Today
-            } else {
-                view
-            };
-            if self.select(Section::Tasks, window, cx) {
-                self.todo.update(cx, |todo, cx| todo.select_view(target, window, cx));
-            }
-        } else if self.features.things {
-            let things_view = match view {
-                fern_core::View::Inbox => Some(things_ui::ThingsViewKind::Inbox),
-                fern_core::View::Today => Some(things_ui::ThingsViewKind::Today),
-                fern_core::View::Tomorrow
-                | fern_core::View::Next7Days
-                | fern_core::View::Day(_) => Some(things_ui::ThingsViewKind::Upcoming),
-                fern_core::View::Completed | fern_core::View::WontDo => {
-                    Some(things_ui::ThingsViewKind::Logbook)
-                }
-                fern_core::View::List(id) => Some(things_ui::ThingsViewKind::Project(id)),
-                fern_core::View::All
-                | fern_core::View::Tag(_)
-                | fern_core::View::Search(_)
-                | fern_core::View::Filter(_)
-                | fern_core::View::Horizons
-                | fern_core::View::Summary => Some(things_ui::ThingsViewKind::Anytime),
-                fern_core::View::Trash => None,
-            };
-            if let Some(target_view) = things_view
-                && self.select(Section::Things, window, cx)
-            {
-                self.things
-                    .update(cx, |things, cx| things.select_view(target_view, window, cx));
-            }
+        let target = if view == fern_core::View::Horizons && !self.features.horizons {
+            fern_core::View::Today
+        } else {
+            view
+        };
+        if self.select(Section::Tasks, window, cx) {
+            self.todo.update(cx, |todo, cx| todo.select_view(target, window, cx));
         }
     }
 
@@ -896,8 +805,7 @@ impl AppView {
             }
         }
         if !self.section.enabled(self.features) {
-            let fallback = first_enabled_task_section(self.features);
-            self.select(fallback, window, cx);
+            self.select(Section::Tasks, window, cx);
         }
         self.sync_title_bar_appearance(cx);
         cx.notify();
@@ -983,16 +891,9 @@ impl AppView {
         cx.notify();
     }
 
-    /// Opens a task from a `fern://task/…` link or notice, routing to Things when Things is active
-    /// or Classic Tasks is turned off.
+    /// Opens a task from a `fern://task/…` link or notice.
     pub fn open_task(&mut self, task: fern_core::Id, window: &mut Window, cx: &mut Context<Self>) {
-        let use_things = (self.section == Section::Things && self.features.things)
-            || (!self.features.tasks && self.features.things);
-        if use_things {
-            if self.select(Section::Things, window, cx) {
-                self.things.update(cx, |things, cx| things.open_task(task, window, cx));
-            }
-        } else if self.features.tasks && self.select(Section::Tasks, window, cx) {
+        if self.select(Section::Tasks, window, cx) {
             self.todo.update(cx, |todo, cx| {
                 todo.open_task_in_all(task, cx);
             });
@@ -1057,9 +958,6 @@ impl AppView {
         match &self.section {
             Section::Tasks | Section::Search => {
                 self.todo.update(cx, |todo, cx| todo.dismiss_transient(window, cx))
-            }
-            Section::Things => {
-                self.things.update(cx, |things, cx| things.dismiss_transient(window, cx))
             }
             Section::Calendar => {
                 self.calendar.update(cx, |cal, cx| cal.try_dismiss_transient(window, cx))

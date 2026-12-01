@@ -92,7 +92,11 @@ impl AppView {
         if self.dragging_rail.is_none() {
             self.rail_drag_origin = Some(self.rail_items.clone());
         }
-        self.dragging_rail = Some(Section::try_from_rail_item(&dragged));
+        let Some(dragged_section) = Section::try_from_rail_item(&dragged) else {
+            self.cancel_rail_drag(window, cx);
+            return;
+        };
+        self.dragging_rail = Some(dragged_section);
         let plugin_views = cx
             .try_global::<PluginBus>()
             .map(|bus| bus.sidebar_views.clone())

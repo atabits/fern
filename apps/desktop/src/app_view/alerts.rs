@@ -71,7 +71,6 @@ impl AppView {
         self.notices.items.retain(|n| n != notice);
         desktop_common::data_version::data_changed(cx.entity_id(), cx);
         self.todo.update(cx, |todo, cx| todo.sync_external(cx));
-        self.things.update(cx, |things, cx| things.sync_external(cx));
         self.calendar.update(cx, |calendar, cx| calendar.sync_external(cx));
         self.matrix.update(cx, |matrix, cx| matrix.sync_external(cx));
         cx.notify();
@@ -182,7 +181,6 @@ impl AppView {
         desktop_common::data_version::data_changed(cx.entity_id(), cx);
         if touched_tasks {
             self.todo.update(cx, |todo, cx| todo.sync_external(cx));
-            self.things.update(cx, |things, cx| things.sync_external(cx));
             self.calendar.update(cx, |calendar, cx| calendar.sync_external(cx));
             self.matrix.update(cx, |matrix, cx| matrix.sync_external(cx));
         }

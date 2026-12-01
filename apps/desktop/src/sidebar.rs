@@ -69,7 +69,6 @@ impl Render for DraggedRailItem {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
     Tasks,
-    Things,
     Calendar,
     Habits,
     Pomodoro,
@@ -83,38 +82,35 @@ pub enum Section {
     },
 }
 
-impl From<RailSection> for Section {
-    fn from(section: RailSection) -> Self {
+impl Section {
+    pub fn try_from_rail_section(section: RailSection) -> Option<Self> {
         match section {
-            RailSection::Tasks => Section::Tasks,
-            RailSection::Things => Section::Things,
-            RailSection::Calendar => Section::Calendar,
-            RailSection::Pomodoro => Section::Pomodoro,
-            RailSection::Habits => Section::Habits,
-            RailSection::Search => Section::Search,
-            RailSection::Matrix => Section::Matrix,
-            RailSection::Countdown => Section::Countdown,
-            RailSection::LifeClock => Section::LifeClock,
+            RailSection::Tasks => Some(Section::Tasks),
+            RailSection::Things => None,
+            RailSection::Calendar => Some(Section::Calendar),
+            RailSection::Pomodoro => Some(Section::Pomodoro),
+            RailSection::Habits => Some(Section::Habits),
+            RailSection::Search => Some(Section::Search),
+            RailSection::Matrix => Some(Section::Matrix),
+            RailSection::Countdown => Some(Section::Countdown),
+            RailSection::LifeClock => Some(Section::LifeClock),
         }
     }
-}
 
-impl Section {
-    pub fn try_from_rail_item(item: &RailItemId) -> Self {
+    pub fn try_from_rail_item(item: &RailItemId) -> Option<Self> {
         match item {
-            RailItemId::BuiltIn(section) => Self::from(*section),
-            RailItemId::Plugin { plugin_id, view_id } => Self::Plugin {
+            RailItemId::BuiltIn(section) => Self::try_from_rail_section(*section),
+            RailItemId::Plugin { plugin_id, view_id } => Some(Self::Plugin {
                 plugin_id: plugin_id.clone().into(),
                 view_id: view_id.clone().into(),
-            },
+            }),
         }
     }
 
-    /// Whether Settings → Features leaves the section on; Search and active plugin views are shown.
+    /// Whether Settings → Features leaves the section on; Tasks, Search and active plugin views are shown.
     pub fn enabled(&self, features: fern_core::Features) -> bool {
         match self {
-            Section::Tasks => features.tasks,
-            Section::Things => features.things,
+            Section::Tasks => true,
             Section::Search => true,
             Section::Calendar => features.calendar,
             Section::Matrix => features.matrix,
@@ -129,7 +125,6 @@ impl Section {
     pub fn title(&self, strings: &Strings) -> SharedString {
         match self {
             Section::Tasks => strings.section_tasks.into(),
-            Section::Things => strings.section_things.into(),
             Section::Calendar => strings.section_calendar.into(),
             Section::Habits => strings.section_habits.into(),
             Section::Pomodoro => strings.section_pomodoro.into(),
@@ -146,7 +141,6 @@ impl Section {
             // Filled glyphs as in the original, drawn for Fern (`assets/icons/fern_*.svg`): a target
             // for Focus and a clock for Habit.
             Section::Tasks => IconName::FernTasks,
-            Section::Things => IconName::Layers,
             Section::Calendar => IconName::FernCalendar,
             Section::Habits => IconName::FernHabit,
             Section::Pomodoro => IconName::FernFocus,
@@ -161,7 +155,6 @@ impl Section {
     fn id(&self) -> SharedString {
         match self {
             Section::Tasks => "section-tasks".into(),
-            Section::Things => "section-things".into(),
             Section::Calendar => "section-calendar".into(),
             Section::Habits => "section-habits".into(),
             Section::Pomodoro => "section-pomodoro".into(),
@@ -201,17 +194,17 @@ fn resolve_rail_entries(
     for item in order {
         match item {
             RailItemId::BuiltIn(rail_sec) => {
-                if seen_builtins.insert(*rail_sec) {
-                    let section = Section::from(*rail_sec);
-                    if section.enabled(features) {
-                        let title = section.title(strings);
-                        entries.push(ResolvedRailEntry {
-                            item: RailItemId::BuiltIn(*rail_sec),
-                            section,
-                            title,
-                            icon_svg: None,
-                        });
-                    }
+                if seen_builtins.insert(*rail_sec)
+                    && let Some(section) = Section::try_from_rail_section(*rail_sec)
+                    && section.enabled(features)
+                {
+                    let title = section.title(strings);
+                    entries.push(ResolvedRailEntry {
+                        item: RailItemId::BuiltIn(*rail_sec),
+                        section,
+                        title,
+                        icon_svg: None,
+                    });
                 }
             }
             RailItemId::Plugin { plugin_id, view_id } => {
@@ -234,17 +227,17 @@ fn resolve_rail_entries(
     }
 
     for rail_sec in RailSection::ALL {
-        if seen_builtins.insert(rail_sec) {
-            let section = Section::from(rail_sec);
-            if section.enabled(features) {
-                let title = section.title(strings);
-                entries.push(ResolvedRailEntry {
-                    item: RailItemId::BuiltIn(rail_sec),
-                    section,
-                    title,
-                    icon_svg: None,
-                });
-            }
+        if seen_builtins.insert(rail_sec)
+            && let Some(section) = Section::try_from_rail_section(rail_sec)
+            && section.enabled(features)
+        {
+            let title = section.title(strings);
+            entries.push(ResolvedRailEntry {
+                item: RailItemId::BuiltIn(rail_sec),
+                section,
+                title,
+                icon_svg: None,
+            });
         }
     }
 
@@ -374,7 +367,7 @@ pub fn render(
             .as_deref()
             .filter(|_| !is_dragged)
             .and_then(|svg| rasterize_rail_svg(svg, icon_color, cx));
-        let tooltip_el = is_hovered.then(|| side_tooltip(entry.title, section == Section::Things, cx));
+        let tooltip_el = is_hovered.then(|| side_tooltip(entry.title, cx));
         let on_select = on_select.clone();
         let on_hover = on_hover.clone();
         let on_start_drag = on_start_drag.clone();
@@ -610,11 +603,8 @@ pub fn render(
 
 /// A tooltip at the right of a sidebar icon, level with it, shown while it is hovered, as the
 /// original's sidebar shows them.
-fn side_tooltip(text: impl Into<SharedString>, beta: bool, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    let colors = theme.colors();
-    let warning = theme.status().warning;
-    let beta_label = i18n::t(cx).beta_badge;
+fn side_tooltip(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
+    let colors = cx.theme().colors();
     div().absolute().left(px(46.)).top_0().h_full().flex().items_center().child(gpui::deferred(
         h_flex()
             .items_center()
@@ -629,8 +619,7 @@ fn side_tooltip(text: impl Into<SharedString>, beta: bool, cx: &App) -> impl Int
             .text_color(colors.text)
             .text_size(px(12.))
             .whitespace_nowrap()
-            .child(text.into())
-            .when(beta, |el| el.child(Chip::new(beta_label, warning))),
+            .child(text.into()),
     ))
 }
 
@@ -733,12 +722,12 @@ mod tests {
             })
         );
 
-        // Switching to Things only hides Tasks and shows Things.
+        // Even if legacy preferences had `tasks = false, things = true`, Tasks stays visible and Things stays excluded.
         features.tasks = false;
         features.things = true;
-        let visible_things = visible_rail_items(&order, features, &active_plugins);
-        assert!(!visible_things.contains(&RailItemId::BuiltIn(RailSection::Tasks)));
-        assert!(visible_things.contains(&RailItemId::BuiltIn(RailSection::Things)));
+        let visible_legacy = visible_rail_items(&order, features, &active_plugins);
+        assert!(visible_legacy.contains(&RailItemId::BuiltIn(RailSection::Tasks)));
+        assert!(!visible_legacy.contains(&RailItemId::BuiltIn(RailSection::Things)));
     }
 
     #[test]

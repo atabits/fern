@@ -226,6 +226,7 @@ pub struct TodoView {
     synced_list_key: Option<(RowsCacheKey, bool, bool, bool, Option<Id>)>,
     list_entry_bounds: Rc<RefCell<HashMap<usize, gpui::Bounds<Pixels>>>>,
     list_colors: HashMap<Id, Hsla>,
+    archived_list_ids: HashSet<Id>,
     tag_colors: Rc<HashMap<String, Hsla>>,
     tag_colors_ci: HashMap<String, Hsla>,
     folders: Vec<ListFolder>,
@@ -467,6 +468,7 @@ impl TodoView {
             synced_list_key: None,
             list_entry_bounds: Rc::new(RefCell::new(HashMap::new())),
             list_colors: HashMap::new(),
+            archived_list_ids: HashSet::new(),
             tag_colors: Rc::new(HashMap::new()),
             tag_colors_ci: HashMap::new(),
             folders: Vec::new(),
@@ -731,6 +733,7 @@ impl TodoView {
         if let Some(lists) = self.check(self.store.lists()) {
             self.lists = lists;
             self.refresh_list_colors();
+            self.refresh_archived_list_ids();
         }
         if let Some(filters) = self.check(self.store.filters()) {
             let list_tree = fern_core::ListTree::build(&self.lists);
@@ -941,6 +944,10 @@ impl TodoView {
             .collect();
     }
 
+    pub(super) fn refresh_archived_list_ids(&mut self) {
+        self.archived_list_ids = fern_core::ListTree::build(&self.lists).effectively_archived_ids();
+    }
+
     pub(super) fn refresh_tag_colors(&mut self) {
         let mut exact = HashMap::with_capacity(self.tags.len());
         let mut ci = HashMap::with_capacity(self.tags.len());
@@ -1047,8 +1054,7 @@ impl TodoView {
 
     /// The lists not archived (including transitively via archived ancestors), for choosing a list.
     fn active_lists(&self) -> Vec<List> {
-        let archived = fern_core::ListTree::build(&self.lists).effectively_archived_ids();
-        self.lists.iter().filter(|l| !archived.contains(&l.id)).cloned().collect()
+        self.lists.iter().filter(|l| !self.archived_list_ids.contains(&l.id)).cloned().collect()
     }
 
     /// Database errors are shown in a line at the bottom of the window instead of crashing.
@@ -1066,7 +1072,7 @@ impl TodoView {
     }
 
     pub(super) fn is_list_archived(&self, list_id: Id) -> bool {
-        fern_core::ListTree::build(&self.lists).is_effectively_archived(list_id)
+        self.archived_list_ids.contains(&list_id)
     }
 
     pub(super) fn is_current_view_archived_list(&self) -> bool {

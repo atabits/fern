@@ -1836,3 +1836,89 @@ fn calendar_hides_transitively_archived_subprojects_and_filters_subtrees(cx: &mu
         });
     });
 }
+
+#[gpui::test]
+fn multi_day_task_deduplicates_deadline_within_span(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let day1 = NaiveDate::from_ymd_opt(2026, 6, 10).unwrap();
+    let day3 = NaiveDate::from_ymd_opt(2026, 6, 12).unwrap();
+    let day4 = NaiveDate::from_ymd_opt(2026, 6, 13).unwrap();
+
+    // Deadline falls on end_date (inside multi-day span): must not emit duplicate deadline_bar or double-count.
+    let inside = store.add_task("Span with end deadline").unwrap();
+    store.set_due(inside.id, Some(day1), None).unwrap();
+    store.set_due_end(inside.id, Some((day3, None))).unwrap();
+    store.set_deadline(inside.id, Some(day3)).unwrap();
+
+    // Deadline falls after end_date: must still emit deadline_bar on day4.
+    let outside = store.add_task("Span with later deadline").unwrap();
+    store.set_due(outside.id, Some(day1), None).unwrap();
+    store.set_due_end(outside.id, Some((day3, None))).unwrap();
+    store.set_deadline(outside.id, Some(day4)).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut cal = CalendarView::new(store.clone(), window, cx);
+        cal.month = calendar::month_start(day1);
+        cal.anchor = day1;
+        cal.reload(cx);
+        cal
+    });
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        view.update(cx, |cal, cx| {
+            let buckets = cal.bucket_range(day1, day4, day1, cx);
+            assert!(
+                buckets.deadlines.get(&day3).is_none_or(|v| !v.iter().any(|t| t.id == inside.id)),
+                "deadline inside multi-day span must not duplicate into deadlines bucket"
+            );
+            assert!(
+                buckets.deadlines.get(&day4).is_some_and(|v| v.iter().any(|t| t.id == outside.id)),
+                "deadline outside multi-day span must appear in deadlines bucket"
+            );
+
+            let counts = cal.year_counts(2026, day1, cx);
+            // day3 has both multi-day spans (2 tasks) and 0 separate deadlines.
+            assert_eq!(counts.get(&day3).copied(), Some(2));
+            // day4 has only the outside deadline (1).
+            assert_eq!(counts.get(&day4).copied(), Some(1));
+        });
+    });
+}
+
+#[gpui::test]
+fn calendar_reload_precomputes_expanded_lists_for_subproject_filter(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = Local::now().date_naive();
+    let parent = store.create_list("Parent").unwrap();
+    let child = store.create_list("Child").unwrap();
+    let other = store.create_list("Other").unwrap();
+    store.set_list_parent(child.id, Some(parent.id)).unwrap();
+
+    let child_task = store.add_task("Child task").unwrap();
+    store.set_list(child_task.id, Some(child.id)).unwrap();
+    store.set_due(child_task.id, Some(today), None).unwrap();
+
+    let other_task = store.add_task("Other task").unwrap();
+    store.set_list(other_task.id, Some(other.id)).unwrap();
+    store.set_due(other_task.id, Some(today), None).unwrap();
+
+    store.set_setting("calendar_list_filter", &parent.id.to_string()).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| CalendarView::new(store.clone(), window, cx));
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        let cal = view.read(cx);
+        assert!(cal.tasks.iter().any(|t| t.id == child_task.id), "parent filter must keep child subproject task");
+        assert!(!cal.tasks.iter().any(|t| t.id == other_task.id), "parent filter must exclude unrelated list task");
+    });
+}

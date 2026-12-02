@@ -22,7 +22,7 @@ use desktop_common::actions::{
 use desktop_common::layout;
 use desktop_common::text_input::{Mode, Submitted, TextInput};
 use fern_core::matrix::{
-    DropOutcome, MatrixKind, QuadrantRule, build_tag_families, quadrant_of,
+    DropOutcome, MatrixKind, QuadrantRule, build_tag_families,
 };
 use fern_core::{Id, Kind, List, Preferences, Store, Task, TaskDraft};
 use fern_i18n::{self as i18n, Strings};
@@ -563,7 +563,13 @@ impl MatrixView {
         if shown && self.rules[quadrant].matches_with_context(task, today, &self.tag_families, Some(&list_tree)) {
             return None;
         }
-        let actual = shown.then(|| quadrant_of(&self.rules, task, today)).flatten();
+        let actual = shown
+            .then(|| {
+                self.rules
+                    .iter()
+                    .position(|r| r.matches_with_context(task, today, &self.tag_families, Some(&list_tree)))
+            })
+            .flatten();
         let destination = match actual {
             Some(actual) => self.quadrant_title(actual, strings).1,
             None => task

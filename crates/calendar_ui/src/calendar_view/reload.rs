@@ -200,7 +200,6 @@ impl CalendarView {
                 self.list_names.push((list.id, list.name.clone()));
             }
         }
-        self.lists = lists;
         if let Some(menu) = &mut self.context_menu {
             match self.store.task(menu.id) {
                 Ok(Some(task)) if !task.is_deleted() => {
@@ -230,6 +229,13 @@ impl CalendarView {
             .flatten()
             .map(|raw| CalendarFilter::parse(&raw, &self.list_names, &self.tag_names))
             .unwrap_or_default();
+        let expanded_lists = if !self.filter.all {
+            self.filter.expanded_lists(&list_tree)
+        } else {
+            HashSet::new()
+        };
+        drop(list_tree);
+        self.lists = lists;
         if self.mode == CalendarMode::Agenda {
             let from = self.agenda_start();
             if self.options.show_countdowns {
@@ -239,10 +245,9 @@ impl CalendarView {
             }
             match self.store.tasks() {
                 Ok(mut tasks) => {
-                    let list_tree = fern_core::ListTree::build(&self.lists);
                     tasks.retain(|task| !task.list_id.is_some_and(|l| hidden_lists.contains(&l)));
                     if !self.filter.all {
-                        tasks.retain(|task| self.filter.matches_with_lists(task, Some(&list_tree)));
+                        tasks.retain(|task| self.filter.matches_with_expanded(task, &expanded_lists));
                     }
                     self.sidebar_busy_days.clear();
                     for t in tasks.iter().filter(|t| !t.is_closed() && !t.is_deleted()) {
@@ -309,10 +314,9 @@ impl CalendarView {
             cx.notify();
             return;
         };
-        let list_tree = fern_core::ListTree::build(&self.lists);
         all.retain(|task| !task.list_id.is_some_and(|l| hidden_lists.contains(&l)));
         if !self.filter.all {
-            all.retain(|task| self.filter.matches_with_lists(task, Some(&list_tree)));
+            all.retain(|task| self.filter.matches_with_expanded(task, &expanded_lists));
         }
         self.sidebar_busy_days.clear();
         self.tasks.clear();

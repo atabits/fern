@@ -40,19 +40,22 @@ impl CalendarFilter {
     }
 
     pub(super) fn matches(&self, task: &Task) -> bool {
-        self.matches_with_lists(task, None)
+        self.matches_with_expanded(task, &self.lists)
     }
 
-    pub(super) fn matches_with_lists(&self, task: &Task, list_tree: Option<&fern_core::ListTree<'_>>) -> bool {
+    pub(super) fn expanded_lists(&self, list_tree: &fern_core::ListTree<'_>) -> HashSet<Option<Id>> {
+        if self.lists.is_empty() {
+            return HashSet::new();
+        }
+        let selected: Vec<Option<Id>> = self.lists.iter().copied().collect();
+        list_tree.expand_list_ids(&selected)
+    }
+
+    pub(super) fn matches_with_expanded(&self, task: &Task, expanded_lists: &HashSet<Option<Id>>) -> bool {
         if self.all {
             return true;
         }
-        let list_ok = !self.lists.is_empty()
-            && (self.lists.contains(&task.list_id)
-                || list_tree.is_some_and(|tree| {
-                    let selected: Vec<Option<Id>> = self.lists.iter().copied().collect();
-                    tree.expand_list_ids(&selected).contains(&task.list_id)
-                }));
+        let list_ok = !expanded_lists.is_empty() && expanded_lists.contains(&task.list_id);
         list_ok
             || (!self.tags.is_empty() && task.tags.iter().any(|t| self.tags.contains(&t.to_lowercase())))
     }

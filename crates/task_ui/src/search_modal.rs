@@ -108,6 +108,7 @@ pub struct SearchModal {
     all_tasks: Vec<Task>,
     all_habits: Vec<Habit>,
     all_lists: Vec<List>,
+    archived_list_ids: HashSet<Id>,
     all_tags: Vec<Tag>,
     results_rows: Vec<SearchRow>,
     results_list_state: ListState,
@@ -156,6 +157,7 @@ impl SearchModal {
         let all_tasks = store.tasks().unwrap_or_default();
         let all_habits = store.habits().unwrap_or_default();
         let all_lists = store.lists().unwrap_or_default();
+        let archived_list_ids = fern_core::ListTree::build(&all_lists).effectively_archived_ids();
         let all_tags = store.tags().unwrap_or_default();
         cx.observe_global::<desktop_common::data_version::DataVersion>(|this, cx| {
             if desktop_common::data_version::changed_elsewhere(cx.entity_id(), cx) {
@@ -189,6 +191,7 @@ impl SearchModal {
             all_tasks,
             all_habits,
             all_lists,
+            archived_list_ids,
             all_tags,
             results_rows: Vec::new(),
             results_list_state: ListState::new(0, ListAlignment::Top, px(200.)),
@@ -240,6 +243,7 @@ impl SearchModal {
         self.all_tasks = self.store.tasks().unwrap_or_default();
         self.all_habits = self.store.habits().unwrap_or_default();
         self.all_lists = self.store.lists().unwrap_or_default();
+        self.archived_list_ids = fern_core::ListTree::build(&self.all_lists).effectively_archived_ids();
         self.all_tags = self.store.tags().unwrap_or_default();
     }
 
@@ -773,10 +777,7 @@ impl SearchModal {
     }
 
     fn is_task_read_only(&self, task: &Task) -> bool {
-        task.is_deleted()
-            || task.list_id.is_some_and(|id| {
-                fern_core::ListTree::build(&self.all_lists).is_effectively_archived(id)
-            })
+        task.is_deleted() || task.list_id.is_some_and(|id| self.archived_list_ids.contains(&id))
     }
 
     fn finish_complete_task(

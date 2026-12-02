@@ -240,6 +240,7 @@ impl TodoView {
         let Some(drag) = self.panel_dnd.panel_drag.take() else { return false };
         self.preferences = drag.orig_preferences;
         self.lists = drag.orig_lists;
+        self.refresh_archived_list_ids();
         self.folders = drag.orig_folders;
         self.tags = drag.orig_tags;
         self.filters = drag.orig_filters;

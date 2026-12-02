@@ -137,6 +137,7 @@ impl TodoView {
             if let Some(lists) = self.check(self.store.lists()) {
                 self.lists = lists;
                 self.refresh_list_colors();
+                self.refresh_archived_list_ids();
                 self.panel_dnd.lists_index_dirty = true;
             }
         }

@@ -492,7 +492,7 @@ impl TodoView {
                 window.focus(&this.list_focus, cx);
                 if event.click_count() >= 2 {
                     this.set_view(View::List(sub_id), cx);
-                } else {
+                } else if !read_only {
                     this.active_inline_project = if this.active_inline_project == Some(sub_id) {
                         None
                     } else {
@@ -958,6 +958,17 @@ impl TodoView {
         let result = (|| -> anyhow::Result<()> {
             let Some(dragged_task) = self.store.task(dragged)? else { return Ok(()) };
             let mut advanced_repeat = false;
+            let group_sets_list = matches!(
+                plan.group_drop,
+                Some(DropTarget::Section { .. } | DropTarget::List(_))
+            );
+            let target_task = if plan.group_drop.is_none()
+                || (matches!(self.view, View::List(_)) && !group_sets_list)
+            {
+                self.store.task(plan.target_id)?
+            } else {
+                None
+            };
             if let Some(group_drop) = plan.group_drop {
                 match group_drop {
                     DropTarget::Section { list, section } => {
@@ -1005,13 +1016,18 @@ impl TodoView {
                         self.apply_column_value(dragged, other)?;
                     }
                 }
-            } else if let Some(target_task) = self.store.task(plan.target_id)? {
-                if matches!(self.view, View::List(_)) && dragged_task.list_id != target_task.list_id {
-                    self.store.set_list(dragged, target_task.list_id)?;
-                }
-                if dragged_task.is_completed() && !target_task.is_completed() {
-                    self.store.set_completed(dragged, false)?;
-                }
+            } else if let Some(target_task) = &target_task
+                && dragged_task.is_completed()
+                && !target_task.is_completed()
+            {
+                self.store.set_completed(dragged, false)?;
+            }
+            if matches!(self.view, View::List(_))
+                && !group_sets_list
+                && let Some(target_task) = &target_task
+                && dragged_task.list_id != target_task.list_id
+            {
+                self.store.set_list(dragged, target_task.list_id)?;
             }
             if !advanced_repeat {
                 self.store.move_task_in_tree(dragged, plan.new_parent, plan.order_target)?;

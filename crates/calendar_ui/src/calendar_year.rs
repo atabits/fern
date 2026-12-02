@@ -232,6 +232,14 @@ pub(super) fn dates_between(from: NaiveDate, through: NaiveDate) -> impl Iterato
     from.iter_days().take_while(move |date| *date <= through)
 }
 
+/// Whether `date` falls within the task's rendered due-to-end date span.
+pub(super) fn task_span_contains(task: &fern_core::Task, date: NaiveDate) -> bool {
+    task.due_date.is_some_and(|due| {
+        let end = task.end_date.unwrap_or(due).max(due);
+        (due..=end).contains(&date)
+    })
+}
+
 impl CalendarView {
     fn begin_year_transition(&mut self, target: NaiveDate, cx: &App) {
         let precise_position = self.year_scroll.precise_position.take();
@@ -353,7 +361,7 @@ impl CalendarView {
         self.set_mode(mode, cx);
     }
 
-    fn year_counts(&self, year: i32, today: NaiveDate, cx: &App) -> BTreeMap<NaiveDate, usize> {
+    pub(super) fn year_counts(&self, year: i32, today: NaiveDate, cx: &App) -> BTreeMap<NaiveDate, usize> {
         let (Some(first), Some(last)) = (
             NaiveDate::from_ymd_opt(year, 1, 1),
             NaiveDate::from_ymd_opt(year, 12, 31),
@@ -382,7 +390,7 @@ impl CalendarView {
             if let Some(dl) = task.deadline
                 && self.options.shows_deadline(task, dl)
                 && (first..=last).contains(&dl)
-                && task.due_date != Some(dl)
+                && !task_span_contains(task, dl)
             {
                 *counts.entry(dl).or_default() += 1;
             }
@@ -955,7 +963,7 @@ impl CalendarView {
         let deadlines: Vec<_> = self
             .tasks
             .iter()
-            .filter(|t| self.options.shows_deadline(t, date) && t.due_date != Some(date))
+            .filter(|t| self.options.shows_deadline(t, date) && !task_span_contains(t, date))
             .collect();
         let events = self.events_on(date, cx);
         let extras = self.day_extras(date, cx);

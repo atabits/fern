@@ -1,6 +1,6 @@
 use chrono::Duration;
 use desktop_common::keymap;
-use fern_core::matrix::MatrixDate;
+use fern_core::matrix::{MatrixDate, quadrant_of};
 use fern_core::{Priority, Store};
 use gpui::EntityInputHandler;
 use task_ui::task_rows::{GroupBy, SortBy};
@@ -596,4 +596,37 @@ fn typing_in_detail_card_updates_matrix_tasks_and_cache_via_task_text_edited(cx:
     cx.update(|_, cx| view.update(cx, |m, cx| m.close_detail_card(cx)));
     cx.run_until_parked();
     cx.update(|_, cx| assert!(desktop_common::data_version::changed_elsewhere(observer.entity_id(), cx)));
+}
+
+#[gpui::test]
+fn destination_notice_resolves_actual_quadrant_via_list_tree(cx: &mut gpui::TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let parent = store.create_list("Work").unwrap();
+    let child = store.create_list("Backend").unwrap();
+    store.set_list_parent(child.id, Some(parent.id)).unwrap();
+    let task = store.add_task("Fix latency").unwrap();
+    store.set_list(task.id, Some(child.id)).unwrap();
+    let task = store.task(task.id).unwrap().unwrap();
+    let today = Local::now().date_naive();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        let matrix = cx.new(|cx| MatrixView::new(store.clone(), cx));
+        matrix.update(cx, |m, cx| {
+            m.reload(cx);
+            m.rules[0].lists = vec![Some(parent.id)];
+            m.rules[0].priorities.clear();
+            m.rules[0].dates.clear();
+            m.rules[0].tags.clear();
+            m.rules[1].lists = vec![None];
+            let strings = i18n::t(cx);
+            let expected_title = m.quadrant_title(0, strings).1;
+            let notice = m.destination_notice(1, &task, today, strings);
+            assert!(
+                matches!(notice, Some(MatrixNotice::SavedElsewhere(ref dest)) if *dest == expected_title),
+                "destination_notice must resolve subproject task to Q0 via ListTree"
+            );
+        });
+    });
 }

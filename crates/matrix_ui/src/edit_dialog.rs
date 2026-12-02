@@ -61,18 +61,26 @@ impl MatrixView {
 
         // Lists
         let mut list_chips = vec![all("matrix-lists-all", rule.lists.is_empty(), Box::new(|r: &mut QuadrantRule| r.lists.clear()))];
-        let known_list_ids: std::collections::HashSet<_> = self.lists.iter().map(|list| list.id).collect();
+        let list_tree = fern_core::ListTree::build(&self.lists);
+        let active_lists = list_tree.flatten_active_with_depth(|_| true);
+        let active_list_ids: std::collections::HashSet<_> = active_lists.iter().map(|(list, _)| list.id).collect();
         let selected_lists: std::collections::HashSet<_> = rule.lists.iter().copied().collect();
         let unavailable_lists = rule
             .lists
             .iter()
             .flatten()
             .copied()
-            .filter(|id| !known_list_ids.contains(id))
-            .map(|id| (Some(id), strings.matrix_unavailable_list.to_owned()));
-        let list_tree = fern_core::ListTree::build(&self.lists);
+            .filter(|id| !active_list_ids.contains(id))
+            .map(|id| {
+                let label = self
+                    .lists
+                    .iter()
+                    .find(|list| list.id == id)
+                    .map_or_else(|| strings.matrix_unavailable_list.to_owned(), |list| list.name.clone());
+                (Some(id), label)
+            });
         let list_choices = std::iter::once((None, strings.inbox.to_owned()))
-            .chain(list_tree.flatten_active_with_depth(|_| true).into_iter().map(|(list, _)| {
+            .chain(active_lists.into_iter().map(|(list, _)| {
                 (Some(list.id), list_tree.path_label(list.id, " / "))
             }))
             .chain(unavailable_lists);

@@ -111,7 +111,7 @@ impl CalendarView {
             if let Some(dl) = task.deadline
                 && self.options.shows_deadline(task, dl)
                 && (first..=last).contains(&dl)
-                && task.due_date != Some(dl)
+                && !calendar_year::task_span_contains(task, dl)
             {
                 deadlines.entry(dl).or_default().push(task);
             }

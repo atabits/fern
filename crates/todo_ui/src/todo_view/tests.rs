@@ -3241,3 +3241,122 @@ fn inline_subproject_hierarchy_indents_nested_levels_and_sidebar_horizontal_drag
         "horizontal left drag should outdent Sibling back to root"
     );
 }
+
+#[gpui::test]
+fn cross_project_task_drop_syncs_list_id_for_kind_and_complete_groups(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let root = store.create_list("Root").unwrap();
+    let sub = store.create_list("Sub").unwrap();
+    store.set_list_parent(sub.id, Some(root.id)).unwrap();
+
+    let root_task = store.add_task("Root task").unwrap();
+    store.set_list(root_task.id, Some(root.id)).unwrap();
+    let root_done = store.add_task("Root done").unwrap();
+    store.set_list(root_done.id, Some(root.id)).unwrap();
+    store.set_completed(root_done.id, true).unwrap();
+
+    let sub_task = store.add_task("Sub task").unwrap();
+    store.set_list(sub_task.id, Some(sub.id)).unwrap();
+    let sub_task_2 = store.add_task("Sub task 2").unwrap();
+    store.set_list(sub_task_2.id, Some(sub.id)).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::List(root.id), cx);
+        view
+    });
+    cx.run_until_parked();
+
+    // Drop sub_task as a child of root_task with DropTarget::Kind(Kind::Task).
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.apply_task_drop(
+                sub_task.id,
+                task_rows::TaskDropPlan {
+                    target_id: root_task.id,
+                    after: false,
+                    target_level: 1,
+                    group_drop: Some(DropTarget::Kind(fern_core::Kind::Task)),
+                    new_parent: Some(root_task.id),
+                    order_target: None,
+                    expand_parent: Some(root_task.id),
+                },
+                cx,
+            );
+        });
+    });
+    let moved = store.task(sub_task.id).unwrap().unwrap();
+    assert_eq!(moved.list_id, Some(root.id), "Kind group drop must sync list_id to target task's list");
+    assert_eq!(moved.parent_id, Some(root_task.id));
+
+    // Drop sub_task_2 onto root_done with DropTarget::Complete.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.apply_task_drop(
+                sub_task_2.id,
+                task_rows::TaskDropPlan {
+                    target_id: root_done.id,
+                    after: false,
+                    target_level: 0,
+                    group_drop: Some(DropTarget::Complete),
+                    new_parent: None,
+                    order_target: Some((root_done.id, false)),
+                    expand_parent: None,
+                },
+                cx,
+            );
+        });
+    });
+    let completed = store.task(sub_task_2.id).unwrap().unwrap();
+    assert!(completed.is_completed());
+    assert_eq!(completed.list_id, Some(root.id), "Complete group drop must sync list_id to target task's list");
+}
+
+#[gpui::test]
+fn cached_archived_list_ids_tracks_transitive_archive_changes(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let parent = store.create_list("Parent").unwrap();
+    let child = store.create_list("Child").unwrap();
+    store.set_list_parent(child.id, Some(parent.id)).unwrap();
+    let task = store.add_task("Nested task").unwrap();
+    store.set_list(task.id, Some(child.id)).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(!v.is_list_archived(parent.id));
+        assert!(!v.is_list_archived(child.id));
+        assert!(!v.is_task_read_only(&store.task(task.id).unwrap().unwrap()));
+    });
+
+    store.set_list_archived(parent.id, true).unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.reload(cx);
+            assert!(v.is_list_archived(parent.id));
+            assert!(v.is_list_archived(child.id), "child of archived parent must be cached as archived");
+            assert!(v.is_task_read_only(&store.task(task.id).unwrap().unwrap()));
+        });
+    });
+
+    store.set_list_archived(parent.id, false).unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.reload(cx);
+            assert!(!v.is_list_archived(parent.id));
+            assert!(!v.is_list_archived(child.id));
+        });
+    });
+}

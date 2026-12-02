@@ -335,7 +335,7 @@ impl QuadrantRule {
     ) -> bool {
         let list_ok = self.lists.is_empty()
             || self.lists.contains(&task.list_id)
-            || list_tree.is_some_and(|tree| tree.expand_list_ids(&self.lists).contains(&task.list_id));
+            || list_tree.is_some_and(|tree| tree.matches_list_filter(task.list_id, &self.lists));
         self.kind.matches(task.kind)
             && list_ok
             && (self.tags.is_empty() || self.tags_match(task, tag_families))

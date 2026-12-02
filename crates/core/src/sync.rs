@@ -544,11 +544,15 @@ impl Store {
         sent: i64,
         final_position: i64,
         received: &[Change],
-        _superseded: &[Change],
+        superseded: &[Change],
         e2ee_key: Option<&E2eeKey>,
     ) -> Result<SyncOutcome> {
         self.in_tx(|| {
-            let outcome = self.apply_changes_detailed_with_key(received, e2ee_key)?;
+            let mut outcome = self.apply_changes_detailed_with_key(received, e2ee_key)?;
+            if !superseded.is_empty() {
+                outcome.conflicts_preserved +=
+                    self.preserve_superseded_task_note_conflicts(superseded, e2ee_key)?;
+            }
             self.set_setting(SYNC_SENT, &sent.to_string())?;
             self.set_setting(SYNC_SEEN, &final_position.to_string())?;
             self.compact_sync_log()?;
@@ -896,6 +900,40 @@ impl Store {
                                 && let Some(folder_val) = plain_row.get("folder_id")
                                 && !folder_val.is_null()
                             {
+                                if let Some(fid) = folder_val.as_str() {
+                                    let folder_in_lists: bool = self
+                                        .conn
+                                        .prepare_cached("SELECT 1 FROM lists WHERE id = ?1")?
+                                        .query_row([fid], |_| Ok(true))
+                                        .optional()?
+                                        .unwrap_or(false);
+                                    if !folder_in_lists {
+                                        let folder_lists_wm: Option<i64> = self
+                                            .conn
+                                            .prepare_cached(
+                                                "SELECT MAX(at) FROM (
+                                                     SELECT MAX(at) AS at FROM sync_log WHERE entity = 'lists' AND key = ?1
+                                                     UNION ALL
+                                                     SELECT at FROM sync_watermarks WHERE entity = 'lists' AND key = ?1
+                                                 )",
+                                            )?
+                                            .query_row([fid], |r| r.get(0))
+                                            .optional()?
+                                            .flatten();
+                                        if folder_lists_wm.is_none()
+                                            && let Some((fname, fcreated)) = self
+                                                .conn
+                                                .prepare_cached("SELECT name, created_at FROM list_folders WHERE id = ?1")?
+                                                .query_row([fid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                                                .optional()?
+                                        {
+                                            self.conn.prepare_cached(
+                                                "INSERT OR IGNORE INTO lists (id, name, created_at, sort_order, parent_id, folder_id, kind, in_smart_lists)
+                                                 VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM lists), NULL, NULL, 'task', 1)",
+                                            )?.execute(params![fid, fname, fcreated])?;
+                                        }
+                                    }
+                                }
                                 let mut cloned = plain_row.clone();
                                 cloned.insert("parent_id".into(), folder_val.clone());
                                 bridged_list_row = cloned;
@@ -1056,6 +1094,80 @@ impl Store {
         let mut updated = incoming.clone();
         updated.insert("notes".into(), Json::from(merged));
         Ok(Some(updated))
+    }
+
+    fn preserve_superseded_task_note_conflicts(
+        &self,
+        superseded: &[Change],
+        explicit_key: Option<&E2eeKey>,
+    ) -> Result<usize> {
+        let mut preserved = 0;
+        let mut relogs: Vec<(String, i64)> = Vec::new();
+        self.conn.execute_batch("INSERT INTO sync_applying VALUES (1);")?;
+        let res: Result<()> = (|| {
+            for change in superseded {
+                if change.entity != "tasks" {
+                    continue;
+                }
+                let Some(raw_row) = &change.row else {
+                    continue;
+                };
+                let decrypted_row;
+                let plain_row = if e2ee::is_encrypted_row(raw_row) {
+                    let key = explicit_key.ok_or(E2eeError::PassphraseRequired)?;
+                    decrypted_row = key.decrypt_row(&change.entity, &change.key, raw_row)?;
+                    &decrypted_row
+                } else if explicit_key.is_some() {
+                    return Err(E2eeError::Malformed(
+                        "received unencrypted sync row while E2EE is enabled".into(),
+                    )
+                    .into());
+                } else {
+                    raw_row
+                };
+                let Some(remote_notes) = plain_row.get("notes").and_then(Json::as_str) else {
+                    continue;
+                };
+                let Some(local_notes): Option<String> = self
+                    .conn
+                    .prepare_cached("SELECT notes FROM tasks WHERE id = ?1")?
+                    .query_row([&change.key], |row| row.get(0))
+                    .optional()?
+                else {
+                    continue;
+                };
+                if local_notes.trim().is_empty()
+                    || remote_notes.trim().is_empty()
+                    || local_notes == remote_notes
+                    || remote_notes.contains(&local_notes)
+                    || local_notes.contains(remote_notes)
+                {
+                    continue;
+                }
+                let timestamp = chrono::Utc::now().format("%Y-%m-%d %H:%M UTC");
+                let merged =
+                    format!("{local_notes}\n\n---\nSync conflict ({timestamp}):\n\n{remote_notes}");
+                self.conn
+                    .prepare_cached("UPDATE tasks SET notes = ?2 WHERE id = ?1")?
+                    .execute(params![&change.key, merged])?;
+                relogs.push((change.key.clone(), change.at));
+                preserved += 1;
+            }
+            Ok(())
+        })();
+        let cleanup = self.conn.execute_batch("DELETE FROM sync_applying;");
+        res?;
+        cleanup?;
+        if !relogs.is_empty() {
+            let mut relog = self
+                .conn
+                .prepare_cached("INSERT INTO sync_log (entity, key, at) VALUES ('tasks', ?1, ?2)")?;
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            for (row_key, superseded_at) in relogs {
+                relog.execute(params![row_key, now_ms.max(superseded_at + 1)])?;
+            }
+        }
+        Ok(preserved)
     }
 }
 

@@ -932,3 +932,129 @@ fn concurrent_offline_indirect_project_cycle_renders_and_converges() -> Result<(
     assert!(s1_next.iter().any(|&(id, p, depth)| id == b.id && p == Some(a.id) && depth == 2));
     Ok(())
 }
+
+#[test]
+fn superseded_task_notes_conflict_is_preserved_and_relogged() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let task = store.add_task("Draft spec")?;
+    store.set_notes(task.id, "Local winning notes")?;
+    let sent = store.sync_position()?;
+
+    // Case 1: Plaintext superseded task with diverging notes and a future timestamp.
+    let future_at = chrono::Utc::now().timestamp_millis() + 60_000;
+    let mut row = serde_json::Map::new();
+    row.insert("id".into(), serde_json::json!(task.id.to_string()));
+    row.insert("notes".into(), serde_json::json!("Superseded remote notes"));
+    let superseded = vec![Change {
+        entity: "tasks".into(),
+        key: task.id.to_string(),
+        at: future_at,
+        row: Some(row),
+    }];
+
+    let outcome = store.finish_paginated_sync_with_key(sent, 10, &[], &superseded, None)?;
+    assert_eq!(outcome.conflicts_preserved, 1);
+    let updated = store.task(task.id)?.unwrap();
+    assert!(updated.notes.starts_with("Local winning notes"));
+    assert!(updated.notes.contains("Sync conflict ("));
+    assert!(updated.notes.contains("Superseded remote notes"));
+
+    // Must be relogged after `sent` with `at >= future_at + 1` so the next push sends the merge.
+    let (pending, _) = store.changes_since(sent)?;
+    let relogged = pending
+        .iter()
+        .find(|c| c.entity == "tasks" && c.key == task.id.to_string())
+        .expect("conflict merge must be queued for next sync");
+    assert!(relogged.at > future_at);
+
+    // Case 2: E2EE-encrypted superseded task with diverging notes also decrypts and preserves conflict.
+    let key = crate::e2ee::E2eeKey::from_passphrase("test-passphrase-123")?;
+    let task2 = store.add_task("Encrypted spec")?;
+    store.set_notes(task2.id, "Local secret notes")?;
+    let sent2 = store.sync_position()?;
+    let mut plain_row = serde_json::Map::new();
+    plain_row.insert("id".into(), serde_json::json!(task2.id.to_string()));
+    plain_row.insert("notes".into(), serde_json::json!("Older remote secret notes"));
+    let enc_row = key.encrypt_row("tasks", &task2.id.to_string(), &plain_row)?;
+    let superseded_enc = vec![Change {
+        entity: "tasks".into(),
+        key: task2.id.to_string(),
+        at: future_at + 100,
+        row: Some(enc_row),
+    }];
+    let outcome2 = store.finish_paginated_sync_with_key(sent2, 20, &[], &superseded_enc, Some(&key))?;
+    assert_eq!(outcome2.conflicts_preserved, 1);
+    let updated2 = store.task(task2.id)?.unwrap();
+    assert!(updated2.notes.contains("Local secret notes"));
+    assert!(updated2.notes.contains("Older remote secret notes"));
+
+    // Case 3: Substring notes do not create a duplicate conflict.
+    let sent3 = store.sync_position()?;
+    let mut sub_row = serde_json::Map::new();
+    sub_row.insert("id".into(), serde_json::json!(task2.id.to_string()));
+    sub_row.insert("notes".into(), serde_json::json!("Older remote secret notes"));
+    let enc_sub = key.encrypt_row("tasks", &task2.id.to_string(), &sub_row)?;
+    let outcome3 = store.finish_paginated_sync_with_key(
+        sent3,
+        30,
+        &[],
+        &[Change {
+            entity: "tasks".into(),
+            key: task2.id.to_string(),
+            at: future_at + 200,
+            row: Some(enc_sub),
+        }],
+        Some(&key),
+    )?;
+    assert_eq!(outcome3.conflicts_preserved, 0);
+    Ok(())
+}
+
+#[test]
+fn legacy_list_with_folder_id_promotes_existing_list_folder_across_separate_syncs() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let folder_id = uuid::Uuid::now_v7();
+    let list_id = uuid::Uuid::now_v7();
+    let now = chrono::Utc::now().timestamp_millis();
+
+    // Sync 1: legacy `list_folders` row arrives before any list references it.
+    let mut folder_row = serde_json::Map::new();
+    folder_row.insert("id".into(), serde_json::json!(folder_id.to_string()));
+    folder_row.insert("name".into(), serde_json::json!("Work Folder"));
+    folder_row.insert("created_at".into(), serde_json::json!(now));
+    folder_row.insert("sort_order".into(), serde_json::json!(0));
+    store.apply_changes(&[Change {
+        entity: "list_folders".into(),
+        key: folder_id.to_string(),
+        at: now,
+        row: Some(folder_row),
+    }])?;
+    assert!(
+        store.lists()?.iter().all(|l| l.id != folder_id),
+        "unreferenced folder is not promoted during sync 1"
+    );
+
+    // Sync 2: legacy `lists` row (no `parent_id`, only `folder_id`) arrives in a separate batch.
+    let mut list_row = serde_json::Map::new();
+    list_row.insert("id".into(), serde_json::json!(list_id.to_string()));
+    list_row.insert("name".into(), serde_json::json!("Q4 Roadmap"));
+    list_row.insert("created_at".into(), serde_json::json!(now + 1));
+    list_row.insert("sort_order".into(), serde_json::json!(1));
+    list_row.insert("folder_id".into(), serde_json::json!(folder_id.to_string()));
+    list_row.insert("kind".into(), serde_json::json!("task"));
+    list_row.insert("in_smart_lists".into(), serde_json::json!(1));
+    store.apply_changes(&[Change {
+        entity: "lists".into(),
+        key: list_id.to_string(),
+        at: now + 1,
+        row: Some(list_row),
+    }])?;
+
+    let lists = store.lists()?;
+    let promoted = lists.iter().find(|l| l.id == folder_id).expect("folder promoted into lists");
+    assert_eq!(promoted.name, "Work Folder");
+    assert_eq!(promoted.parent_id, None);
+    let child = lists.iter().find(|l| l.id == list_id).expect("child list inserted");
+    assert_eq!(child.parent_id, Some(folder_id));
+    Ok(())
+}

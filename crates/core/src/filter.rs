@@ -432,7 +432,7 @@ impl Condition {
             ConditionValue::Lists(v) => {
                 v.is_empty()
                     || v.contains(&task.list_id)
-                    || list_tree.is_some_and(|tree| tree.expand_list_ids(v).contains(&task.list_id))
+                    || list_tree.is_some_and(|tree| tree.matches_list_filter(task.list_id, v))
             }
             ConditionValue::Tags { names, untagged } => {
                 (names.is_empty() && !untagged)

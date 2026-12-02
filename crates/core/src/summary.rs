@@ -453,7 +453,7 @@ pub fn summarize_with_lists(
             Grouping::CompletionStatus => vec![GroupKey::Uncompleted],
             Grouping::List => vec![GroupKey::List(task.list_id)],
             Grouping::CompletionDate => vec![GroupKey::Date(task.completed_at.and_then(local_date))],
-            Grouping::TaskDate => vec![GroupKey::Date(task.due_date)],
+            Grouping::TaskDate => vec![GroupKey::Date(task.effective_schedule_date())],
             Grouping::Tag if task.tags.is_empty() => vec![GroupKey::Tag(None)],
             Grouping::Tag => task.tags.iter().map(|tag| GroupKey::Tag(Some(tag.clone()))).collect(),
             Grouping::Priority => vec![GroupKey::Priority(task.priority)],
@@ -705,5 +705,24 @@ mod tests {
         assert_eq!(stats.on_time, 1);
         assert_eq!(stats.late, 1);
         assert_eq!(stats.open_overdue, 1);
+    }
+
+    #[test]
+    fn task_date_grouping_uses_effective_schedule_date_for_deadline_only_tasks() {
+        let store = Store::open_in_memory().unwrap();
+        let today = Local::now().date_naive();
+        let deadline_only = store.add_task("Deadline only").unwrap();
+        store.set_deadline(deadline_only.id, Some(today)).unwrap();
+        let tasks = store.tasks().unwrap();
+
+        let opts = SummaryOptions {
+            period: Period::Today,
+            grouping: Grouping::TaskDate,
+            ..Default::default()
+        };
+        let groups = summarize(&tasks, &opts, today, Weekday::Mon);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].key, GroupKey::Date(Some(today)));
+        assert_eq!(groups[0].tasks[0].title, "Deadline only");
     }
 }

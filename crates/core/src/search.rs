@@ -79,7 +79,7 @@ impl TaskFilter {
     ) -> bool {
         if !self.lists.is_empty()
             && !self.lists.contains(&task.list_id)
-            && !list_tree.is_some_and(|tree| tree.expand_list_ids(&self.lists).contains(&task.list_id))
+            && !list_tree.is_some_and(|tree| tree.matches_list_filter(task.list_id, &self.lists))
         {
             return false;
         }

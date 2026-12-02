@@ -1071,10 +1071,34 @@ impl Store {
     }
 
     /// Commits a full project tree order and parent links atomically (for live sidebar drag-and-drop),
-    /// rejecting any cycle before writing.
+    /// rejecting any unknown parent or cycle (including through archived/unlisted rows) before writing.
     pub fn save_project_tree_order(&self, ordered: &[(Id, Option<Id>)]) -> Result<()> {
         self.in_tx(|| {
-            let parent_map: HashMap<Id, Option<Id>> = ordered.iter().copied().collect();
+            let mut parent_map: HashMap<Id, Option<Id>> = {
+                let mut stmt = self.conn.prepare_cached("SELECT id, parent_id FROM lists")?;
+                stmt.query_map([], |row| {
+                    let id = parse_uuid(&row.get::<_, String>(0)?, 0)?;
+                    let parent = row
+                        .get::<_, Option<String>>(1)?
+                        .map(|s| parse_uuid(&s, 1))
+                        .transpose()?;
+                    Ok((id, parent))
+                })?
+                .collect::<rusqlite::Result<HashMap<_, _>>>()?
+            };
+            for &(id, parent_id) in ordered {
+                if parent_map.contains_key(&id) {
+                    parent_map.insert(id, parent_id);
+                }
+            }
+            for &(_, parent_id) in ordered {
+                if let Some(pid) = parent_id {
+                    anyhow::ensure!(
+                        parent_map.contains_key(&pid),
+                        "parent project {pid} does not exist"
+                    );
+                }
+            }
             for &(id, _) in ordered {
                 let mut seen = HashSet::from([id]);
                 let mut cur = id;
@@ -1110,7 +1134,7 @@ impl Store {
     /// Converts a task (and its subtasks / checklist items) into a project (or subproject of its
     /// current list), removing the original task cleanly.
     pub fn convert_task_to_project(&self, task_id: Id) -> Result<List> {
-        self.in_tx(|| {
+        let (project, removed_files) = self.in_tx(|| {
             let task = self.task(task_id)?.context("task not found")?;
             anyhow::ensure!(!task.is_deleted(), "cannot convert a trashed task into a project");
             let name = task.title.trim();
@@ -1172,10 +1196,26 @@ impl Store {
                 }
             }
 
-            // Remove the original task now that its subtasks and checklist items have been migrated.
+            // Clean up attachments, `sync_uploaded`, and `plugin_entity_meta` for the original task
+            // and any remaining (trashed) descendants before deleting the task.
+            let removed_files = self.cleanup_task_subtree_artifacts(
+                "WITH RECURSIVE sub(id) AS (
+                     SELECT ?1
+                     UNION
+                     SELECT t.id FROM tasks t JOIN sub ON t.parent_id = sub.id
+                 )",
+                params![task_id.to_string()],
+            )?;
             self.conn.execute("DELETE FROM tasks WHERE id = ?1", [task_id.to_string()])?;
-            self.lists()?.into_iter().find(|l| l.id == project.id).context("project not found")
-        })
+            let project = self
+                .lists()?
+                .into_iter()
+                .find(|l| l.id == project.id)
+                .context("project not found")?;
+            Ok((project, removed_files))
+        })?;
+        self.unlink_attachment_files(&removed_files, None);
+        Ok(project)
     }
 
     /// Converts a list section into a subproject (under the section's owner list, or a root

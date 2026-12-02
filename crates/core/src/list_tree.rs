@@ -250,6 +250,30 @@ impl<'a> ListTree<'a> {
         ids
     }
 
+    /// Returns `true` if `list_id` or any of its ancestors is in `selected`.
+    /// Walks upward from `list_id` without allocating.
+    pub fn matches_list_filter(&self, list_id: Option<Id>, selected: &[Option<Id>]) -> bool {
+        if selected.contains(&list_id) {
+            return true;
+        }
+        let Some(mut cur) = list_id else {
+            return false;
+        };
+        for _ in 0..self.lists.len() {
+            let Some(parent_id) = self.get(cur).and_then(|l| l.parent_id) else {
+                break;
+            };
+            if parent_id == cur || !self.contains(parent_id) {
+                break;
+            }
+            if selected.contains(&Some(parent_id)) {
+                return true;
+            }
+            cur = parent_id;
+        }
+        false
+    }
+
     /// Expands a list selection (e.g. filter / search / summary / calendar / matrix) so selecting
     /// a parent project also matches tasks in all of its subprojects.
     pub fn expand_list_ids(&self, selected: &[Option<Id>]) -> HashSet<Option<Id>> {
@@ -524,6 +548,13 @@ mod tests {
         assert_eq!(tree.resolve_path("Work/Q4/Launch").map(|l| l.id), Some(leaf.id));
         assert_eq!(tree.resolve_path("q4/launch").map(|l| l.id), Some(leaf.id));
         assert_eq!(tree.resolve_path("Launch").map(|l| l.id), Some(leaf.id));
+
+        assert!(tree.matches_list_filter(Some(leaf.id), &[Some(root.id)]));
+        assert!(tree.matches_list_filter(Some(sub.id), &[Some(root.id)]));
+        assert!(tree.matches_list_filter(Some(root.id), &[Some(root.id)]));
+        assert!(!tree.matches_list_filter(Some(root.id), &[Some(sub.id)]));
+        assert!(!tree.matches_list_filter(None, &[Some(root.id)]));
+        assert!(tree.matches_list_filter(None, &[None]));
 
         let flat: Vec<(Id, usize)> = tree
             .flatten_active_with_depth(|_| true)

@@ -3077,3 +3077,91 @@ fn quick_add_and_ticktick_import_support_project_paths() -> Result<()> {
     assert_eq!(acme.parent_id, Some(clients.id));
     Ok(())
 }
+
+#[test]
+fn save_project_tree_order_rejects_cycle_through_archived_row_and_unknown_parent() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let active = store.create_list("Active")?;
+    let archived = store.add_list(&ListDraft {
+        name: "Archived Child".into(),
+        parent_id: Some(active.id),
+        ..Default::default()
+    })?;
+    store.set_list_archived(archived.id, true)?;
+
+    // Moving `active` under its own archived child `archived` creates a 2-cycle (active -> archived -> active),
+    // even though `archived` is omitted from the active sidebar slice passed to `save_project_tree_order`.
+    let err = store.save_project_tree_order(&[(active.id, Some(archived.id))]);
+    assert!(err.is_err(), "cycle through archived row must be rejected");
+    assert_eq!(
+        store.lists()?.iter().find(|l| l.id == active.id).unwrap().parent_id,
+        None,
+        "rejected tree save must not mutate active project"
+    );
+
+    // Unknown parent ID must also be rejected before writing.
+    let missing_parent = Uuid::now_v7();
+    let err = store.save_project_tree_order(&[(active.id, Some(missing_parent))]);
+    assert!(err.is_err(), "non-existent parent project must be rejected");
+    Ok(())
+}
+
+#[test]
+fn convert_task_to_project_cleans_up_attachments_and_plugin_meta() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let attachments_dir = dir.path().join("attachments");
+    std::fs::create_dir_all(&attachments_dir)?;
+    let source = dir.path().join("spec.txt");
+    std::fs::write(&source, "spec body")?;
+
+    let store = Store::open_in_memory()?.with_attachments_dir(&attachments_dir);
+    let task = store.add_task("Big Initiative")?;
+    let live_sub = store.add_subtask(task.id, "Live Subtask")?;
+    let trashed_sub = store.add_subtask(task.id, "Trashed Subtask")?;
+
+    let att_task = store.add_attachment(task.id, &source, &attachments_dir)?;
+    let att_live = store.add_attachment(live_sub.id, &source, &attachments_dir)?;
+    let att_trashed = store.add_attachment(trashed_sub.id, &source, &attachments_dir)?;
+    store.delete_task(trashed_sub.id)?;
+
+    let task_file = format!("{}-{}", att_task.id, att_task.name);
+    let live_file = format!("{}-{}", att_live.id, att_live.name);
+    let trashed_file = format!("{}-{}", att_trashed.id, att_trashed.name);
+    store.mark_files_synced(&[task_file.clone(), live_file.clone(), trashed_file.clone()])?;
+
+    for tid in [task.id, live_sub.id, trashed_sub.id] {
+        store.conn.execute(
+            "INSERT INTO plugin_entity_meta (plugin_id, entity_type, entity_id, key, value, updated_at)
+             VALUES ('test.plugin', 'task', ?1, 'k', 'v', 1)",
+            [tid.to_string()],
+        )?;
+    }
+
+    let project = store.convert_task_to_project(task.id)?;
+    assert_eq!(project.name, "Big Initiative");
+
+    // Original task & trashed subtask artifacts are cleaned up.
+    assert!(!att_task.path(&attachments_dir).exists(), "original task attachment unlinked");
+    assert!(!att_trashed.path(&attachments_dir).exists(), "trashed subtask attachment unlinked");
+    // Live subtask artifacts are preserved.
+    assert!(att_live.path(&attachments_dir).exists(), "live subtask attachment preserved");
+
+    let uploaded: Vec<String> = store
+        .conn
+        .prepare("SELECT name FROM sync_uploaded")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert!(!uploaded.contains(&task_file));
+    assert!(!uploaded.contains(&trashed_file));
+    assert!(uploaded.contains(&live_file));
+
+    let meta_ids: Vec<String> = store
+        .conn
+        .prepare("SELECT entity_id FROM plugin_entity_meta WHERE entity_type = 'task'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert!(!meta_ids.contains(&task.id.to_string()));
+    assert!(!meta_ids.contains(&trashed_sub.id.to_string()));
+    assert!(meta_ids.contains(&live_sub.id.to_string()));
+    Ok(())
+}

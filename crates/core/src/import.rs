@@ -255,15 +255,13 @@ impl Store {
         }
         let mut summary = ImportSummary::default();
         let existing_lists = self.lists()?;
-        // Map lowercased root project names (and legacy folder names) to their project/folder ID.
-        let mut parent_projects: HashMap<String, Id> = self
-            .list_folders()?
-            .into_iter()
-            .map(|f| (f.name.to_lowercase(), f.id))
+        // Map lowercased active root project names to their project ID (ignoring stale/deleted/archived
+        // legacy `list_folders` rows).
+        let mut parent_projects: HashMap<String, Id> = existing_lists
+            .iter()
+            .filter(|l| !l.archived && l.parent_id.is_none() && l.folder.is_none())
+            .map(|l| (l.name.to_lowercase(), l.id))
             .collect();
-        for l in existing_lists.iter().filter(|l| !l.archived && l.parent_id.is_none() && l.folder.is_none()) {
-            parent_projects.entry(l.name.to_lowercase()).or_insert(l.id);
-        }
         let mut lists: HashMap<(Option<Id>, String), Id> = existing_lists
             .iter()
             .filter(|l| !l.archived)
@@ -458,8 +456,8 @@ mod tests {
     #[test]
     fn imports_into_the_store() -> Result<()> {
         let store = Store::open_in_memory()?;
-        let folder = store.add_list_folder("home")?;
-        let existing = store.add_list(&crate::model::ListDraft { name: "chores".into(), folder: Some(folder.id), ..Default::default() })?;
+        let folder = store.create_list("home")?;
+        let existing = store.add_list(&crate::model::ListDraft { name: "chores".into(), parent_id: Some(folder.id), ..Default::default() })?;
         let summary = store.import_ticktick(BACKUP)?;
         assert_eq!(summary, ImportSummary { tasks: 4, lists: 0 }, "lists match by name, ignoring case");
 
@@ -504,6 +502,39 @@ mod tests {
         let tasks = store.tasks()?;
         assert_eq!(tasks.iter().filter(|t| t.list_id.is_none()).count(), 2);
         assert_eq!(store.lists()?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn ticktick_import_ignores_stale_deleted_and_archived_list_folders() -> Result<()> {
+        let store = Store::open_in_memory()?;
+        // Stale row in `list_folders` whose corresponding project was deleted from `lists`.
+        let deleted_folder = store.add_list_folder("Clients")?;
+        // Archived root project that also has a legacy `list_folders` row.
+        let archived_folder = store.add_list_folder("ArchiveBox")?;
+        let archived_project = store.create_list("ArchiveBox")?;
+        store.set_list_archived(archived_project.id, true)?;
+
+        let csv = "\
+\"Folder Name\",\"List Name\",\"Title\"
+\"Clients\",\"Acme\",\"Send invoice\"
+\"ArchiveBox\",\"Legacy\",\"Check notes\"
+";
+        let summary = store.import_ticktick(csv)?;
+        assert_eq!(summary.tasks, 2);
+        assert_eq!(summary.lists, 4, "fresh parent and child projects created for both");
+
+        let lists = store.lists()?;
+        let acme = lists.iter().find(|l| l.name == "Acme").unwrap();
+        let clients_parent = lists.iter().find(|l| Some(l.id) == acme.parent_id).unwrap();
+        assert_ne!(clients_parent.id, deleted_folder.id);
+        assert!(!clients_parent.archived);
+
+        let legacy = lists.iter().find(|l| l.name == "Legacy").unwrap();
+        let archive_parent = lists.iter().find(|l| Some(l.id) == legacy.parent_id).unwrap();
+        assert_ne!(archive_parent.id, archived_folder.id);
+        assert_ne!(archive_parent.id, archived_project.id);
+        assert!(!archive_parent.archived);
         Ok(())
     }
 }

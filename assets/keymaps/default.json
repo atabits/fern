@@ -41,12 +41,6 @@
     }
   },
   {
-    "context": "ThingsView && !TextInput",
-    "bindings": {
-      "s": "things::OpenWhen"
-    }
-  },
-  {
     "context": "TaskList && !TextInput",
     "bindings": {
       "v l": "task_list::ViewList",

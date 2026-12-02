@@ -246,3 +246,100 @@ fn reminders_ignore_tasks_in_transitively_archived_subprojects() {
     assert!(fired(&store, at(8), at(10)).is_empty());
     assert!(!is_target_still_open(&store, Target::Task(task.id), day));
 }
+
+#[test]
+fn reminders_fire_for_non_smart_list_but_not_archived_or_completed_projects() {
+    let store = Store::open_in_memory().unwrap();
+    let day = NaiveDate::from_ymd_opt(2026, 10, 18).unwrap();
+    let at = |h| day.and_hms_opt(h, 0, 0).unwrap();
+
+    // Active list with `in_smart_lists: false` (and a child under it) MUST still fire reminders.
+    let quiet_list = store
+        .add_list(&fern_core::ListDraft {
+            name: "Private".into(),
+            in_smart_lists: false,
+            ..Default::default()
+        })
+        .unwrap();
+    let quiet_child = store
+        .add_list(&fern_core::ListDraft {
+            name: "Private Child".into(),
+            parent_id: Some(quiet_list.id),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Directly archived list and transitively archived child.
+    let archived_root = store
+        .add_list(&fern_core::ListDraft {
+            name: "Archived Root".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    store.set_list_archived(archived_root.id, true).unwrap();
+    let archived_child = store
+        .add_list(&fern_core::ListDraft {
+            name: "Archived Child".into(),
+            parent_id: Some(archived_root.id),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Completed project and its child.
+    let completed_root = store
+        .add_list(&fern_core::ListDraft {
+            name: "Completed Root".into(),
+            completed_at: Some(1_700_000_000_000),
+            ..Default::default()
+        })
+        .unwrap();
+    let completed_child = store
+        .add_list(&fern_core::ListDraft {
+            name: "Completed Child".into(),
+            parent_id: Some(completed_root.id),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let add_reminded = |title: &str, list_id: fern_core::Id| {
+        let t = store
+            .create_task(
+                fern_core::TaskDraft {
+                    title: title.into(),
+                    list_id: Some(list_id),
+                    due_date: Some(day),
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+        store.set_reminders(t.id, &[0]).unwrap();
+        t.id
+    };
+
+    let t_quiet = add_reminded("Quiet task", quiet_list.id);
+    let t_quiet_child = add_reminded("Quiet child task", quiet_child.id);
+    let t_archived = add_reminded("Archived task", archived_root.id);
+    let t_archived_child = add_reminded("Archived child task", archived_child.id);
+    let t_completed = add_reminded("Completed task", completed_root.id);
+    let t_completed_child = add_reminded("Completed child task", completed_child.id);
+
+    let fired_ids: Vec<_> = fired(&store, at(8), at(10))
+        .into_iter()
+        .map(|n| n.target)
+        .collect();
+
+    assert!(fired_ids.contains(&Target::Task(t_quiet)));
+    assert!(fired_ids.contains(&Target::Task(t_quiet_child)));
+    assert!(!fired_ids.contains(&Target::Task(t_archived)));
+    assert!(!fired_ids.contains(&Target::Task(t_archived_child)));
+    assert!(!fired_ids.contains(&Target::Task(t_completed)));
+    assert!(!fired_ids.contains(&Target::Task(t_completed_child)));
+
+    assert!(is_target_still_open(&store, Target::Task(t_quiet), day));
+    assert!(is_target_still_open(&store, Target::Task(t_quiet_child), day));
+    assert!(!is_target_still_open(&store, Target::Task(t_archived), day));
+    assert!(!is_target_still_open(&store, Target::Task(t_archived_child), day));
+    assert!(!is_target_still_open(&store, Target::Task(t_completed), day));
+    assert!(!is_target_still_open(&store, Target::Task(t_completed_child), day));
+}

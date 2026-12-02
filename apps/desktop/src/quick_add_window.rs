@@ -815,6 +815,33 @@ mod tests {
         assert_eq!(disabled_draft.due_date, Some(today));
     }
 
+    #[test]
+    fn quick_add_draft_resolves_nested_list_path() {
+        let store = fern_core::Store::open_in_memory().unwrap();
+        let parent = store
+            .add_list(&fern_core::ListDraft { name: "Work".into(), ..Default::default() })
+            .unwrap();
+        let child = store
+            .add_list(&fern_core::ListDraft {
+                name: "Backend".into(),
+                parent_id: Some(parent.id),
+                ..Default::default()
+            })
+            .unwrap();
+        let lists = store.lists().unwrap();
+        let json = desktop_common::plugin_bus::build_quick_add_draft_json(
+            "Fix API ^Work/Backend",
+            None,
+            None,
+            None,
+            &lists,
+            &Preferences::default(),
+            false,
+        );
+        assert_eq!(json["title"], "Fix API");
+        assert_eq!(json["listId"], child.id.to_string());
+    }
+
     #[gpui::test]
     fn quick_add_window_creates_horizon_task_when_enabled_and_plain_when_disabled(
         cx: &mut gpui::TestAppContext,

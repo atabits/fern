@@ -377,7 +377,7 @@ pub const FR: Strings = Strings {
         "Terminer la tâche", "Épingler la tâche", "Supprimer la tâche", "Définir l'échéance", "Effacer l'échéance",
         "Définir sur aujourd'hui", "Définir sur demain", "Définir sur la semaine prochaine",
         "Priorité : aucune", "Priorité : basse", "Priorité : moyenne", "Priorité : haute",
-        "Ouvrir en pense-bête", "Définir Quand (Things)", "Imbriquer le projet", "Remonter le projet d'un niveau",
+        "Ouvrir en pense-bête", "Imbriquer le projet", "Remonter le projet d'un niveau",
         // Navigation (33..45)
         "Afficher / masquer la barre latérale", "Aller dans « Paramètres »", "Aller dans « Toutes »", "Aller dans « Boîte de réception »",
         "Aller dans « Aujourd'hui »", "Aller dans « Demain »", "Aller dans « 7 prochains jours »",

@@ -377,7 +377,7 @@ pub const ES: Strings = Strings {
         "Completar tarea", "Fijar tarea", "Eliminar tarea", "Establecer fecha límite", "Quitar fecha límite",
         "Fijar para hoy", "Fijar para mañana", "Fijar para la próxima semana",
         "Sin prioridad", "Prioridad baja", "Prioridad media", "Prioridad alta",
-        "Abrir como nota adhesiva", "Establecer Cuándo (Things)", "Anidar proyecto", "Subir proyecto un nivel",
+        "Abrir como nota adhesiva", "Anidar proyecto", "Subir proyecto un nivel",
         // Navigation (33..45)
         "Mostrar u ocultar barra lateral", "Ir a \"Ajustes\"", "Ir a \"Todas\"", "Ir a \"Bandeja de entrada\"",
         "Ir a \"Hoy\"", "Ir a \"Mañana\"", "Ir a \"Próximos 7 días\"",

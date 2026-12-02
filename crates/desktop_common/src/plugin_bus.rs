@@ -470,7 +470,7 @@ pub fn build_quick_add_draft_json(
     horizons_enabled: bool,
 ) -> serde_json::Value {
     let today = chrono::Local::now().date_naive();
-    let list_names: Vec<String> = lists.iter().map(|l| l.name.clone()).collect();
+    let list_names = fern_core::quick_add::list_match_candidates(lists);
     let recognize_horizons = preferences.features.horizons && horizons_enabled;
     let parsed = fern_core::parse_quick_add_with_horizons(
         text,
@@ -520,7 +520,7 @@ pub fn build_quick_add_draft_json(
         .unwrap_or(Priority::None);
     let parsed_list = parsed
         .list
-        .and_then(|name| lists.iter().find(|l| l.name == name).map(|l| l.id));
+        .and_then(|tok| fern_core::quick_add::resolve_list_id(&tok, lists));
     let list_id = parsed_list
         .map(Some)
         .or(picked_list)

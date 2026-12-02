@@ -377,7 +377,7 @@ pub const IT: Strings = Strings {
         "Completa attività", "Fissa attività", "Elimina attività", "Imposta scadenza", "Rimuovi scadenza",
         "Imposta oggi", "Imposta domani", "Imposta prossima settimana",
         "Nessuna priorità", "Priorità bassa", "Priorità media", "Priorità alta",
-        "Apri come nota adesiva", "Imposta Quando (Things)", "Annida progetto", "Sposta progetto di un livello sopra",
+        "Apri come nota adesiva", "Annida progetto", "Sposta progetto di un livello sopra",
         // Navigation (33..45)
         "Mostra/nascondi barra laterale", "Vai a \"Impostazioni\"", "Vai a \"Tutte\"", "Vai a \"Posta in arrivo\"",
         "Vai a \"Oggi\"", "Vai a \"Domani\"", "Vai a \"Prossimi 7 giorni\"",

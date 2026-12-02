@@ -377,7 +377,7 @@ pub const DE: Strings = Strings {
         "Aufgabe erledigen", "Aufgabe anheften", "Aufgabe löschen", "Fälligkeitsdatum setzen", "Fälligkeitsdatum entfernen",
         "Auf Heute setzen", "Auf Morgen setzen", "Auf Nächste Woche setzen",
         "Keine Priorität", "Niedrige Priorität", "Mittlere Priorität", "Hohe Priorität",
-        "Als Haftnotiz öffnen", "Wann festlegen (Things)", "Projekt einrücken", "Projekt eine Ebene höher",
+        "Als Haftnotiz öffnen", "Projekt einrücken", "Projekt eine Ebene höher",
         // Navigation (33..45)
         "Seitenleiste umschalten", "Zu „Einstellungen“", "Zu „Alle“", "Zu „Eingang“",
         "Zu „Heute“", "Zu „Morgen“", "Zu „Nächste 7 Tage“",

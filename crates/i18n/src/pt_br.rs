@@ -377,7 +377,7 @@ pub const PT_BR: Strings = Strings {
         "Concluir tarefa", "Fixar tarefa", "Excluir tarefa", "Definir data de vencimento", "Limpar data de vencimento",
         "Definir para hoje", "Definir para amanhã", "Definir para próxima semana",
         "Sem Prioridade", "Prioridade Baixa", "Prioridade Média", "Prioridade Alta",
-        "Abrir como Nota Adesiva", "Definir Quando (Things)", "Aninhar projeto", "Subir projeto um nível",
+        "Abrir como Nota Adesiva", "Aninhar projeto", "Subir projeto um nível",
         // Navigation (33..45)
         "Alternar barra lateral", "Ir para \"Configurações\"", "Ir para \"Todas\"", "Ir para \"Entrada\"",
         "Ir para \"Hoje\"", "Ir para \"Amanhã\"", "Ir para \"Próximos 7 Dias\"",

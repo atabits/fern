@@ -753,7 +753,14 @@ impl AppView {
 
     /// Lists and user preferences (recognition + task defaults) for the Quick Add window.
     pub fn quick_add_context(&self) -> (Vec<fern_core::List>, fern_core::Preferences) {
-        let lists = self.store.lists().unwrap_or_default().into_iter().filter(|l| !l.archived).collect();
+        let archived = self.store.archived_list_ids().unwrap_or_default();
+        let lists = self
+            .store
+            .lists()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|l| !archived.contains(&l.id))
+            .collect();
         let preferences = self.store.preferences().unwrap_or_default();
         (lists, preferences)
     }

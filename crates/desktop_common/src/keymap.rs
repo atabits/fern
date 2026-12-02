@@ -161,7 +161,6 @@ pub const USER_KEYMAP_TEMPLATE: &str = r#"// Fern user keymap — overrides the 
 //   markdown::NumberedList, markdown::Link, markdown::Code, markdown::Quote
 //
 // Drafts & Dialogs:
-//   things::OpenWhen            Open the When schedule picker for the active task (context: "ThingsView && !TextInput")
 //   task_detail::SaveDraft      Save the active draft (context: "TaskDraft")
 //   settings::DismissSettings   Dismiss popup or close Settings (context: "Settings")
 //
@@ -198,7 +197,7 @@ pub struct ShortcutSpec {
     pub allow_unmodified: bool,
 }
 
-pub const SHORTCUT_COUNT: usize = 63;
+pub const SHORTCUT_COUNT: usize = 62;
 
 /// All customizable in-app shortcuts in Settings → Shortcuts, matching `i18n::Strings::shortcut_labels` 1:1.
 pub const SHORTCUT_SPECS: [ShortcutSpec; SHORTCUT_COUNT] = [
@@ -235,7 +234,6 @@ pub const SHORTCUT_SPECS: [ShortcutSpec; SHORTCUT_COUNT] = [
     ShortcutSpec { action: "task_list::PriorityMedium", section: ShortcutSection::EditTask, context: Some("TaskList"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::PriorityHigh", section: ShortcutSection::EditTask, context: Some("TaskList"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::OpenAsSticky", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
-    ShortcutSpec { action: "things::OpenWhen", section: ShortcutSection::EditTask, context: Some("ThingsView && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::IndentProject", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::OutdentProject", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     // Navigation (33..45)

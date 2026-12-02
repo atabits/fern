@@ -554,7 +554,7 @@ pub struct Strings {
     pub reload_keymap: &'static str,
     pub keymap_errors: &'static str,
     /// Labels of `keymap::SHORTCUT_SPECS`, in order.
-    pub shortcut_labels: [&'static str; 63],
+    pub shortcut_labels: [&'static str; 62],
     /// Section titles in Settings → Shortcuts: General, Global, New Task, Quick Add, Edit Task,
     /// Navigation, Switch Views, Focus, Sticky Note.
     pub shortcut_groups: [&'static str; 9],

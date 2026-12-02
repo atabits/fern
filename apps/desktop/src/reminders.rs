@@ -168,15 +168,33 @@ impl Notices {
     }
 }
 
+/// List IDs whose tasks should not fire reminders: lists that are archived or completed
+/// directly or transitively via an ancestor. Active lists with `in_smart_lists == false`
+/// remain eligible for reminders.
+fn reminder_suppressed_list_ids(store: &Store) -> std::collections::HashSet<fern_core::Id> {
+    let lists = store.lists().unwrap_or_default();
+    let tree = fern_core::ListTree::build(&lists);
+    let mut suppressed = std::collections::HashSet::new();
+    for list in &lists {
+        if list.archived || list.completed_at.is_some() {
+            suppressed.insert(list.id);
+            for desc in tree.descendants(list.id) {
+                suppressed.insert(desc.id);
+            }
+        }
+    }
+    suppressed
+}
+
 /// Reminders of open tasks, of habits not yet done that day and of countdowns, firing in
 /// `(after, until]`.
 pub fn fired(store: &Store, after: NaiveDateTime, until: NaiveDateTime) -> Vec<Notice> {
-    let hidden = store.hidden_list_ids().unwrap_or_default();
+    let suppressed = reminder_suppressed_list_ids(store);
     let tasks: Vec<_> = store
         .tasks()
         .unwrap_or_default()
         .into_iter()
-        .filter(|task| !task.list_id.is_some_and(|l| hidden.contains(&l)))
+        .filter(|task| !task.list_id.is_some_and(|l| suppressed.contains(&l)))
         .collect();
     let mut notices: Vec<Notice> = reminder::due_between(&tasks, after, until)
         .into_iter()
@@ -375,7 +393,7 @@ fn is_target_still_open(store: &Store, target: Target, today: chrono::NaiveDate)
             !t.is_closed()
                 && !t.is_deleted()
                 && t.snoozed_until.is_none()
-                && !t.list_id.is_some_and(|l| store.hidden_list_ids().unwrap_or_default().contains(&l))
+                && !t.list_id.is_some_and(|l| reminder_suppressed_list_ids(store).contains(&l))
         }),
         Target::Habit(id) => {
             let Some(habit) = store

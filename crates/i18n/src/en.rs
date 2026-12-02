@@ -377,7 +377,7 @@ pub static EN: Strings = Strings {
         "Complete task", "Pin task", "Delete task", "Set due date", "Clear due date",
         "Set today", "Set tomorrow", "Set next week",
         "Set No Priority", "Set Low Priority", "Set Medium Priority", "Set High Priority",
-        "Open as Sticky Note", "Set When (Things)", "Nest project", "Move project up a level",
+        "Open as Sticky Note", "Nest project", "Move project up a level",
         // Navigation (33..45)
         "Toggle sidebar", "Go to \"Settings\"", "Go to \"All\"", "Go to \"Inbox\"",
         "Go to \"Today\"", "Go to \"Tomorrow\"", "Go to \"Next 7 Days\"",

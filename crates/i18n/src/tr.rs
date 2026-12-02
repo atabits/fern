@@ -377,7 +377,7 @@ pub const TR: Strings = Strings {
         "Görevi tamamla", "Görevi sabitle", "Görevi sil", "Son tarih belirle", "Son tarihi temizle",
         "Bugüne ayarla", "Yarına ayarla", "Gelecek haftaya ayarla",
         "Öncelik Yok yap", "Düşük Öncelik yap", "Orta Öncelik yap", "Yüksek Öncelik yap",
-        "Yapışkan Not Olarak Aç", "Ne Zaman belirle (Things)", "Projeyi iç içe al", "Projeyi bir seviye yukarı taşı",
+        "Yapışkan Not Olarak Aç", "Projeyi iç içe al", "Projeyi bir seviye yukarı taşı",
         // Navigation (33..45)
         "Kenar çubuğunu aç/kapat", "\"Ayarlar\"a git", "\"Tümü\"ne git", "\"Gelen Kutusu\"na git",
         "\"Bugün\"e git", "\"Yarın\"a git", "\"Önümüzdeki 7 Gün\"e git",

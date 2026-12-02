@@ -377,7 +377,7 @@ pub const PL: Strings = Strings {
         "Ukończ zadanie", "Przypnij zadanie", "Usuń zadanie", "Ustaw termin", "Wyczyść termin",
         "Ustaw na dzisiaj", "Ustaw na jutro", "Ustaw na przyszły tydzień",
         "Brak priorytetu", "Niski priorytet", "Średni priorytet", "Wysoki priorytet",
-        "Otwórz jako karteczkę", "Ustaw „Kiedy” (Things)", "Zagnieźdź projekt", "Przenieś projekt poziom wyżej",
+        "Otwórz jako karteczkę", "Zagnieźdź projekt", "Przenieś projekt poziom wyżej",
         // Nawigacja (33..45)
         "Przełącz pasek boczny", "Przejdź do „Ustawienia”", "Przejdź do „Wszystkie”", "Przejdź do „Skrzynka”",
         "Przejdź do „Dzisiaj”", "Przejdź do „Jutro”", "Przejdź do „Następne 7 dni”",

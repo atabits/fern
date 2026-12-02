@@ -880,9 +880,11 @@ impl HorizonsView {
             .border_b_1()
             .border_color(colors.border_variant.opacity(0.6))
             .items_center()
-            .justify_between()
             .gap(px(10.))
             .child(tab_bar)
+            .child(desktop_common::window_chrome::macos_window_drag_area(
+                div().id("horizons-header-drag").flex_1().min_w_0().h(px(28.)),
+            ))
             .child(
                 h_flex()
                     .items_center()

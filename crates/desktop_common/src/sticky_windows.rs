@@ -157,6 +157,15 @@ pub fn set_skip_taskbar(window: &gpui::Window, hidden: bool) {
     }
 }
 
+/// Hides the native macOS traffic-light buttons on small custom-chromed utility windows
+/// (Sticky Notes, Focus mini window) while keeping resize handles intact.
+pub fn hide_window_buttons(window: &gpui::Window) {
+    #[cfg(target_os = "macos")]
+    platform::hide_window_buttons(window);
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -335,7 +335,14 @@ impl TaskDetail {
                         }),
                 )
             })
-            .child(div().flex_1())
+            .child(if self.top_inset {
+                desktop_common::window_chrome::macos_window_drag_area(
+                    div().id("task-detail-header-drag").flex_1().h_full(),
+                )
+                .into_any_element()
+            } else {
+                div().flex_1().into_any_element()
+            })
             .child(
                 div()
                     .debug_selector(|| "task-detail-priority".to_owned())

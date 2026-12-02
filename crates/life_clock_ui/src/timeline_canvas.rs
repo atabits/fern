@@ -473,7 +473,10 @@ pub(crate) fn render_timeline_canvas(
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    let title_bar_h = f32::from(desktop_common::layout::title_bar_height(window, cx));
+    let title_bar_h = f32::from(
+        desktop_common::layout::title_bar_height(window, cx)
+            .max(desktop_common::layout::sidebar_top_inset(window, cx) - px(14.)),
+    );
     let ltag = locale_tag(locale);
     canvas(
         |_, _, _| {},

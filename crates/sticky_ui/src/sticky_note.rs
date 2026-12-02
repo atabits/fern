@@ -226,6 +226,7 @@ impl StickyNote {
         }).detach();
         #[cfg(windows)]
         sizing::set_compact(window, note.compact);
+        sticky_windows::hide_window_buttons(window);
         set_topmost(window, note.pinned);
         set_opacity(window, settings.opacity);
         #[cfg(target_os = "linux")]

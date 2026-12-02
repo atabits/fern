@@ -24,10 +24,54 @@ pub fn with_linux_csd_pad(inner: Size<Pixels>) -> Size<Pixels> {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub const SIDEBAR_WIDTH: f32 = 72.;
-#[cfg(not(target_os = "macos"))]
-pub const SIDEBAR_WIDTH: f32 = 50.;
+/// Width of the left navigation rail: wide enough on macOS to center the 52 pt traffic lights
+/// with symmetric 14 pt / 13 pt clearance (inside the 1 px right border) and clear macOS Tahoe's
+/// larger window corner radius.
+pub const SIDEBAR_WIDTH: f32 = if cfg!(target_os = "macos") { 80. } else { 50. };
+
+/// Main-window macOS traffic light origin: visual 12 pt circles land at x=14..66 pt inside the
+/// 80 pt rail (14 pt left, 13 pt right before the 1 px border) and y=16..28 pt vertically.
+pub const MACOS_MAIN_TRAFFIC_LIGHTS: Point<Pixels> = point(px(13.), px(14.));
+
+/// Tracks whether the main window's overlaid title bar currently displays action buttons
+/// (such as "What's New" / "Restart to Update") so compact macOS / Linux SSD headers expand
+/// cleanly to avoid overlapping right-aligned workspace controls.
+#[derive(Default)]
+struct TitleBarHasActions(bool);
+
+impl Global for TitleBarHasActions {}
+
+/// Updates whether the title bar currently shows action buttons. Returns `true` when the flag
+/// changed.
+pub fn set_title_bar_has_actions(has_actions: bool, cx: &mut App) -> bool {
+    let previous = title_bar_has_actions(cx);
+    if previous == has_actions {
+        return false;
+    }
+    cx.set_global(TitleBarHasActions(has_actions));
+    true
+}
+
+pub fn title_bar_has_actions(cx: &App) -> bool {
+    cx.try_global::<TitleBarHasActions>().is_some_and(|flag| flag.0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TitleBarPlatform {
+    MacOs,
+    Linux,
+    Windows,
+}
+
+const fn current_platform() -> TitleBarPlatform {
+    if cfg!(target_os = "macos") {
+        TitleBarPlatform::MacOs
+    } else if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        TitleBarPlatform::Linux
+    } else {
+        TitleBarPlatform::Windows
+    }
+}
 
 fn button_layout(cx: &App) -> WindowButtonLayout {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -77,29 +121,102 @@ pub fn is_linux_compact_header(window: &Window, cx: &App) -> bool {
     }
 }
 
-pub fn title_bar_height_for(compact_linux: bool) -> Pixels {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    if compact_linux {
-        return px(8.);
+fn title_bar_height_for_platform(
+    platform: TitleBarPlatform,
+    compact_linux: bool,
+    fullscreen: bool,
+    has_actions: bool,
+) -> Pixels {
+    match platform {
+        TitleBarPlatform::MacOs => {
+            if has_actions {
+                px(32.)
+            } else if fullscreen {
+                px(8.)
+            } else {
+                px(12.)
+            }
+        }
+        TitleBarPlatform::Linux => {
+            if compact_linux && !has_actions {
+                px(8.)
+            } else {
+                px(32.)
+            }
+        }
+        TitleBarPlatform::Windows => px(32.),
     }
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    let _ = compact_linux;
-    px(32.)
 }
 
-/// The overlaid caption strip's height: Windows' standard 32 px caption button height,
-/// collapsing to 8 px under Linux server-side decorations or fullscreen.
+fn header_inset_for_platform(
+    platform: TitleBarPlatform,
+    compact_linux: bool,
+    fullscreen: bool,
+    has_actions: bool,
+) -> Pixels {
+    (title_bar_height_for_platform(platform, compact_linux, fullscreen, has_actions) - px(8.))
+        .max(px(0.))
+}
+
+fn sidebar_top_inset_for_platform(
+    platform: TitleBarPlatform,
+    compact_linux: bool,
+    fullscreen: bool,
+    has_actions: bool,
+) -> Pixels {
+    let strip = title_bar_height_for_platform(platform, compact_linux, fullscreen, has_actions);
+    match platform {
+        TitleBarPlatform::MacOs => {
+            let traffic_light_clearance = if fullscreen { px(12.) } else { px(46.) };
+            traffic_light_clearance.max(strip)
+        }
+        TitleBarPlatform::Linux | TitleBarPlatform::Windows => strip,
+    }
+}
+
+pub fn title_bar_height_for(compact_linux: bool) -> Pixels {
+    title_bar_height_for_platform(current_platform(), compact_linux, false, false)
+}
+
+/// The overlaid caption strip's height:
+/// - Windows & Linux CSD: 32 px for system caption buttons.
+/// - Linux SSD / fullscreen: collapses to 8 px unless update actions are visible.
+/// - macOS: 12 px windowed (8 px fullscreen) since macOS has no top-right window buttons,
+///   expanding to 32 px only when update action buttons are visible.
 pub fn title_bar_height(window: &Window, cx: &App) -> Pixels {
-    title_bar_height_for(is_linux_compact_header(window, cx))
+    title_bar_height_for_platform(
+        current_platform(),
+        is_linux_compact_header(window, cx),
+        window.is_fullscreen(),
+        title_bar_has_actions(cx),
+    )
 }
 
 pub fn header_inset_for(compact_linux: bool) -> Pixels {
-    (title_bar_height_for(compact_linux) - px(8.)).max(px(0.))
+    header_inset_for_platform(current_platform(), compact_linux, false, false)
 }
 
-/// The top margin workspace headers leave so their controls clear the overlaid window buttons.
+/// The top margin workspace headers leave so their controls clear the overlaid caption strip.
 pub fn header_inset(window: &Window, cx: &App) -> Pixels {
-    header_inset_for(is_linux_compact_header(window, cx))
+    header_inset_for_platform(
+        current_platform(),
+        is_linux_compact_header(window, cx),
+        window.is_fullscreen(),
+        title_bar_has_actions(cx),
+    )
+}
+
+/// Top inset for content directly underneath the macOS traffic lights (such as the left rail's
+/// avatar, or full-window headers when the rail is hidden). Clears AppKit's 44 pt titlebar
+/// container with 18 pt breathing room below the visual traffic lights on windowed macOS, and
+/// collapses cleanly in macOS fullscreen.
+pub fn sidebar_top_inset(window: &Window, cx: &App) -> Pixels {
+    sidebar_top_inset_for_platform(
+        current_platform(),
+        is_linux_compact_header(window, cx),
+        window.is_fullscreen(),
+        title_bar_has_actions(cx),
+    )
 }
 
 pub fn frame_vertical_inset(window: &Window) -> Pixels {
@@ -307,15 +424,60 @@ mod tests {
 
     #[test]
     fn compact_header_height() {
-        if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        assert_eq!(title_bar_height_for_platform(TitleBarPlatform::Windows, false, false, false), px(32.));
+        assert_eq!(title_bar_height_for_platform(TitleBarPlatform::Windows, true, true, false), px(32.));
+        assert_eq!(header_inset_for_platform(TitleBarPlatform::Windows, false, false, false), px(24.));
+        assert_eq!(sidebar_top_inset_for_platform(TitleBarPlatform::Windows, false, false, false), px(32.));
+
+        assert_eq!(title_bar_height_for_platform(TitleBarPlatform::Linux, true, false, false), px(8.));
+        assert_eq!(header_inset_for_platform(TitleBarPlatform::Linux, true, false, false), px(0.));
+        assert_eq!(title_bar_height_for_platform(TitleBarPlatform::Linux, true, false, true), px(32.));
+        assert_eq!(header_inset_for_platform(TitleBarPlatform::Linux, true, false, true), px(24.));
+        assert_eq!(title_bar_height_for_platform(TitleBarPlatform::Linux, false, false, false), px(32.));
+
+        assert_eq!(title_bar_height_for_platform(TitleBarPlatform::MacOs, false, false, false), px(12.));
+        assert_eq!(header_inset_for_platform(TitleBarPlatform::MacOs, false, false, false), px(4.));
+        assert_eq!(sidebar_top_inset_for_platform(TitleBarPlatform::MacOs, false, false, false), px(46.));
+        assert_eq!(title_bar_height_for_platform(TitleBarPlatform::MacOs, false, true, false), px(8.));
+        assert_eq!(header_inset_for_platform(TitleBarPlatform::MacOs, false, true, false), px(0.));
+        assert_eq!(sidebar_top_inset_for_platform(TitleBarPlatform::MacOs, false, true, false), px(12.));
+        assert_eq!(title_bar_height_for_platform(TitleBarPlatform::MacOs, false, false, true), px(32.));
+        assert_eq!(header_inset_for_platform(TitleBarPlatform::MacOs, false, false, true), px(24.));
+        assert_eq!(sidebar_top_inset_for_platform(TitleBarPlatform::MacOs, false, false, true), px(46.));
+        assert_eq!(sidebar_top_inset_for_platform(TitleBarPlatform::MacOs, false, true, true), px(32.));
+
+        if cfg!(target_os = "macos") {
+            assert_eq!(title_bar_height_for(false), px(12.));
+            assert_eq!(header_inset_for(false), px(4.));
+        } else if cfg!(any(target_os = "linux", target_os = "freebsd")) {
             assert_eq!(title_bar_height_for(true), px(8.));
             assert_eq!(header_inset_for(true), px(0.));
+            assert_eq!(title_bar_height_for(false), px(32.));
+            assert_eq!(header_inset_for(false), px(24.));
         } else {
             assert_eq!(title_bar_height_for(true), px(32.));
             assert_eq!(header_inset_for(true), px(24.));
+            assert_eq!(title_bar_height_for(false), px(32.));
+            assert_eq!(header_inset_for(false), px(24.));
         }
-        assert_eq!(title_bar_height_for(false), px(32.));
-        assert_eq!(header_inset_for(false), px(24.));
+    }
+
+    #[test]
+    fn macos_traffic_lights_are_balanced_inside_rail() {
+        // Visual 12 pt macOS traffic lights span x + 1..x + 53 (52 pt wide) and y + 2..y + 14.
+        let rail_inner = 79.0_f32; // 80 pt rail minus 1 px right border
+        let left_margin = f32::from(MACOS_MAIN_TRAFFIC_LIGHTS.x) + 1.0;
+        let right_margin = rail_inner - (f32::from(MACOS_MAIN_TRAFFIC_LIGHTS.x) + 53.0);
+        assert!((left_margin - right_margin).abs() <= 1.0);
+        assert!(left_margin >= 13.0);
+        let visual_bottom = f32::from(MACOS_MAIN_TRAFFIC_LIGHTS.y) + 14.0;
+        let sidebar_top = f32::from(sidebar_top_inset_for_platform(
+            TitleBarPlatform::MacOs,
+            false,
+            false,
+            false,
+        ));
+        assert!(sidebar_top - visual_bottom >= 16.0);
     }
 
     #[test]

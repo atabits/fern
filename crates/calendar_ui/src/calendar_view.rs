@@ -972,7 +972,10 @@ impl Render for CalendarView {
                                 self.render_month_picker_popover(picker_year, shown_month, today, cx),
                             ))
                         }),
-                ),
+                )
+                .child(desktop_common::window_chrome::macos_window_drag_area(
+                    div().id("calendar-header-drag").flex_1().min_w_0().h_full(),
+                )),
             )
             .when(self.mode == CalendarMode::Week && calendar::week_numbers(cx), |el| {
                 el.child(

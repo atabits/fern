@@ -40,6 +40,7 @@ pub fn open(focus: Entity<FocusView>, cx: &mut App) {
     let opened = cx.open_window(options, |window, cx| {
         cx.new(|cx| {
             cx.observe(&focus, |_, _, cx| cx.notify()).detach();
+            desktop_common::sticky_windows::hide_window_buttons(window);
             desktop_common::sticky_windows::set_topmost(window, true);
             let focus_handle = cx.focus_handle();
             window.focus(&focus_handle, cx);

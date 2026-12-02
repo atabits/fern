@@ -205,17 +205,21 @@ impl HabitView {
                         .flex_none()
                         .gap_2()
                         .child(avatar(habit, px(30.), cx))
-                        .child(
+                        .child(desktop_common::window_chrome::macos_window_drag_area(
                             div()
+                                .id("habit-detail-header-drag")
                                 .flex_1()
                                 .min_w_0()
+                                .h_full()
+                                .flex()
+                                .items_center()
                                 .child(
                                     Label::new(habit.name.clone())
                                         .size(LabelSize::Large)
                                         .weight(FontWeight::SEMIBOLD)
                                         .truncate(),
                                 ),
-                        )
+                        ))
                         .when(!is_archived, |el| {
                             let done_today = checked.contains(&today);
                             el.child(

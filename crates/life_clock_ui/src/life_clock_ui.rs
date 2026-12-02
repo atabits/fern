@@ -156,6 +156,11 @@ impl Focusable for LifeClockView {
     }
 }
 
+fn header_top(window: &Window, cx: &App) -> Pixels {
+    (desktop_common::layout::title_bar_height(window, cx) + px(14.))
+        .max(desktop_common::layout::sidebar_top_inset(window, cx))
+}
+
 impl LifeClockView {
     pub fn new(store: Rc<Store>, cx: &mut Context<Self>) -> Self {
         Self::new_with_active(store, true, cx)
@@ -575,7 +580,7 @@ impl LifeClockView {
 
         h_flex()
             .absolute()
-            .top(desktop_common::layout::title_bar_height(window, cx) + px(14.))
+            .top(header_top(window, cx))
             .left_0()
             .right_0()
             .w_full()
@@ -676,7 +681,7 @@ impl LifeClockView {
 
         div()
             .absolute()
-            .top(desktop_common::layout::title_bar_height(window, cx) + px(14.))
+            .top(header_top(window, cx))
             .left(px(14.))
             .debug_selector(|| "life-clock-sidebar-toggle".to_owned())
             .child(
@@ -705,7 +710,7 @@ impl LifeClockView {
 
         div()
             .absolute()
-            .top(desktop_common::layout::title_bar_height(window, cx) + px(14.))
+            .top(header_top(window, cx))
             .right(px(16.))
             .child(
                 div()
@@ -953,6 +958,17 @@ impl Render for LifeClockView {
                 window,
                 cx,
             ))
+            .when(cfg!(target_os = "macos"), |el| {
+                el.child(desktop_common::window_chrome::macos_window_drag_area(
+                    div()
+                        .id("life-clock-top-drag")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(header_top(window, cx)),
+                ))
+            })
             .child(self.render_header(locale, strings, palette, now, window, cx))
             .child(self.render_sidebar_toggle(strings, palette, window, cx))
             .child(self.render_help_corner(strings, palette, window, cx))

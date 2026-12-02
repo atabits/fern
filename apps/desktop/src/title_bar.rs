@@ -12,8 +12,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    Decorations, EventEmitter, MouseButton, Point, TitlebarOptions, WindowButton, WindowButtonLayout,
-    WindowControlArea, WindowDecorations, point, rgb,
+    Decorations, EventEmitter, MouseButton, TitlebarOptions, WindowButton, WindowButtonLayout,
+    WindowControlArea, WindowDecorations, rgb,
 };
 use ui::prelude::*;
 
@@ -21,12 +21,10 @@ use crate::actions::CloseWindow;
 use crate::release_notes::ReleaseNotes;
 use crate::updater::Status;
 
+use desktop_common::layout::MACOS_MAIN_TRAFFIC_LIGHTS as TRAFFIC_LIGHTS;
 pub use desktop_common::layout::{
-    LINUX_WINDOW_ROUNDING as ROUNDING, is_linux_compact_header as should_compact_linux_header,
-    title_bar_height as height,
+    LINUX_WINDOW_ROUNDING as ROUNDING, sidebar_top_inset, title_bar_height as height,
 };
-/// macOS traffic lights: centered inside the 72 px sections rail.
-const TRAFFIC_LIGHTS: Point<Pixels> = point(px(10.), px(11.));
 
 /// The window options that hide the system title bar.
 pub fn window_options() -> (TitlebarOptions, WindowDecorations) {
@@ -51,8 +49,24 @@ pub struct ShowReleaseNotes(pub Rc<ReleaseNotes>);
 impl EventEmitter<ShowReleaseNotes> for TitleBar {}
 
 impl TitleBar {
+    fn updater_has_actions(cx: &App) -> bool {
+        crate::updater::updater(cx).is_some_and(|updater| {
+            matches!(updater.read(cx).status(), Status::Ready(_) | Status::Available(_))
+        })
+    }
+
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let updates = crate::updater::updater(cx).map(|updater| cx.observe(&updater, |_, _, cx| cx.notify()));
+        let has_actions = Self::updater_has_actions(cx);
+        desktop_common::layout::set_title_bar_has_actions(has_actions, cx);
+        let updates = crate::updater::updater(cx).map(|updater| {
+            cx.observe(&updater, |_, _, cx| {
+                let has_actions = Self::updater_has_actions(cx);
+                if desktop_common::layout::set_title_bar_has_actions(has_actions, cx) {
+                    cx.refresh_windows();
+                }
+                cx.notify();
+            })
+        });
         Self {
             should_move: false,
             caption_appearance: None,
@@ -133,14 +147,9 @@ impl Render for TitleBar {
         let client_side = matches!(decorations, Decorations::Client { .. });
         let fullscreen = window.is_fullscreen();
         let linux = cfg!(any(target_os = "linux", target_os = "freebsd"));
-        let compact = should_compact_linux_header(window, cx);
         let mac = cfg!(target_os = "macos");
         let windows = cfg!(target_os = "windows");
-        let strip_height = if compact && update_buttons.is_none() {
-            height(window, cx)
-        } else {
-            px(32.)
-        };
+        let strip_height = height(window, cx);
         let buttons = if windows {
             Some(WindowButtonLayout {
                 left: [None; 3],

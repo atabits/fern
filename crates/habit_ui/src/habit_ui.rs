@@ -1224,7 +1224,9 @@ impl Render for HabitView {
                                 ),
                         )
                     })
-                    .child(div().flex_1())
+                    .child(desktop_common::window_chrome::macos_window_drag_area(
+                        div().id("habit-header-drag").flex_1().h_full(),
+                    ))
                     .child(
                         IconButton::new("habit-list", if self.list_layout { IconName::LayoutGrid } else { IconName::List })
                             .on_click(cx.listener(|this, _, _, cx| this.set_list_layout(!this.list_layout, cx))),

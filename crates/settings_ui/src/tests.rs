@@ -503,3 +503,18 @@ fn subscription_delete_confirms_locale_refreshes_placeholder_and_select_scrolls(
     assert!(row.bottom() <= px(400.));
     assert!(pop.size.height <= px(280.), "popover must stay bounded: {pop:?}");
 }
+
+#[test]
+fn macos_settings_header_clears_traffic_lights_and_aligns_with_page_title() {
+    let (h, pt) = super::nav_header_metrics(true, false);
+    assert_eq!((h, pt), (80., 40.));
+    // Visual 12 pt circles end at y + 14 pt (30 pt); the centered 18 pt title sits around 52..68 pt,
+    // giving ~22 pt breathing room below the traffic lights and aligning vertically with the right
+    // pane's page title (centered around 60 pt).
+    let traffic_light_visual_bottom = f32::from(super::MACOS_TRAFFIC_LIGHTS.y) + 14.0;
+    let title_center = pt + (h - pt) / 2.0;
+    let approx_title_top = title_center - 8.0;
+    assert!(approx_title_top - traffic_light_visual_bottom >= 20.0);
+    assert_eq!(super::nav_header_metrics(false, false), (44., 0.));
+    assert_eq!(super::nav_header_metrics(false, true), (40., 0.));
+}

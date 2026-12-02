@@ -434,15 +434,22 @@ impl FocusView {
                     }))),
             );
 
+        let stats_top = desktop_common::layout::sidebar_top_inset(window, cx)
+            .max(crate::title_bar::height(window, cx) + px(6.));
         let header = h_flex()
             .debug_selector(|| "statistics-header".to_owned())
             .w_full()
             .max_w(px(1024.))
             .px_8()
-            .pt(crate::title_bar::height(window, cx) + px(6.))
+            .pt(stats_top)
             .pb_4()
             .flex_none()
-            .child(div().flex_1().child(div().text_size(px(28.)).font_weight(FontWeight::MEDIUM).child(strings.statistics)))
+            .child(desktop_common::window_chrome::macos_window_drag_area(
+                div()
+                    .id("statistics-header-title-drag")
+                    .flex_1()
+                    .child(div().text_size(px(28.)).font_weight(FontWeight::MEDIUM).child(strings.statistics)),
+            ))
             .child(h_flex().p(px(2.)).rounded(px(18.)).bg(theme.colors().surface_background).children(
                 strings.stats_tabs.iter().enumerate().map(|(i, label)| {
                     div()
@@ -460,7 +467,9 @@ impl FocusView {
                         .on_click(cx.listener(move |this, _, _, cx| this.update_stats(cx, |p| p.tab = i)))
                 }),
             ))
-            .child(div().flex_1())
+            .child(desktop_common::window_chrome::macos_window_drag_area(
+                div().id("statistics-header-spacer-drag").flex_1().h(px(40.)),
+            ))
             .child(
                 div()
                     .id("stats-done")

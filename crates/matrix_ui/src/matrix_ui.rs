@@ -1061,7 +1061,9 @@ impl Render for MatrixView {
                             .weight(FontWeight::SEMIBOLD),
                     )
                     .child(self.render_profile_switcher(cx))
-                    .child(div().flex_1())
+                    .child(desktop_common::window_chrome::macos_window_drag_area(
+                        div().id("matrix-header-drag").flex_1().h_full(),
+                    ))
                     .child(self.render_header_menu(cx)),
             )
             .when_some(self.notice.as_ref(), |el, notice| {

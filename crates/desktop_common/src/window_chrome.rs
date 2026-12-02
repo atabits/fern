@@ -1,9 +1,11 @@
 //! Shared `WindowOptions` constructors and frameless window drag-strip chrome helpers.
 
+use std::collections::HashSet;
+
 use gpui::{
-    App, Bounds, Context, Decorations, DisplayId, Div, InteractiveElement, MouseButton, Pixels,
-    Point, SharedString, Size, Stateful, TitlebarOptions, Window, WindowBounds,
-    WindowControlArea, WindowDecorations, WindowKind, WindowOptions, point, px,
+    App, Bounds, Context, Decorations, DisplayId, Div, Global, InteractiveElement, MouseButton,
+    Pixels, Point, SharedString, Size, Stateful, TitlebarOptions, Window, WindowBounds,
+    WindowControlArea, WindowDecorations, WindowId, WindowKind, WindowOptions, point, px,
 };
 use ui::prelude::*;
 
@@ -150,5 +152,49 @@ pub fn apply_drag_strip<V: 'static>(
             bar.on_mouse_down(MouseButton::Right, |event, window, _| {
                 window.show_window_menu(event.position)
             })
+        })
+}
+
+#[derive(Default)]
+struct MacosDragPending(HashSet<WindowId>);
+
+impl Global for MacosDragPending {}
+
+/// Makes a non-interactive workspace header spacer draggable (and double-click zoomable) on macOS
+/// without needing per-view drag state. No-op on Windows and Linux so their existing caption strip
+/// behavior is unchanged.
+pub fn macos_window_drag_area(el: Stateful<Div>) -> Stateful<Div> {
+    if !cfg!(target_os = "macos") {
+        return el;
+    }
+    el.window_control_area(WindowControlArea::Drag)
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            let id = window.window_handle().window_id();
+            cx.default_global::<MacosDragPending>().0.insert(id);
+        })
+        .on_mouse_up(MouseButton::Left, |_, window, cx| {
+            let id = window.window_handle().window_id();
+            if cx.has_global::<MacosDragPending>() {
+                cx.global_mut::<MacosDragPending>().0.remove(&id);
+            }
+        })
+        .on_mouse_down_out(|_, window, cx| {
+            let id = window.window_handle().window_id();
+            if cx.has_global::<MacosDragPending>() {
+                cx.global_mut::<MacosDragPending>().0.remove(&id);
+            }
+        })
+        .on_mouse_move(|_, window, cx| {
+            let id = window.window_handle().window_id();
+            let should_move = cx.has_global::<MacosDragPending>()
+                && cx.global_mut::<MacosDragPending>().0.remove(&id);
+            if should_move {
+                window.start_window_move();
+            }
+        })
+        .on_click(|event, window, _| {
+            if event.click_count() == 2 {
+                window.titlebar_double_click();
+            }
         })
 }

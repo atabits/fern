@@ -474,18 +474,32 @@ pub fn render(
         rail_rows.push(slot);
     }
 
+    let top_inset = crate::title_bar::sidebar_top_inset(window, cx);
+
     v_flex()
         .debug_selector(|| "sidebar".to_owned())
+        .relative()
         .flex_none()
         .w(px(WIDTH))
         .h_full()
         .items_center()
-        .pt(crate::title_bar::height(window, cx))
+        .pt(top_inset)
         .pb_3()
         .gap_1()
         .bg(colors.sidebar_background)
         .border_r_1()
         .border_color(colors.sidebar_border)
+        .when(cfg!(target_os = "macos"), |el| {
+            el.child(desktop_common::window_chrome::macos_window_drag_area(
+                div()
+                    .id("sidebar-top-drag")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(top_inset),
+            ))
+        })
         .child(
             div()
                 .id("avatar")

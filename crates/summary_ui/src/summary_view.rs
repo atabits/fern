@@ -816,7 +816,17 @@ impl Render for SummaryView {
                             .h(px(52.))
                             .px_4()
                             .gap_2()
-                            .child(div().flex_1().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child(strings.summary))
+                            .child(desktop_common::window_chrome::macos_window_drag_area(
+                                div()
+                                    .id("summary-header-drag")
+                                    .flex_1()
+                                    .h_full()
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(20.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(strings.summary),
+                            ))
                             .when(has_manual_edits, |el| {
                                 el.child(
                                     div()

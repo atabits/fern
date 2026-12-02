@@ -594,7 +594,9 @@ impl Render for CountdownView {
                                 ))
                             }),
                     )
-                    .child(div().flex_1())
+                    .child(desktop_common::window_chrome::macos_window_drag_area(
+                        div().id("countdown-header-drag").flex_1().h_full(),
+                    ))
                     .child(
                         div()
                             .relative()

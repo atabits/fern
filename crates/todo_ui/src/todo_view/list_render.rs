@@ -1021,27 +1021,42 @@ impl TodoView {
                             .tooltip(Tooltip::text(strings.toggle_sidebar))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_lists(cx))),
                     )
-                    .child(
+                    .child(if matches!(self.view, View::Search(_)) {
                         div()
                             .flex_1()
                             .min_w_0()
                             .text_size(px(20.))
                             .font_weight(FontWeight::BOLD)
-                            .map(|el| {
-                                if matches!(self.view, View::Search(_)) {
-                                    el.child(
-                                        h_flex()
-                                            .gap_2()
-                                            .text_size(px(16.))
-                                            .font_weight(FontWeight::NORMAL)
-                                            .child(Icon::new(IconName::Search).size(IconSize::Large))
-                                            .child(self.search_input.clone()),
-                                    )
-                                } else {
-                                    el.truncate().child(self.view_title(strings, cx))
-                                }
-                            }),
-                    )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .text_size(px(16.))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .child(Icon::new(IconName::Search).size(IconSize::Large))
+                                    .child(self.search_input.clone()),
+                            )
+                            .into_any_element()
+                    } else {
+                        desktop_common::window_chrome::macos_window_drag_area(
+                            div()
+                                .id("todo-header-drag")
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .text_size(px(20.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(self.view_title(strings, cx)),
+                                ),
+                        )
+                        .into_any_element()
+                    })
                     .when(self.view == View::Trash, |el| {
                         el.child(
                             div().debug_selector(|| "empty-trash-button".to_owned()).child(

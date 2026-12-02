@@ -39,6 +39,20 @@ pub const HEIGHT: f32 = 680.;
 const MIN_WIDTH: f32 = 640.;
 const MIN_HEIGHT: f32 = 400.;
 const SYNC_SAVE_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(400);
+/// macOS traffic lights in the 240 pt Settings sidebar: visual 12 pt circles land at x=17..69 pt
+/// (aligned with the 16 px nav title and 17.5 px icons) and y=18..30 pt (concentric with macOS
+/// Tahoe's rounded window corner).
+const MACOS_TRAFFIC_LIGHTS: gpui::Point<Pixels> = point(px(16.), px(16.));
+
+fn nav_header_metrics(macos_windowed: bool, linux_ssd: bool) -> (f32, f32) {
+    if macos_windowed {
+        (80., 40.)
+    } else if linux_ssd {
+        (40., 0.)
+    } else {
+        (44., 0.)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
@@ -288,7 +302,7 @@ pub fn open(
     let mut opts = CsdWindowOptions::new(size(px(WIDTH), px(HEIGHT)), cx);
     opts.title = Some(i18n::t(cx).settings.into());
     opts.min_size = Some(size(px(MIN_WIDTH), px(MIN_HEIGHT)));
-    opts.traffic_light_position = cfg!(target_os = "macos").then_some(point(px(12.), px(14.)));
+    opts.traffic_light_position = cfg!(target_os = "macos").then_some(MACOS_TRAFFIC_LIGHTS);
     opts.display_id = parent.display(cx).map(|display| display.id());
     let options = csd_window_options(opts);
     let handle = cx.open_window(options, |window, cx| {
@@ -736,20 +750,16 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let strings = i18n::t(cx);
+        let macos_windowed = cfg!(target_os = "macos") && !window.is_fullscreen();
+        let (nav_header_h, nav_header_pt) = nav_header_metrics(macos_windowed, chrome.linux_ssd);
         let drag_strip = self
             .drag_area("settings-nav-drag", window, cx)
             .flex()
             .flex_none()
             .items_center()
             .gap_2()
-            .h(px(if cfg!(target_os = "macos") {
-                56.
-            } else if chrome.linux_ssd {
-                40.
-            } else {
-                44.
-            }))
-            .when(cfg!(target_os = "macos"), |el| el.pt(px(20.)))
+            .h(px(nav_header_h))
+            .when(nav_header_pt > 0., |el| el.pt(px(nav_header_pt)))
             .px_4()
             .when(chrome.close_on_left, |el| el.child(self.render_close_button(cx)))
             .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(strings.settings));

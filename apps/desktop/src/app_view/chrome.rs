@@ -106,7 +106,7 @@ impl AppView {
             self.cancel_rail_drag(window, cx);
             return;
         }
-        let top_y = title_bar::height(window, cx) + px(sidebar::SECTIONS_TOP_OFFSET);
+        let top_y = title_bar::sidebar_top_inset(window, cx) + px(sidebar::SECTIONS_TOP_OFFSET);
         let content_y = event.event.position.y - top_y - self.rail_scroll.offset().y;
         let slot = ((f32::from(content_y) / sidebar::SLOT_HEIGHT).floor() as isize)
             .clamp(0, (visible.len() - 1) as isize) as usize;

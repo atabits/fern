@@ -1,6 +1,8 @@
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel, NSScreen, NSView, NSWindow};
+use objc2_app_kit::{
+    NSFloatingWindowLevel, NSNormalWindowLevel, NSScreen, NSView, NSWindow, NSWindowButton,
+};
 use objc2_foundation::NSPoint;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -44,4 +46,17 @@ pub(super) fn align_to_edge(window: &gpui::Window, edge: ScreenEdge) {
         ScreenEdge::Right => (work.origin.x + work.size.width - frame.size.width, frame.origin.y),
     };
     ns_window.setFrameOrigin(NSPoint::new(x, y));
+}
+
+pub(super) fn hide_window_buttons(window: &gpui::Window) {
+    let Some(ns_window) = macos_ns_window(window) else { return };
+    for kind in [
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
+    ] {
+        if let Some(button) = ns_window.standardWindowButton(kind) {
+            button.setHidden(true);
+        }
+    }
 }

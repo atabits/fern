@@ -1166,9 +1166,23 @@ impl Render for FocusView {
                     .flex_none()
                     .px(px(22.))
                     .gap_2()
-                    .child(div().flex_1().child(Label::new(strings.pomodoro).size(LabelSize::Large).weight(FontWeight::SEMIBOLD)))
+                    .child(desktop_common::window_chrome::macos_window_drag_area(
+                        div()
+                            .id("focus-header-drag")
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .child(Label::new(strings.pomodoro).size(LabelSize::Large).weight(FontWeight::SEMIBOLD)),
+                    ))
                     // The original's Active and Archived tabs, centered over the timers.
-                    .child(div().absolute().left_0().right_0().top_0().h_full().flex().items_center().justify_center().child(h_flex().p(px(2.)).rounded(px(18.)).bg(theme.colors().element_hover).children(
+                    .child(div().absolute().left_0().right_0().top_0().h_full().flex().items_center().justify_center().child(
+                        h_flex()
+                            .p(px(2.))
+                            .rounded(px(18.))
+                            .bg(theme.colors().element_hover)
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .children(
                         [(false, strings.habit_active), (true, strings.habit_archived)].map(|(archived, label)| {
                             let on = self.archived_tab == archived;
                             div()
@@ -1311,7 +1325,15 @@ impl Render for FocusView {
             .flex_none()
             .h_full()
             .px_5()
-            .child(h_flex().mt(crate::title_bar::header_inset(window, cx)).h(px(52.)).child(Label::new(strings.focus_overview).size(LabelSize::Large).weight(FontWeight::MEDIUM)))
+            .child(desktop_common::window_chrome::macos_window_drag_area(
+                div()
+                    .id("focus-overview-header-drag")
+                    .flex()
+                    .items_center()
+                    .mt(crate::title_bar::header_inset(window, cx))
+                    .h(px(52.))
+                    .child(Label::new(strings.focus_overview).size(LabelSize::Large).weight(FontWeight::MEDIUM)),
+            ))
             .child(self.render_overview(strings, cx))
             .child(self.render_record_header(true, cx))
             .when_some(self.message.clone(), |el, message| {

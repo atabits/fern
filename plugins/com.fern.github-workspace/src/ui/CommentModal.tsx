@@ -123,6 +123,7 @@ export function openQuickCommentModal(
           body,
           item.kind === "issue" && item.state === "open" && closeAfter,
         );
+        if (!mountedRef.current) return;
         draftRef.current = "";
         close();
       } catch (err) {

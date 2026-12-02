@@ -1116,4 +1116,93 @@ describe("GitHubSyncEngine two-way sync", () => {
     assert.equal(mock.host.tasks.get(t1.id)?.completed, true);
     assert.equal(mock.host.meta.get<GitHubTaskMeta>("task", t1.id, "github")?.state, "closed");
   });
+
+  it("does not reopen a locally closed issue when an in-flight sync finishes with a stale open snapshot", async () => {
+    const mock = createMockFernHost({
+      auth_mode: "pat",
+      sync_issues_to_tasks: true,
+      close_issue_on_complete: true,
+    });
+    mock.secrets.set(PAT_SECRET_KEY, "pat_test");
+
+    const store = new WorkspaceStore(mock.host);
+    const client = new GitHubClient(mock.host, store);
+    const engine = new GitHubSyncEngine(mock.host, store, client);
+
+    const openIssuePayload = {
+      number: 88,
+      title: "Race condition issue",
+      body: "Close me mid-sync",
+      state: "open",
+      html_url: "https://github.com/acme/app/issues/88",
+      repository: { full_name: "acme/app" },
+      user: { login: "dev" },
+      labels: [],
+      comments: 0,
+      updated_at: "2026-05-01T10:00:00Z",
+    };
+
+    let syncPass = 0;
+    let linkedTaskId = "";
+
+    mock.setHttpHandler(async (req) => {
+      if (req.url.endsWith("/user")) {
+        return { status: 200, body: { login: "dev" } };
+      }
+      if (req.url.includes("/issues?filter=assigned")) {
+        // Both pass 1 and pass 2 return #88 as open (pass 2's snapshot was fetched before local close).
+        return { status: 200, body: [openIssuePayload] };
+      }
+      if (req.method === "PATCH" && req.url.endsWith("/repos/acme/app/issues/88")) {
+        return {
+          status: 200,
+          body: {
+            ...openIssuePayload,
+            state: "closed",
+            updated_at: "2026-05-01T10:05:00Z",
+          },
+        };
+      }
+      if (req.url.includes("review-requested%3Adev")) {
+        if (syncPass === 2 && linkedTaskId) {
+          // User completes the Fern task locally while executeSync is in flight.
+          mock.host.tasks.complete(linkedTaskId);
+          await engine.handleTaskCompleted(linkedTaskId);
+        }
+        return { status: 200, body: { items: [] } };
+      }
+      if (req.url.includes("author%3Adev")) {
+        return { status: 200, body: { items: [] } };
+      }
+      if (req.url.includes("/notifications")) {
+        return { status: 200, body: [] };
+      }
+      return { status: 404 };
+    });
+
+    // Pass 1: create linked Fern task for open issue #88.
+    syncPass = 1;
+    const first = await engine.syncWorkspace({ force: true });
+    assert.equal(first.ok, true);
+    const task = engine.getLinkedTask("issue:acme/app#88");
+    assert.ok(task);
+    assert.equal(task.completed, false);
+    linkedTaskId = task.id;
+
+    // Pass 2: fetchAssignedIssues sees #88 open, then user closes it locally before sync commits.
+    syncPass = 2;
+    const second = await engine.syncWorkspace({ force: true });
+    assert.equal(second.ok, true);
+
+    // Task must remain completed, meta must remain closed, and cache.issues must not resurrect #88.
+    assert.equal(mock.host.tasks.get(linkedTaskId)?.completed, true);
+    assert.equal(
+      mock.host.meta.get<GitHubTaskMeta>("task", linkedTaskId, "github")?.state,
+      "closed",
+    );
+    assert.equal(
+      store.getState().issues.some((i) => i.key === "issue:acme/app#88"),
+      false,
+    );
+  });
 });

@@ -178,6 +178,7 @@ export function createMockFernHost(initialSettings: Record<string, unknown> = {}
           priority: parsePriority(d.priority),
           dueDate: d.dueDate ?? null,
           dueTime: d.dueTime ?? null,
+          deadline: d.deadline ?? null,
           endDate: d.endDate ?? null,
           endTime: d.endTime ?? null,
           startDate: d.startDate ?? null,
@@ -185,6 +186,7 @@ export function createMockFernHost(initialSettings: Record<string, unknown> = {}
             d.scheduleBucket === "evening" || d.scheduleBucket === "someday"
               ? d.scheduleBucket
               : "none",
+          horizon: d.horizon ?? null,
           repeat: d.repeat ?? null,
           tags: Array.isArray(d.tags) ? [...d.tags] : [],
           checklist: null,

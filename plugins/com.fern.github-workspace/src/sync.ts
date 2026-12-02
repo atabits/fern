@@ -112,11 +112,32 @@ export function mergeChecklistPreservingLocal(
   });
 }
 
+function isStaleAgainstLocalMeta(
+  item: GitHubWorkItem,
+  prevMeta: GitHubTaskMeta,
+  syncStartedAt?: number,
+): boolean {
+  if (syncStartedAt !== undefined && prevMeta.syncedAt && prevMeta.syncedAt >= syncStartedAt) {
+    return true;
+  }
+  const itemUpdatedMs = Date.parse(item.updatedAt);
+  const prevUpdatedMs = Date.parse(prevMeta.updatedAt);
+  if (
+    Number.isFinite(itemUpdatedMs) &&
+    Number.isFinite(prevUpdatedMs) &&
+    itemUpdatedMs <= prevUpdatedMs
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export class GitHubSyncEngine {
   private readonly host: FernHost;
   private readonly store: WorkspaceStore;
   private readonly client: GitHubClient;
   private inFlight: Promise<SyncSummary> | null = null;
+  private readonly locallyClosedAt = new Map<string, number>();
 
   constructor(host: FernHost, store: WorkspaceStore, client: GitHubClient) {
     this.host = host;
@@ -257,6 +278,7 @@ export class GitHubSyncEngine {
       }
 
       // 2. Assigned issues (ETag cached, paginated on 200).
+      const syncStartedAt = Date.now();
       const issuesRes = await this.client.fetchAssignedIssues(settings);
       fetchedEndpoints += 1;
       let issues = accountSwitched ? [] : cache.issues;
@@ -317,6 +339,24 @@ export class GitHubSyncEngine {
           }
         }
       }
+
+      // Filter out issues that were closed locally while this sync was in flight
+      // so stale snapshots never resurrect closed items in `cache.issues`.
+      const currentTaskIndex = this.store.getState().taskIndex;
+      issues = issues.filter((item) => {
+        const closedAt = this.locallyClosedAt.get(item.key);
+        if (closedAt !== undefined && closedAt >= syncStartedAt) {
+          return false;
+        }
+        const linkedTaskId = currentTaskIndex[item.key];
+        if (linkedTaskId) {
+          const meta = this.host.meta.get<GitHubTaskMeta>("task", linkedTaskId, META_KEY_GITHUB);
+          if (meta?.state === "closed" && isStaleAgainstLocalMeta(item, meta, syncStartedAt)) {
+            return false;
+          }
+        }
+        return true;
+      });
 
       this.store.update((c) => {
         c.viewer = viewer;
@@ -391,6 +431,7 @@ export class GitHubSyncEngine {
             {
               scheduleToday: false,
               allowRecreateDeleted: false,
+              syncStartedAt,
             },
           );
           if (outcome.status === "created") tasksCreated += 1;
@@ -449,6 +490,12 @@ export class GitHubSyncEngine {
           delete c.etags[etagKey];
         }
       });
+
+      for (const [key, closedAt] of this.locallyClosedAt) {
+        if (closedAt < syncStartedAt) {
+          this.locallyClosedAt.delete(key);
+        }
+      }
 
       if (options.refreshView !== false) {
         this.host.views.refresh("workspace");
@@ -680,7 +727,7 @@ export class GitHubSyncEngine {
     existingLists: TaskList[],
     txTaskIndex: Record<string, string>,
     txRepoListIndex: Record<string, string>,
-    options: { scheduleToday: boolean; allowRecreateDeleted: boolean },
+    options: { scheduleToday: boolean; allowRecreateDeleted: boolean; syncStartedAt?: number },
   ): { status: "created" | "updated" | "unchanged" | "skipped"; task: Task | null } {
     const listId = this.ensureRepoListInTx(item.repo, settings, existingLists, txRepoListIndex);
     const notes = item.body;
@@ -821,13 +868,19 @@ export class GitHubSyncEngine {
       }
     }
 
-    // Reflect remote reopen if the issue was previously closed and reopened on GitHub.
-    if (item.state === "open" && prevMeta?.state === "closed" && updatedTask.completed) {
-      updatedTask = this.host.tasks.reopen(existingTask.id);
-      mutated = true;
-    } else if (item.state === "closed" && !updatedTask.completed) {
-      updatedTask = this.host.tasks.complete(existingTask.id);
-      mutated = true;
+    const isStaleStateSnapshot =
+      prevMeta !== null && isStaleAgainstLocalMeta(item, prevMeta, options.syncStartedAt);
+
+    // Reflect remote reopen if the issue was previously closed and reopened on GitHub,
+    // unless our fetched snapshot is older than a local state change made after sync started.
+    if (!isStaleStateSnapshot) {
+      if (item.state === "open" && prevMeta?.state === "closed" && updatedTask.completed) {
+        updatedTask = this.host.tasks.reopen(existingTask.id);
+        mutated = true;
+      } else if (item.state === "closed" && !updatedTask.completed) {
+        updatedTask = this.host.tasks.complete(existingTask.id);
+        mutated = true;
+      }
     }
 
     const nextMeta: GitHubTaskMeta = {
@@ -840,9 +893,9 @@ export class GitHubSyncEngine {
       repoName: item.repoName,
       number: item.number,
       htmlUrl: item.htmlUrl,
-      state: item.state,
-      updatedAt: item.updatedAt,
-      syncedAt: nowMs,
+      state: isStaleStateSnapshot && prevMeta ? prevMeta.state : item.state,
+      updatedAt: isStaleStateSnapshot && prevMeta ? prevMeta.updatedAt : item.updatedAt,
+      syncedAt: isStaleStateSnapshot && prevMeta ? prevMeta.syncedAt : nowMs,
       syncedLabels: settings.syncLabelsToTags ? syncedLabels : (prevMeta?.syncedLabels ?? []),
       syncedChecklistHash: settings.syncChecklist
         ? checklistHash
@@ -996,6 +1049,12 @@ export class GitHubSyncEngine {
       });
     }
 
+    if (targetState === "closed") {
+      this.locallyClosedAt.set(item.key, Date.now());
+    } else {
+      this.locallyClosedAt.delete(item.key);
+    }
+
     this.store.update((cache) => {
       if (targetState === "closed") {
         cache.issues = cache.issues.filter((i) => i.key !== item.key);
@@ -1108,6 +1167,8 @@ export class GitHubSyncEngine {
         syncedAt: Date.now(),
       } satisfies GitHubTaskMeta);
 
+      this.locallyClosedAt.set(meta.key, Date.now());
+
       this.store.update((cache) => {
         cache.issues = cache.issues.filter((i) => i.key !== meta.key);
         const preview = cache.subjectPreviews[meta.key];
@@ -1159,6 +1220,8 @@ export class GitHubSyncEngine {
         updatedAt: updatedRemote?.updatedAt ?? meta.updatedAt,
         syncedAt: Date.now(),
       } satisfies GitHubTaskMeta);
+
+      this.locallyClosedAt.delete(meta.key);
 
       this.store.update((cache) => {
         if (updatedRemote) {

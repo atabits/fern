@@ -14,10 +14,12 @@ declare module "fern" {
     priority: "none" | "low" | "medium" | "high";
     dueDate: string | null;
     dueTime: string | null;
+    deadline: string | null;
     endDate: string | null;
     endTime: string | null;
     startDate: string | null;
     scheduleBucket: ScheduleBucket;
+    horizon: string | null;
     repeat: string | null;
     tags: string[];
     checklist: { done: number; total: number } | null;
@@ -46,10 +48,12 @@ declare module "fern" {
     priority?: Priority;
     dueDate?: string | null;
     dueTime?: string | null;
+    deadline?: string | null;
     endDate?: string | null;
     endTime?: string | null;
     startDate?: string | null;
     scheduleBucket?: ScheduleBucket | "";
+    horizon?: string | null;
     repeat?: string | null;
     tags?: string[];
     checklist?: Array<string | { title: string; completed?: boolean }>;
@@ -75,6 +79,7 @@ declare module "fern" {
     view?: "inbox" | "all" | "today" | "tomorrow" | "next_7_days" | "completed" | "wont_do" | "trash";
     listId?: string;
     tag?: string;
+    horizon?: string | null;
     completed?: boolean;
     includeDeleted?: boolean;
     modifiedAfter?: number;

@@ -650,7 +650,10 @@ export class GitHubClient {
           ...options,
           allowRetryRefresh: false,
         });
-      } catch {
+      } catch (err) {
+        if ((err as { transient?: boolean } | null | undefined)?.transient === false) {
+          this.host.oauth.clearTokens([OAUTH_ACCESS_TOKEN_KEY, OAUTH_REFRESH_TOKEN_KEY]);
+        }
         // Fall through and surface original 401 error
       }
     }
@@ -992,7 +995,7 @@ export class GitHubClient {
           nextChecksUrl = parseLinkHeader(checksRes.headers["link"]).next;
         }
       } catch (err) {
-        if (err instanceof GitHubApiError && (err.status === 403 || err.status === 404)) {
+        if (err instanceof GitHubApiError && !err.isRateLimit && (err.status === 403 || err.status === 404)) {
           warnings.push("Checks API unavailable (add checks:read permission)");
         } else {
           throw err;
@@ -1005,7 +1008,7 @@ export class GitHubClient {
           commitStatuses = statusRes.data.statuses;
         }
       } catch (err) {
-        if (err instanceof GitHubApiError && (err.status === 403 || err.status === 404)) {
+        if (err instanceof GitHubApiError && !err.isRateLimit && (err.status === 403 || err.status === 404)) {
           warnings.push("Commit statuses unavailable (add statuses:read permission)");
         } else {
           throw err;

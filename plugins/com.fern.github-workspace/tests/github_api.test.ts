@@ -474,4 +474,101 @@ describe("GitHubClient HTTP, ETag 304, OAuth, and CI checks", () => {
     assert.equal(details.headSha, "cafebabe");
     assert.equal(details.additions, 10);
   });
+
+  it("propagates 403 rate-limit errors in fetchPullRequestDetails instead of turning them into permission warnings", async () => {
+    const mock = createMockFernHost({ auth_mode: "pat" });
+    mock.secrets.set(PAT_SECRET_KEY, "pat_token");
+
+    let rateLimitOnChecks = true;
+    mock.setHttpHandler((req) => {
+      if (req.url.endsWith("/pulls/12")) {
+        return {
+          status: 200,
+          body: {
+            head: { sha: "deadbeef", ref: "feat/rl" },
+            base: { ref: "main" },
+          },
+        };
+      }
+      if (req.url.includes("/check-runs")) {
+        if (rateLimitOnChecks) {
+          return {
+            status: 403,
+            headers: { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1900000000" },
+            body: { message: "API rate limit exceeded" },
+          };
+        }
+        return { status: 200, body: { check_runs: [] } };
+      }
+      if (req.url.includes("/status")) {
+        return {
+          status: 403,
+          headers: { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1900000000" },
+          body: { message: "API rate limit exceeded" },
+        };
+      }
+      return { status: 404 };
+    });
+
+    const store = new WorkspaceStore(mock.host);
+    const client = new GitHubClient(mock.host, store);
+    const settings = readSettings(mock.host);
+
+    await assert.rejects(
+      () => client.fetchPullRequestDetails(settings, "acme", "app", 12),
+      (err: unknown) => err instanceof GitHubApiError && err.status === 403 && err.isRateLimit,
+    );
+
+    rateLimitOnChecks = false;
+    await assert.rejects(
+      () => client.fetchPullRequestDetails(settings, "acme", "app", 12),
+      (err: unknown) => err instanceof GitHubApiError && err.status === 403 && err.isRateLimit,
+    );
+  });
+
+  it("clears OAuth tokens on permanent refresh revocation (transient === false) but keeps them on transient errors", async () => {
+    const mock = createMockFernHost({
+      auth_mode: "oauth",
+      oauth_client_id: "Ov23liTestClient",
+    });
+    mock.secrets.set(OAUTH_ACCESS_TOKEN_KEY, "expired_access");
+    mock.secrets.set(OAUTH_REFRESH_TOKEN_KEY, "revoked_refresh");
+
+    mock.setHttpHandler(() => ({
+      status: 401,
+      body: { message: "Bad credentials" },
+    }));
+
+    const store = new WorkspaceStore(mock.host);
+    const client = new GitHubClient(mock.host, store);
+    const settings = readSettings(mock.host);
+
+    // 1. Transient refresh failure must NOT clear tokens.
+    mock.host.oauth.refresh = async () => {
+      const err = Object.assign(new Error("Temporary network error"), { transient: true });
+      throw err;
+    };
+    await assert.rejects(
+      () => client.fetchViewer(settings),
+      (err: unknown) => err instanceof GitHubApiError && err.status === 401,
+    );
+    assert.equal(mock.secrets.has(OAUTH_ACCESS_TOKEN_KEY), true);
+    assert.equal(mock.secrets.has(OAUTH_REFRESH_TOKEN_KEY), true);
+
+    // 2. Permanent revocation (transient === false) MUST clear stored OAuth tokens.
+    mock.host.oauth.refresh = async () => {
+      const err = Object.assign(new Error("invalid_grant"), { transient: false });
+      throw err;
+    };
+    await assert.rejects(
+      () => client.fetchViewer(settings),
+      (err: unknown) => err instanceof GitHubApiError && err.status === 401,
+    );
+    assert.equal(mock.secrets.has(OAUTH_ACCESS_TOKEN_KEY), false);
+    assert.equal(mock.secrets.has(OAUTH_REFRESH_TOKEN_KEY), false);
+    assert.equal(
+      mock.oauthCalls.some((c) => c.kind === "clearTokens"),
+      true,
+    );
+  });
 });

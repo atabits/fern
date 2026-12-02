@@ -206,6 +206,7 @@ export function createWorkspaceView(deps: WorkspaceViewDeps): ViewDefinition {
     const [oauthBusy, setOauthBusy] = useState(false);
     const [loadingDetailKey, setLoadingDetailKey] = useState<string | null>(null);
     const [actionBusy, setActionBusy] = useState<string | null>(null);
+    const actionBusyRef = useRef<string | null>(null);
     const autoSyncedRef = useRef(false);
     const attemptedPrAutoLoadRef = useRef<Set<string>>(new Set());
     const inFlightPrDetailsRef = useRef<Map<string, InFlightDetail>>(new Map());
@@ -560,18 +561,19 @@ export function createWorkspaceView(deps: WorkspaceViewDeps): ViewDefinition {
     }
 
     async function handleToggleIssueState(item: GitHubWorkItem): Promise<void> {
-      if (actionBusy) return;
-      const nextState = item.state === "open" ? "closed" : "open";
-      if (nextState === "closed") {
-        const ok = await fern.ui.confirm(
-          "Close GitHub Issue?",
-          `Close ${item.repo}#${item.number} ("${item.title}") on GitHub and complete any linked Fern task?`,
-        );
-        if (!ok) return;
-      }
+      if (actionBusy || actionBusyRef.current) return;
+      actionBusyRef.current = item.key;
       setActionBusy(item.key);
       fern.views.refresh("workspace");
       try {
+        const nextState = item.state === "open" ? "closed" : "open";
+        if (nextState === "closed") {
+          const ok = await fern.ui.confirm(
+            "Close GitHub Issue?",
+            `Close ${item.repo}#${item.number} ("${item.title}") on GitHub and complete any linked Fern task?`,
+          );
+          if (!ok) return;
+        }
         await deps.syncEngine.setIssueStateAndSyncLocal(item, nextState, {
           refreshView: false,
         });
@@ -585,6 +587,7 @@ export function createWorkspaceView(deps: WorkspaceViewDeps): ViewDefinition {
         const msg = err instanceof Error ? err.message : String(err);
         fern.ui.toast(`Failed updating issue state: ${msg}`, "error");
       } finally {
+        actionBusyRef.current = null;
         setActionBusy(null);
       }
     }

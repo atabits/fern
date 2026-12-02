@@ -1305,7 +1305,10 @@ var GitHubClient = class {
           ...options,
           allowRetryRefresh: false
         });
-      } catch {
+      } catch (err) {
+        if (err?.transient === false) {
+          this.host.oauth.clearTokens([OAUTH_ACCESS_TOKEN_KEY, OAUTH_REFRESH_TOKEN_KEY]);
+        }
       }
     }
     if (!resp.ok) {
@@ -1574,7 +1577,7 @@ var GitHubClient = class {
           nextChecksUrl = parseLinkHeader(checksRes.headers["link"]).next;
         }
       } catch (err) {
-        if (err instanceof GitHubApiError && (err.status === 403 || err.status === 404)) {
+        if (err instanceof GitHubApiError && !err.isRateLimit && (err.status === 403 || err.status === 404)) {
           warnings.push("Checks API unavailable (add checks:read permission)");
         } else {
           throw err;
@@ -1586,7 +1589,7 @@ var GitHubClient = class {
           commitStatuses = statusRes.data.statuses;
         }
       } catch (err) {
-        if (err instanceof GitHubApiError && (err.status === 403 || err.status === 404)) {
+        if (err instanceof GitHubApiError && !err.isRateLimit && (err.status === 403 || err.status === 404)) {
           warnings.push("Commit statuses unavailable (add statuses:read permission)");
         } else {
           throw err;
@@ -1939,11 +1942,23 @@ function mergeChecklistPreservingLocal(remoteItems, prevRemoteItems, localItems)
     };
   });
 }
+function isStaleAgainstLocalMeta(item, prevMeta, syncStartedAt) {
+  if (syncStartedAt !== void 0 && prevMeta.syncedAt && prevMeta.syncedAt >= syncStartedAt) {
+    return true;
+  }
+  const itemUpdatedMs = Date.parse(item.updatedAt);
+  const prevUpdatedMs = Date.parse(prevMeta.updatedAt);
+  if (Number.isFinite(itemUpdatedMs) && Number.isFinite(prevUpdatedMs) && itemUpdatedMs <= prevUpdatedMs) {
+    return true;
+  }
+  return false;
+}
 var GitHubSyncEngine = class {
   host;
   store;
   client;
   inFlight = null;
+  locallyClosedAt = /* @__PURE__ */ new Map();
   constructor(host, store, client) {
     this.host = host;
     this.store = store;
@@ -2060,6 +2075,7 @@ var GitHubSyncEngine = class {
       if (!viewer) {
         throw new Error("Could not resolve authenticated GitHub user.");
       }
+      const syncStartedAt = Date.now();
       const issuesRes = await this.client.fetchAssignedIssues(settings);
       fetchedEndpoints += 1;
       let issues = accountSwitched ? [] : cache.issues;
@@ -2110,6 +2126,21 @@ var GitHubSyncEngine = class {
           }
         }
       }
+      const currentTaskIndex = this.store.getState().taskIndex;
+      issues = issues.filter((item) => {
+        const closedAt = this.locallyClosedAt.get(item.key);
+        if (closedAt !== void 0 && closedAt >= syncStartedAt) {
+          return false;
+        }
+        const linkedTaskId = currentTaskIndex[item.key];
+        if (linkedTaskId) {
+          const meta = this.host.meta.get("task", linkedTaskId, META_KEY_GITHUB);
+          if (meta?.state === "closed" && isStaleAgainstLocalMeta(item, meta, syncStartedAt)) {
+            return false;
+          }
+        }
+        return true;
+      });
       this.store.update((c) => {
         c.viewer = viewer;
         c.issues = issues;
@@ -2170,7 +2201,8 @@ var GitHubSyncEngine = class {
             txRepoListIndex,
             {
               scheduleToday: false,
-              allowRecreateDeleted: false
+              allowRecreateDeleted: false,
+              syncStartedAt
             }
           );
           if (outcome.status === "created") tasksCreated += 1;
@@ -2225,6 +2257,11 @@ var GitHubSyncEngine = class {
           delete c.etags[etagKey];
         }
       });
+      for (const [key, closedAt] of this.locallyClosedAt) {
+        if (closedAt < syncStartedAt) {
+          this.locallyClosedAt.delete(key);
+        }
+      }
       if (options.refreshView !== false) {
         this.host.views.refresh("workspace");
       }
@@ -2520,12 +2557,15 @@ var GitHubSyncEngine = class {
         mutated = true;
       }
     }
-    if (item.state === "open" && prevMeta?.state === "closed" && updatedTask.completed) {
-      updatedTask = this.host.tasks.reopen(existingTask.id);
-      mutated = true;
-    } else if (item.state === "closed" && !updatedTask.completed) {
-      updatedTask = this.host.tasks.complete(existingTask.id);
-      mutated = true;
+    const isStaleStateSnapshot = prevMeta !== null && isStaleAgainstLocalMeta(item, prevMeta, options.syncStartedAt);
+    if (!isStaleStateSnapshot) {
+      if (item.state === "open" && prevMeta?.state === "closed" && updatedTask.completed) {
+        updatedTask = this.host.tasks.reopen(existingTask.id);
+        mutated = true;
+      } else if (item.state === "closed" && !updatedTask.completed) {
+        updatedTask = this.host.tasks.complete(existingTask.id);
+        mutated = true;
+      }
     }
     const nextMeta = {
       version: 1,
@@ -2537,9 +2577,9 @@ var GitHubSyncEngine = class {
       repoName: item.repoName,
       number: item.number,
       htmlUrl: item.htmlUrl,
-      state: item.state,
-      updatedAt: item.updatedAt,
-      syncedAt: nowMs,
+      state: isStaleStateSnapshot && prevMeta ? prevMeta.state : item.state,
+      updatedAt: isStaleStateSnapshot && prevMeta ? prevMeta.updatedAt : item.updatedAt,
+      syncedAt: isStaleStateSnapshot && prevMeta ? prevMeta.syncedAt : nowMs,
       syncedLabels: settings.syncLabelsToTags ? syncedLabels : prevMeta?.syncedLabels ?? [],
       syncedChecklistHash: settings.syncChecklist ? checklistHash : prevMeta?.syncedChecklistHash ?? "",
       syncedChecklist: settings.syncChecklist ? checklist : prevMeta?.syncedChecklist,
@@ -2654,6 +2694,11 @@ var GitHubSyncEngine = class {
         }
       });
     }
+    if (targetState === "closed") {
+      this.locallyClosedAt.set(item.key, Date.now());
+    } else {
+      this.locallyClosedAt.delete(item.key);
+    }
     this.store.update((cache) => {
       if (targetState === "closed") {
         cache.issues = cache.issues.filter((i) => i.key !== item.key);
@@ -2752,6 +2797,7 @@ var GitHubSyncEngine = class {
         updatedAt: updatedRemote?.updatedAt ?? meta.updatedAt,
         syncedAt: Date.now()
       });
+      this.locallyClosedAt.set(meta.key, Date.now());
       this.store.update((cache) => {
         cache.issues = cache.issues.filter((i) => i.key !== meta.key);
         const preview = cache.subjectPreviews[meta.key];
@@ -2797,6 +2843,7 @@ var GitHubSyncEngine = class {
         updatedAt: updatedRemote?.updatedAt ?? meta.updatedAt,
         syncedAt: Date.now()
       });
+      this.locallyClosedAt.delete(meta.key);
       this.store.update((cache) => {
         if (updatedRemote) {
           const viewerLower = cache.viewer?.login?.toLowerCase();
@@ -3028,6 +3075,7 @@ function openQuickCommentModal(item, deps) {
           body,
           item.kind === "issue" && item.state === "open" && closeAfter
         );
+        if (!mountedRef.current) return;
         draftRef.current = "";
         close();
       } catch (err) {
@@ -3261,6 +3309,7 @@ function createWorkspaceView(deps) {
     const [oauthBusy, setOauthBusy] = useState(false);
     const [loadingDetailKey, setLoadingDetailKey] = useState(null);
     const [actionBusy, setActionBusy] = useState(null);
+    const actionBusyRef = useRef(null);
     const autoSyncedRef = useRef(false);
     const attemptedPrAutoLoadRef = useRef(/* @__PURE__ */ new Set());
     const inFlightPrDetailsRef = useRef(/* @__PURE__ */ new Map());
@@ -3558,18 +3607,19 @@ function createWorkspaceView(deps) {
       }
     }
     async function handleToggleIssueState(item) {
-      if (actionBusy) return;
-      const nextState = item.state === "open" ? "closed" : "open";
-      if (nextState === "closed") {
-        const ok = await fern3.ui.confirm(
-          "Close GitHub Issue?",
-          `Close ${item.repo}#${item.number} ("${item.title}") on GitHub and complete any linked Fern task?`
-        );
-        if (!ok) return;
-      }
+      if (actionBusy || actionBusyRef.current) return;
+      actionBusyRef.current = item.key;
       setActionBusy(item.key);
       fern3.views.refresh("workspace");
       try {
+        const nextState = item.state === "open" ? "closed" : "open";
+        if (nextState === "closed") {
+          const ok = await fern3.ui.confirm(
+            "Close GitHub Issue?",
+            `Close ${item.repo}#${item.number} ("${item.title}") on GitHub and complete any linked Fern task?`
+          );
+          if (!ok) return;
+        }
         await deps.syncEngine.setIssueStateAndSyncLocal(item, nextState, {
           refreshView: false
         });
@@ -3581,6 +3631,7 @@ function createWorkspaceView(deps) {
         const msg = err instanceof Error ? err.message : String(err);
         fern3.ui.toast(`Failed updating issue state: ${msg}`, "error");
       } finally {
+        actionBusyRef.current = null;
         setActionBusy(null);
       }
     }

@@ -24,6 +24,7 @@ pub const FERN_D_TS: &str = r#"declare module "fern" {
     priority: "none" | "low" | "medium" | "high";
     dueDate: string | null;
     dueTime: string | null;
+    deadline: string | null;
     endDate: string | null;
     endTime: string | null;
     startDate: string | null;
@@ -56,6 +57,7 @@ pub const FERN_D_TS: &str = r#"declare module "fern" {
     priority?: Priority;
     dueDate?: string | null;
     dueTime?: string | null;
+    deadline?: string | null;
     endDate?: string | null;
     endTime?: string | null;
     startDate?: string | null;
@@ -86,6 +88,7 @@ pub const FERN_D_TS: &str = r#"declare module "fern" {
     view?: "inbox" | "all" | "today" | "tomorrow" | "next_7_days" | "completed" | "wont_do" | "trash";
     listId?: string;
     tag?: string;
+    horizon?: string | null;
     completed?: boolean;
     includeDeleted?: boolean;
     search?: string;

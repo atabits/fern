@@ -12,7 +12,6 @@
     "tasks:write",
     "lists:read",
     "lists:write",
-    "tags:read",
     "tags:write",
     "storage",
     "meta",

@@ -10,6 +10,7 @@ pub(super) struct NewTask {
     pub finished: bool,
     pub recognize_date: bool,
     pub date_changed: bool,
+    pub deadline_changed: bool,
     pub reminders_changed: bool,
     pub kind_changed: bool,
     timed_reminder: Option<i64>,
@@ -62,7 +63,11 @@ impl NewTask {
                 parsed.horizon.or(task.horizon)
             };
         }
-        if due.date.is_none() {
+        if !self.deadline_changed {
+            due.deadline = parsed.deadline.or(task.deadline);
+            due.deadline_month = calendar::month_start(due.deadline.unwrap_or(today));
+        }
+        if due.date.is_none() && due.deadline.is_none() {
             due.reminders.clear();
         } else if !self.reminders_changed {
             due.reminders = self
@@ -155,6 +160,7 @@ impl TaskDetail {
             start_date: None,
             schedule_bucket: fern_core::ScheduleBucket::None,
             horizon: None,
+            deadline: None,
             created_at: chrono::Utc::now().timestamp_millis(),
         };
         self.show(Some(task), cx);
@@ -166,6 +172,7 @@ impl TaskDetail {
             finished: false,
             recognize_date,
             date_changed: false,
+            deadline_changed: false,
             reminders_changed: false,
             kind_changed: false,
             timed_reminder: defaults.timed_reminder,
@@ -370,6 +377,7 @@ impl TaskDetail {
             start_date: None,
             schedule_bucket: fern_core::ScheduleBucket::None,
             horizon: if due.date.is_some() { None } else { due.horizon },
+            deadline: due.deadline,
         };
         let top = !preferences.task_defaults.add_to_bottom;
         let has_attachments = !draft.attachments.is_empty();
@@ -907,16 +915,16 @@ mod tests {
         assert_eq!(saved[0].due_date, Some(start));
         assert_eq!(saved[0].end_date, Some(start));
 
-        // Build a task with a child (subtree height = 1) and another chain at depth MAX_SUBTASK_DEPTH - 1.
+        // Build a task with a child and a deep chain (depth 7, past the former cap of 4).
         let root_a = store.add_task("Target root").unwrap();
         let mut deep_cand = root_a.clone();
-        for level in 1..fern_core::MAX_SUBTASK_DEPTH {
+        for level in 1..=7 {
             deep_cand = store
                 .add_subtask(deep_cand.id, &format!("Level {level}"))
                 .unwrap();
         }
         let parent_with_child = store.add_task("Has child").unwrap();
-        let _child = store
+        let child = store
             .add_subtask(parent_with_child.id, "Nested child")
             .unwrap();
         cx.update(|_, cx| {
@@ -930,12 +938,16 @@ mod tests {
                     .map(|t| t.id)
                     .collect();
                 assert!(
-                    !ids.contains(&deep_cand.id),
-                    "candidate at depth MAX-1 would push descendant past MAX_SUBTASK_DEPTH"
+                    ids.contains(&deep_cand.id),
+                    "unlimited subtask nesting allows linking under deep chains"
                 );
                 assert!(
                     ids.contains(&root_a.id),
-                    "depth-0 candidate can still hold a subtree of height 1"
+                    "depth-0 candidate can hold a subtree of height 1"
+                );
+                assert!(
+                    !ids.contains(&parent_with_child.id) && !ids.contains(&child.id),
+                    "self and own descendants must be excluded to prevent cycles"
                 );
             });
         });

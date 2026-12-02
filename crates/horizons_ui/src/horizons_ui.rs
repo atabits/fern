@@ -1,4 +1,4 @@
-//! TimeStripe-inspired panoramic Horizons planning view embedded inside Fern's Tasks section.
+//! TimeStripe-inspired panoramic Horizons planning view for Fern.
 //!
 //! Displays tasks across Inbox, Today, ISO Week, Month, Quarter, Year, Decade, and Life,
 //! plus zoomed Time Scale strips (`Days`..`Decades`), drag-and-drop scheduling, smart rollover
@@ -52,7 +52,7 @@ const SETTING_SHOW_COMPLETED: &str = "horizons_show_completed";
 const SETTING_SHOW_DATED_IN_WEEK: &str = "horizons_show_dated_in_week";
 const SETTING_SHOW_PROMPT: &str = "horizons_show_prompt";
 
-/// Events emitted by [`HorizonsView`] to its host (`TodoView`).
+/// Events emitted by [`HorizonsView`] to its host (`AppView`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HorizonsEvent {
     StartFocus {
@@ -91,7 +91,7 @@ impl HorizonsMode {
     }
 }
 
-/// Root GPUI view for Fern's Horizons planning screen inside `Tasks`.
+/// Root GPUI view for Fern's Horizons planning section.
 pub struct HorizonsView {
     pub(crate) store: Rc<Store>,
     pub(crate) focus_handle: FocusHandle,
@@ -157,6 +157,19 @@ impl Focusable for HorizonsView {
 
 impl HorizonsView {
     pub fn new(store: Rc<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_active(store, window, true, cx)
+    }
+
+    pub fn new_inactive(store: Rc<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::new_with_active(store, window, false, cx)
+    }
+
+    fn new_with_active(
+        store: Rc<Store>,
+        window: &mut Window,
+        initial_active: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let detail = cx.new(|cx| {
             let mut panel = TaskDetail::new(store.clone(), window, cx);
             panel.set_top_inset(false, cx);
@@ -234,13 +247,88 @@ impl HorizonsView {
             pending_complete: HashSet::new(),
             slot_open_counts: [0; 8],
             column_cache: std::cell::RefCell::new(CachedColumns::default()),
-            active: true,
-            dirty: false,
+            active: initial_active,
+            dirty: !initial_active,
             _subscriptions: subscriptions,
         };
-        this.load_settings();
-        this.reload(cx);
+        if initial_active {
+            this.load_settings();
+            this.reload(cx);
+        }
         this
+    }
+
+    pub fn focus_horizon(&mut self, horizon: Horizon, cx: &mut Context<Self>) {
+        let today = Self::today();
+        self.inline_add = None;
+        self.active_popover = None;
+        self.h_scroll.set_offset(gpui::point(px(0.), px(0.)));
+
+        let matching_current_slot = match horizon {
+            h if h == Horizon::current_week(today) => Some(HorizonSlot::Week),
+            h if h == Horizon::current_month(today) => Some(HorizonSlot::Month),
+            h if h == Horizon::current_quarter(today) => Some(HorizonSlot::Quarter),
+            h if h == Horizon::current_year(today) => Some(HorizonSlot::Year),
+            h if h == Horizon::current_decade(today) => Some(HorizonSlot::Decade),
+            Horizon::Life => Some(HorizonSlot::Life),
+            _ => None,
+        };
+        if let Some(slot) = matching_current_slot {
+            self.mode = HorizonsMode::Horizons;
+            self.period_offset = 0;
+            if self.collapsed_cols.remove(&slot) {
+                self.persist_collapsed_cols();
+            }
+            cx.notify();
+            return;
+        }
+
+        // Non-current horizon: jump to its Time Scale strip centered on that period.
+        match horizon {
+            Horizon::Week { year, week } => {
+                self.mode = HorizonsMode::Weeks;
+                let cur = Horizon::current_week(today);
+                let delta = match (
+                    fern_core::horizon::week_bounds(year, week),
+                    match cur {
+                        Horizon::Week { year: cy, week: cw } => fern_core::horizon::week_bounds(cy, cw),
+                        _ => None,
+                    },
+                ) {
+                    (Some((target_mon, _)), Some((cur_mon, _))) => {
+                        (target_mon.signed_duration_since(cur_mon).num_days() / 7) as i32
+                    }
+                    _ => 0,
+                };
+                self.period_offset = delta;
+            }
+            Horizon::Month { year, month } => {
+                self.mode = HorizonsMode::Months;
+                self.period_offset = (year - today.year()) * 12 + (month as i32 - today.month() as i32);
+            }
+            Horizon::Quarter { year, quarter } => {
+                self.mode = HorizonsMode::Quarters;
+                let cur_q = ((today.month() - 1) / 3 + 1) as i32;
+                self.period_offset = (year - today.year()) * 4 + (quarter as i32 - cur_q);
+            }
+            Horizon::Year(year) => {
+                self.mode = HorizonsMode::Years;
+                self.period_offset = year - today.year();
+            }
+            Horizon::Decade(decade) => {
+                self.mode = HorizonsMode::Decades;
+                let cur_d = today.year().div_euclid(10) * 10;
+                self.period_offset = (decade - cur_d) / 10;
+            }
+            Horizon::Life => {
+                self.mode = HorizonsMode::Horizons;
+                self.period_offset = 0;
+                if self.collapsed_cols.remove(&HorizonSlot::Life) {
+                    self.persist_collapsed_cols();
+                }
+            }
+        }
+        cx.notify();
     }
 
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -301,13 +389,11 @@ impl HorizonsView {
             self.detail.update(cx, |d, cx| d.refresh(task, cx));
         }
 
-        if let Some(board_id) = self.filter_board
-            && !self
-                .lists
-                .iter()
-                .any(|l| l.id == board_id && !l.archived && l.completed_at.is_none())
-        {
-            self.filter_board = None;
+        if let Some(board_id) = self.filter_board {
+            let tree = fern_core::ListTree::build(&self.lists);
+            if tree.get(board_id).is_none() || tree.is_effectively_hidden(board_id) {
+                self.filter_board = None;
+            }
         }
 
         cx.notify();

@@ -43,6 +43,15 @@ impl Store {
         })
     }
 
+    pub fn batch_set_deadline(&self, ids: &[Id], deadline: Option<NaiveDate>) -> Result<()> {
+        self.in_tx(|| {
+            for &id in ids {
+                self.set_deadline(id, deadline)?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn batch_move_dates(&self, ids: &[Id], date: NaiveDate) -> Result<()> {
         self.in_tx(|| {
             for &id in ids {

@@ -613,3 +613,46 @@ fn default_smart_filters_have_distinct_non_nil_ids() -> Result<()> {
     assert_eq!(store.filters()?.len(), 2);
     Ok(())
 }
+
+#[test]
+fn deadline_filter_matches_and_round_trips() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let today = date("2026-11-23");
+
+    let overdue = store.add_task("Overdue DL")?;
+    store.set_deadline(overdue.id, Some(date("2026-11-20")))?;
+    let due_today = store.add_task("Today DL")?;
+    store.set_deadline(due_today.id, Some(today))?;
+    let next3 = store.add_task("Next 3d DL")?;
+    store.set_deadline(next3.id, Some(date("2026-11-25")))?;
+    let no_dl = store.add_task("Only Do Date")?;
+    store.set_due(no_dl.id, Some(today), None)?;
+
+    let tasks = store.tasks()?;
+    let matched = |rules: Vec<DateRule>| -> Vec<String> {
+        let f = filter(vec![ConditionValue::Deadline(rules)]);
+        let mut names: Vec<_> = f.preview(&tasks, today, Weekday::Mon).into_iter().map(|t| t.title.clone()).collect();
+        names.sort();
+        names
+    };
+
+    assert_eq!(matched(vec![DateRule::Overdue]), ["Overdue DL"]);
+    assert_eq!(matched(vec![DateRule::Today]), ["Today DL"]);
+    assert_eq!(matched(vec![DateRule::NextDays(5)]), ["Next 3d DL", "Today DL"]);
+    assert_eq!(matched(vec![DateRule::NoDate]), ["Only Do Date"]);
+
+    // Persists & reloads cleanly via SQLite JSON.
+    let saved = SmartFilter {
+        name: "Urgent deadlines".into(),
+        rules: FilterRules {
+            version: 1,
+            advanced: false,
+            conditions: vec![Condition::new(ConditionValue::Deadline(vec![DateRule::Overdue, DateRule::Today]))],
+        },
+        ..SmartFilter::new()
+    };
+    store.save_filter(&saved)?;
+    let reloaded = store.filters()?.into_iter().find(|f| f.id == saved.id).unwrap();
+    assert_eq!(reloaded.rules, saved.rules);
+    Ok(())
+}

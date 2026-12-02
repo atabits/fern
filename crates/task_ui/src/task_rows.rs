@@ -3,12 +3,46 @@
 
 use std::collections::{HashMap, HashSet};
 
-use fern_core::{Id, Kind, ListSection, Priority, Task};
+use fern_core::{Id, Kind, List, ListSection, ListTree, Priority, Task};
+use fern_core::things::ProjectProgress;
 use gpui::Hsla;
 use theme::Theme;
 use chrono::{Datelike, NaiveDate, NaiveTime};
 
 use crate::i18n::Strings;
+
+/// Maximum visual indent level for deeply nested subtasks so titles stay legible.
+pub const MAX_VISUAL_TASK_INDENT: usize = 6;
+
+/// Collision-free key for folding list groups, project sections, and inline subprojects.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CollapseKey {
+    Label(String),
+    Section { list: Option<Id>, section: Option<Id> },
+    Subproject(Id),
+    /// Per-subproject group header (e.g. `Completed` or `Notes` inside a specific inline subproject).
+    SubprojectGroup { list: Id, label: String },
+}
+
+/// Derives the stable [`CollapseKey`] for a `Row::Day` header (optionally scoped to an inline subproject).
+pub fn day_collapse_key_in(owner: Option<Id>, label: &str, drop: Option<&DropTarget>) -> CollapseKey {
+    match drop {
+        Some(DropTarget::Section { list, section }) => CollapseKey::Section {
+            list: *list,
+            section: *section,
+        },
+        Some(DropTarget::List(Some(id))) => CollapseKey::Subproject(*id),
+        _ => match owner {
+            Some(list) => CollapseKey::SubprojectGroup { list, label: label.to_owned() },
+            None => CollapseKey::Label(label.to_owned()),
+        },
+    }
+}
+
+/// Derives the stable [`CollapseKey`] for a `Row::Day` header.
+pub fn day_collapse_key(label: &str, drop: Option<&DropTarget>) -> CollapseKey {
+    day_collapse_key_in(None, label, drop)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
@@ -41,6 +75,15 @@ impl Section {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Row {
     Section { section: Section, count: usize, collapsed: bool },
+    /// Inline subproject header inside a parent project's list view (SingularityApp model).
+    Subproject {
+        list: List,
+        /// Relative nesting depth beneath the opened root project (`1` = direct child).
+        depth: usize,
+        progress: ProjectProgress,
+        task_count: usize,
+        collapsed: bool,
+    },
     /// A group header with a label: a day in the Completed and Won't Do views ("Sunday,
     /// September 27"), a date, tag or priority group, or a list section. `drop` says what moving
     /// a task into the group does, if anything.
@@ -98,8 +141,8 @@ pub fn build_rows(
 /// What dropping a task onto a group (a kanban column) changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DropTarget {
-    /// A list section, or none.
-    Section(Option<Id>),
+    /// A list section (and its owning list, `None` for Inbox), or unsectioned (`section: None`).
+    Section { list: Option<Id>, section: Option<Id> },
     Kind(Kind),
     /// Moves a task back to open/to-do status (clears completed and in-progress).
     Todo,
@@ -108,6 +151,8 @@ pub enum DropTarget {
     Complete,
     /// A due date, or none.
     Due(Option<NaiveDate>),
+    /// A hard deadline, or none.
+    Deadline(Option<NaiveDate>),
     Priority(Priority),
     /// A tag in place of the first one, or no tags.
     Tag(Option<String>),
@@ -122,6 +167,7 @@ pub enum SortBy {
     #[default]
     Custom,
     Date,
+    Deadline,
     Created,
     Modified,
     Title,
@@ -136,6 +182,7 @@ pub enum GroupBy {
     #[default]
     Custom,
     Date,
+    Deadline,
     Created,
     Tag,
     Priority,
@@ -145,11 +192,28 @@ pub enum GroupBy {
 }
 
 impl SortBy {
-    pub const ALL: [Self; 7] =
-        [Self::Custom, Self::Date, Self::Created, Self::Modified, Self::Title, Self::Tag, Self::Priority];
+    pub const ALL: [Self; 8] = [
+        Self::Custom,
+        Self::Date,
+        Self::Deadline,
+        Self::Created,
+        Self::Modified,
+        Self::Title,
+        Self::Tag,
+        Self::Priority,
+    ];
 
     pub fn key(self) -> &'static str {
-        ["custom", "date", "created", "modified", "title", "tag", "priority"][self as usize]
+        match self {
+            Self::Custom => "custom",
+            Self::Date => "date",
+            Self::Deadline => "deadline",
+            Self::Created => "created",
+            Self::Modified => "modified",
+            Self::Title => "title",
+            Self::Tag => "tag",
+            Self::Priority => "priority",
+        }
     }
 
     pub fn from_key(key: &str) -> Self {
@@ -157,15 +221,42 @@ impl SortBy {
     }
 
     pub fn label(self, strings: &Strings) -> &'static str {
-        strings.sort_options[self as usize]
+        match self {
+            Self::Custom => strings.sort_options[0],
+            Self::Date => strings.sort_options[1],
+            Self::Deadline => strings.deadline,
+            Self::Created => strings.sort_options[2],
+            Self::Modified => strings.sort_options[3],
+            Self::Title => strings.sort_options[4],
+            Self::Tag => strings.sort_options[5],
+            Self::Priority => strings.sort_options[6],
+        }
     }
 }
 
 impl GroupBy {
-    pub const ALL: [Self; 7] = [Self::Custom, Self::List, Self::Date, Self::Created, Self::Tag, Self::Priority, Self::None];
+    pub const ALL: [Self; 8] = [
+        Self::Custom,
+        Self::List,
+        Self::Date,
+        Self::Deadline,
+        Self::Created,
+        Self::Tag,
+        Self::Priority,
+        Self::None,
+    ];
 
     pub fn key(self) -> &'static str {
-        ["custom", "date", "created", "tag", "priority", "none", "list"][self as usize]
+        match self {
+            Self::Custom => "custom",
+            Self::Date => "date",
+            Self::Deadline => "deadline",
+            Self::Created => "created",
+            Self::Tag => "tag",
+            Self::Priority => "priority",
+            Self::None => "none",
+            Self::List => "list",
+        }
     }
 
     pub fn from_key(key: &str) -> Self {
@@ -173,7 +264,16 @@ impl GroupBy {
     }
 
     pub fn label(self, strings: &Strings) -> &'static str {
-        strings.group_options[self as usize]
+        match self {
+            Self::Custom => strings.group_options[0],
+            Self::Date => strings.group_options[1],
+            Self::Deadline => strings.deadline,
+            Self::Created => strings.group_options[2],
+            Self::Tag => strings.group_options[3],
+            Self::Priority => strings.group_options[4],
+            Self::None => strings.group_options[5],
+            Self::List => strings.group_options[6],
+        }
     }
 }
 
@@ -191,6 +291,8 @@ pub fn sort_tasks(tasks: &mut [Task], sort: SortBy) {
         SortBy::Custom => {}
         // Dated tasks first, earliest first; all-day before timed on the same day.
         SortBy::Date => tasks.sort_by_key(|t| (t.due_date.is_none(), t.due_date, t.due_time.is_some(), t.due_time)),
+        // Earliest/overdue deadlines first, tasks without a deadline last.
+        SortBy::Deadline => tasks.sort_by_key(|t| (t.deadline.is_none(), t.deadline, t.due_date.is_none(), t.due_date)),
         SortBy::Created => tasks.sort_by_key(|t| std::cmp::Reverse(t.created_at)),
         // Most recently edited first; a task never edited counts from when it was added.
         SortBy::Modified => tasks.sort_by_key(|t| std::cmp::Reverse(t.modified_at.unwrap_or(t.created_at))),
@@ -276,27 +378,42 @@ pub fn grouped_rows_in_with(
                 Some(d) if d == today + chrono::Duration::days(1) => (2, strings.tomorrow.to_owned()),
                 Some(d) if d <= today + chrono::Duration::days(7) => (3, strings.next_7_days.to_owned()),
                 Some(_) => (4, strings.group_later.to_owned()),
-                None => match task.horizon.filter(|_| horizons_enabled) {
-                    Some(h @ fern_core::Horizon::Week { .. }) if h <= fern_core::Horizon::current_week(today) => {
-                        let badge = desktop_common::calendar::format_horizon_badge(
-                            fern_core::Horizon::current_week(today),
-                            strings,
-                        );
-                        (5, format!("{} · {badge}", strings.horizon_this_week))
-                    }
-                    Some(h @ fern_core::Horizon::Month { .. }) if h <= fern_core::Horizon::current_month(today) => {
-                        (6, strings.horizon_this_month.to_owned())
-                    }
-                    Some(h @ fern_core::Horizon::Quarter { .. }) if h <= fern_core::Horizon::current_quarter(today) => {
-                        (7, strings.horizon_this_quarter.to_owned())
-                    }
-                    Some(h @ fern_core::Horizon::Year(_)) if h <= fern_core::Horizon::current_year(today) => {
-                        (8, strings.horizon_this_year.to_owned())
-                    }
-                    Some(fern_core::Horizon::Life) => (10, strings.horizons_life.to_owned()),
-                    Some(_) => (9, strings.horizon_future.to_owned()),
-                    None => (11, strings.group_no_date.to_owned()),
+                None => match task.deadline {
+                    Some(dl) if dl < today => (if overdue_last { 12 } else { 0 }, strings.group_overdue.to_owned()),
+                    Some(dl) if dl == today => (1, strings.today.to_owned()),
+                    Some(dl) if task.horizon.filter(|_| horizons_enabled).is_none() && dl == today + chrono::Duration::days(1) => (2, strings.tomorrow.to_owned()),
+                    Some(dl) if task.horizon.filter(|_| horizons_enabled).is_none() && dl <= today + chrono::Duration::days(7) => (3, strings.next_7_days.to_owned()),
+                    Some(_) if task.horizon.filter(|_| horizons_enabled).is_none() => (4, strings.group_later.to_owned()),
+                    _ => match task.horizon.filter(|_| horizons_enabled) {
+                        Some(h @ fern_core::Horizon::Week { .. }) if h <= fern_core::Horizon::current_week(today) => {
+                            let badge = desktop_common::calendar::format_horizon_badge(
+                                fern_core::Horizon::current_week(today),
+                                strings,
+                            );
+                            (5, format!("{} · {badge}", strings.horizon_this_week))
+                        }
+                        Some(h @ fern_core::Horizon::Month { .. }) if h <= fern_core::Horizon::current_month(today) => {
+                            (6, strings.horizon_this_month.to_owned())
+                        }
+                        Some(h @ fern_core::Horizon::Quarter { .. }) if h <= fern_core::Horizon::current_quarter(today) => {
+                            (7, strings.horizon_this_quarter.to_owned())
+                        }
+                        Some(h @ fern_core::Horizon::Year(_)) if h <= fern_core::Horizon::current_year(today) => {
+                            (8, strings.horizon_this_year.to_owned())
+                        }
+                        Some(fern_core::Horizon::Life) => (10, strings.horizons_life.to_owned()),
+                        Some(_) => (9, strings.horizon_future.to_owned()),
+                        None => (11, strings.group_no_date.to_owned()),
+                    },
                 },
+            },
+            GroupBy::Deadline => match task.deadline {
+                Some(d) if d < today => (if overdue_last { 12 } else { 0 }, strings.group_overdue.to_owned()),
+                Some(d) if d == today => (1, strings.today.to_owned()),
+                Some(d) if d == today + chrono::Duration::days(1) => (2, strings.tomorrow.to_owned()),
+                Some(d) if d <= today + chrono::Duration::days(7) => (3, strings.next_7_days.to_owned()),
+                Some(_) => (4, strings.group_later.to_owned()),
+                None => (11, strings.deadline_no_deadline.to_owned()),
             },
             GroupBy::Created => {
                 let day = local_day(task.created_at).unwrap_or(today);
@@ -335,6 +452,12 @@ pub fn grouped_rows_in_with(
                 11 => Some(DropTarget::Due(None)),
                 _ => None,
             },
+            GroupBy::Deadline => match order {
+                1 => Some(DropTarget::Deadline(Some(today))),
+                2 => Some(DropTarget::Deadline(Some(today + chrono::Duration::days(1)))),
+                11 => Some(DropTarget::Deadline(None)),
+                _ => None,
+            },
             GroupBy::Priority => Some(DropTarget::Priority(task.priority)),
             GroupBy::Tag => Some(DropTarget::Tag(task.tags.first().map(|_| label.to_owned()))),
             GroupBy::List => Some(DropTarget::List(task.list_id)),
@@ -367,6 +490,19 @@ pub fn grouped_rows_in_with(
 /// Rows of a list with sections: tasks without a section first, then each section (even an
 /// empty one, so it shows as a kanban column), then completed tasks. Subtasks stay nested.
 pub fn section_rows(tasks: &[Task], sections: &[ListSection], collapsed_tasks: &HashSet<Id>, strings: &Strings) -> Vec<Row> {
+    let owner = sections.first().and_then(|s| s.list_id);
+    section_rows_in(owner, tasks, sections, collapsed_tasks, strings)
+}
+
+/// Like [`section_rows`], explicitly tagging every section [`DropTarget::Section`] with `owner`
+/// so cross-project drag-and-drop moves tasks to `owner` before assigning `section`.
+pub fn section_rows_in(
+    owner: Option<Id>,
+    tasks: &[Task],
+    sections: &[ListSection],
+    collapsed_tasks: &HashSet<Id>,
+    strings: &Strings,
+) -> Vec<Row> {
     let (open, done): (Vec<Task>, Vec<Task>) = tasks.iter().cloned().partition(|t| !t.is_completed());
     let mut rows = Vec::new();
     let group = |label: String, drop: DropTarget, tasks: Vec<Task>, always: bool, rows: &mut Vec<Row>| {
@@ -386,12 +522,122 @@ pub fn section_rows(tasks: &[Task], sections: &[ListSection], collapsed_tasks: &
             None => unsectioned.push(task),
         }
     }
-    group(strings.not_sectioned.to_owned(), DropTarget::Section(None), unsectioned, false, &mut rows);
+    group(
+        strings.not_sectioned.to_owned(),
+        DropTarget::Section { list: owner, section: None },
+        unsectioned,
+        false,
+        &mut rows,
+    );
     for section in sections {
         let tasks = by_section.remove(&section.id).unwrap_or_default();
-        group(section.name.clone(), DropTarget::Section(Some(section.id)), tasks, true, &mut rows);
+        group(
+            section.name.clone(),
+            DropTarget::Section { list: owner, section: Some(section.id) },
+            tasks,
+            true,
+            &mut rows,
+        );
     }
     group(strings.group_completed.to_owned(), DropTarget::Complete, done, false, &mut rows);
+    rows
+}
+
+/// Rows for an opened project (`View::List(root_id)`): direct tasks/sections of `root_id` first,
+/// followed by inline active subprojects (with their own sections and tasks) when
+/// `show_subprojects` is enabled.
+#[allow(clippy::too_many_arguments)]
+pub fn project_rows(
+    root_id: Id,
+    tasks: &[Task],
+    lists: &[List],
+    all_sections: &HashMap<Option<Id>, Vec<ListSection>>,
+    progress_by_list: &HashMap<Id, ProjectProgress>,
+    show_subprojects: bool,
+    collapsed_tasks: &HashSet<Id>,
+    collapsed_sections: &HashSet<Section>,
+    collapsed_groups: &HashSet<CollapseKey>,
+    strings: &Strings,
+) -> Vec<Row> {
+    let mut tasks_by_list: HashMap<Option<Id>, Vec<Task>> = HashMap::new();
+    for task in tasks {
+        tasks_by_list.entry(task.list_id).or_default().push(task.clone());
+    }
+
+    let mut rows = Vec::new();
+    let root_tasks = tasks_by_list.remove(&Some(root_id)).unwrap_or_default();
+    let root_sections = all_sections.get(&Some(root_id)).map(Vec::as_slice).unwrap_or(&[]);
+    if !root_sections.is_empty() {
+        rows.extend(section_rows_in(Some(root_id), &root_tasks, root_sections, collapsed_tasks, strings));
+    } else {
+        rows.extend(build_rows(&root_tasks, collapsed_tasks, collapsed_sections, true));
+    }
+
+    if show_subprojects {
+        let tree = ListTree::build(lists);
+        for (sub, depth) in tree.flatten_descendants_with_depth(
+            root_id,
+            |id| !collapsed_groups.contains(&CollapseKey::Subproject(id)),
+            true,
+        ) {
+            let sub_tasks = tasks_by_list.remove(&Some(sub.id)).unwrap_or_default();
+            let collapsed = collapsed_groups.contains(&CollapseKey::Subproject(sub.id));
+            let progress = progress_by_list.get(&sub.id).copied().unwrap_or(ProjectProgress {
+                list_id: sub.id,
+                completed: 0,
+                total: 0,
+            });
+            rows.push(Row::Subproject {
+                list: sub.clone(),
+                depth,
+                progress,
+                task_count: sub_tasks.len(),
+                collapsed,
+            });
+            if collapsed {
+                continue;
+            }
+            let sub_sections = all_sections.get(&Some(sub.id)).map(Vec::as_slice).unwrap_or(&[]);
+            if !sub_sections.is_empty() {
+                rows.extend(section_rows_in(Some(sub.id), &sub_tasks, sub_sections, collapsed_tasks, strings));
+            } else {
+                // Inside an inline subproject without custom sections, render open tasks directly
+                // under the subproject header (SingularityApp style — no redundant "Tasks" sub-header).
+                let mut open_tasks = Vec::new();
+                let mut open_notes = Vec::new();
+                let mut done = Vec::new();
+                for task in sub_tasks {
+                    match Section::of(&task) {
+                        Section::Tasks => open_tasks.push(task),
+                        Section::Notes => open_notes.push(task),
+                        Section::Completed => done.push(task),
+                    }
+                }
+                if !open_tasks.is_empty() {
+                    rows.extend(build_rows(&open_tasks, collapsed_tasks, &HashSet::new(), false));
+                }
+                if !open_notes.is_empty() {
+                    if !open_tasks.is_empty() || !done.is_empty() {
+                        rows.push(Row::Day {
+                            label: strings.group_notes.to_owned(),
+                            count: open_notes.len(),
+                            drop: Some(DropTarget::Kind(Kind::Note)),
+                        });
+                    }
+                    rows.extend(build_rows(&open_notes, collapsed_tasks, &HashSet::new(), false));
+                }
+                if !done.is_empty() {
+                    rows.push(Row::Day {
+                        label: strings.group_completed.to_owned(),
+                        count: done.len(),
+                        drop: Some(DropTarget::Complete),
+                    });
+                    rows.extend(build_rows(&done, collapsed_tasks, &HashSet::new(), false));
+                }
+            }
+        }
+    }
+
     rows
 }
 
@@ -411,6 +657,9 @@ pub fn kanban_columns(rows: Vec<Row>, strings: &Strings) -> Vec<KanbanColumn> {
                     Section::Completed => DropTarget::Complete,
                 };
                 columns.push((section.title(strings).to_owned(), Some(drop), Vec::new()))
+            }
+            Row::Subproject { list, .. } => {
+                columns.push((list.name, Some(DropTarget::List(Some(list.id))), Vec::new()))
             }
             Row::Day { label, drop, .. } => columns.push((label, drop, Vec::new())),
             Row::Task { task, depth, .. } => {
@@ -555,26 +804,57 @@ pub fn rows_by_day(
     rows
 }
 
-/// Leaves out the tasks of the day and section groups whose titles are in `collapsed`; their
-/// headers stay, as the original folds a group by its arrow.
+/// Leaves out the tasks of day/section/subproject groups whose keys are in `collapsed`.
+pub fn fold_groups(rows: Vec<Row>, collapsed: &HashSet<CollapseKey>) -> Vec<Row> {
+    if collapsed.is_empty() {
+        return rows;
+    }
+    let mut folded_group = false;
+    let mut folded_subproject_depth: Option<usize> = None;
+    let mut current_subproject: Option<Id> = None;
+    rows.into_iter()
+        .filter(|row| match row {
+            Row::Subproject { list, depth, .. } => {
+                if let Some(d) = folded_subproject_depth {
+                    if *depth > d {
+                        return false;
+                    }
+                    folded_subproject_depth = None;
+                }
+                current_subproject = Some(list.id);
+                folded_group = false;
+                if collapsed.contains(&CollapseKey::Subproject(list.id)) {
+                    folded_subproject_depth = Some(*depth);
+                }
+                true
+            }
+            Row::Day { label, drop, .. } => {
+                if folded_subproject_depth.is_some() {
+                    return false;
+                }
+                let key = day_collapse_key_in(current_subproject, label, drop.as_ref());
+                folded_group = collapsed.contains(&key);
+                true
+            }
+            Row::Section { .. } => {
+                if folded_subproject_depth.is_some() {
+                    return false;
+                }
+                folded_group = false;
+                true
+            }
+            Row::Task { .. } => folded_subproject_depth.is_none() && !folded_group,
+        })
+        .collect()
+}
+
+/// Legacy label-based folding helper (kept for existing unit tests).
 pub fn fold_days(rows: Vec<Row>, collapsed: &HashSet<String>) -> Vec<Row> {
     if collapsed.is_empty() {
         return rows;
     }
-    let mut folded = false;
-    rows.into_iter()
-        .filter(|row| match row {
-            Row::Day { label, .. } => {
-                folded = collapsed.contains(label);
-                true
-            }
-            Row::Section { .. } => {
-                folded = false;
-                true
-            }
-            Row::Task { .. } => !folded,
-        })
-        .collect()
+    let keys: HashSet<CollapseKey> = collapsed.iter().cloned().map(CollapseKey::Label).collect();
+    fold_groups(rows, &keys)
 }
 
 pub use desktop_common::calendar::format_day;
@@ -625,14 +905,22 @@ pub fn next_days_rows_with(
     let (open, done): (Vec<&Task>, Vec<&Task>) = tasks.iter().partition(|t| !t.is_completed());
     let task_row = |task: &Task| Row::Task { task: task.clone(), depth: 0, has_children: false, collapsed: false };
     let mut rows = Vec::new();
-    let overdue: Vec<&&Task> = open.iter().filter(|t| t.due_date.is_some_and(|d| d < today)).collect();
+    let window_end = today + chrono::Duration::days(7);
+    let bucket_day = |t: &Task| -> Option<NaiveDate> {
+        match (t.due_date, t.deadline) {
+            (Some(due), _) if due < window_end => Some(due),
+            (_, Some(dl)) if dl < window_end => Some(dl),
+            _ => None,
+        }
+    };
+    let overdue: Vec<&&Task> = open.iter().filter(|t| bucket_day(t).is_some_and(|d| d < today)).collect();
     if !overdue.is_empty() {
         rows.push(Row::Day { label: strings.group_overdue.to_owned(), count: overdue.len(), drop: None });
         rows.extend(overdue.into_iter().map(|t| task_row(t)));
     }
     for offset in 0..7 {
         let day = today + chrono::Duration::days(offset);
-        let on_day: Vec<&&Task> = open.iter().filter(|t| t.due_date == Some(day)).collect();
+        let on_day: Vec<&&Task> = open.iter().filter(|t| bucket_day(t) == Some(day)).collect();
         if on_day.is_empty() {
             continue;
         }
@@ -644,7 +932,7 @@ pub fn next_days_rows_with(
         let week_goals: Vec<&&Task> = open
             .iter()
             .filter(|t| {
-                t.due_date.is_none()
+                bucket_day(t).is_none()
                     && matches!(t.horizon, Some(h @ fern_core::Horizon::Week { .. }) if h <= cur_week)
             })
             .collect();
@@ -785,6 +1073,105 @@ pub fn row_due_label_with(
     (text, days < 0)
 }
 
+/// Semantic urgency tone for Do Date carryover and Deadline badges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeadlineTone {
+    Muted,
+    Warning,
+    Error,
+}
+
+/// Visual tone for an overdue Do Date: calm amber (`Warning`) when the task has a hard deadline
+/// still ahead (`deadline >= today`), or red (`Error`) when there is no deadline or it also passed.
+pub fn overdue_due_tone(task: &Task, today: NaiveDate) -> DeadlineTone {
+    if task.is_closed() || !task.due_date.is_some_and(|d| d < today) {
+        return DeadlineTone::Muted;
+    }
+    if task.deadline.is_some_and(|dl| dl >= today) {
+        DeadlineTone::Warning
+    } else {
+        DeadlineTone::Error
+    }
+}
+
+/// Pure deadline badge formatter for task rows, kanban cards, horizons cards, and search results.
+/// Returns `(label, tone, optional_conflict_warning)`.
+pub fn deadline_badge_with(
+    task: &Task,
+    today: NaiveDate,
+    countdown: bool,
+    closed_view: bool,
+    strings: &Strings,
+) -> Option<(String, DeadlineTone, Option<&'static str>)> {
+    let dl = task.deadline?;
+    if closed_view || task.is_closed() {
+        return Some((closed_due_label(dl, today, strings), DeadlineTone::Muted, None));
+    }
+    let (label, overdue) = row_due_label_with(dl, None, today, strings, countdown, false);
+    let schedule_conflict = task.is_scheduled_after_deadline();
+    let horizon_conflict = task.due_date.is_none()
+        && task.horizon.is_some_and(|h| h.conflicts_with_deadline(dl));
+    let warning = if schedule_conflict {
+        Some(strings.deadline_after_warning)
+    } else if horizon_conflict {
+        Some(strings.deadline_horizon_conflict)
+    } else {
+        None
+    };
+    let tone = if overdue {
+        DeadlineTone::Error
+    } else if warning.is_some() || dl == today {
+        DeadlineTone::Warning
+    } else {
+        DeadlineTone::Muted
+    };
+    Some((label, tone, warning))
+}
+
+/// Rich deadline label for `TaskDetail` header showing the buffer/runway between plan and deadline
+/// (e.g. `"Dec 18 · 4d buffer"`, `"Dec 18 · on deadline day"`, `"Dec 18 · 2d past deadline"`).
+pub fn detail_deadline_label(
+    task: &Task,
+    deadline: NaiveDate,
+    today: NaiveDate,
+    done: bool,
+    strings: &Strings,
+) -> String {
+    if done || task.is_closed() {
+        return closed_due_label(deadline, today, strings);
+    }
+    let (base, _) = due_label_with(deadline, None, today, strings, false);
+    let days_from_today = (deadline - today).num_days();
+    if days_from_today < -1 {
+        return format!(
+            "{base} · {}",
+            strings.deadline_overdue_days.replace("{n}", &(-days_from_today).to_string())
+        );
+    }
+    if let Some(buffer) = task.deadline_buffer_days() {
+        if buffer > 0 {
+            return format!(
+                "{base} · {}",
+                strings.deadline_buffer_days.replace("{n}", &buffer.to_string())
+            );
+        }
+        if buffer == 0 {
+            return format!("{base} · {}", strings.deadline_on_day);
+        }
+        return format!(
+            "{base} · {}",
+            strings.deadline_past_planned.replace("{n}", &(-buffer).to_string())
+        );
+    }
+    if days_from_today > 1 {
+        return format!(
+            "{base} · {}",
+            strings.deadline_left_days.replace("{n}", &days_from_today.to_string())
+        );
+    }
+    base
+}
+
 /// Returns the subtle horizon badge label when a task has no exact due date and belongs
 /// to a time horizon bucket, so horizon tasks stay clearly labeled across classic task views.
 pub fn horizon_badge_label(task: &Task, strings: &Strings) -> Option<String> {
@@ -880,7 +1267,7 @@ pub struct TaskDropPlan {
     pub target_id: Id,
     /// `false` draws the indicator at the top edge of `target_id`; `true` at the bottom edge.
     pub after: bool,
-    /// Indentation level (`0..=MAX_SUBTASK_DEPTH`) of the drop indicator and resulting task.
+    /// Nesting level (`0..`) of the drop indicator and resulting task.
     pub target_level: usize,
     /// New `parent_id` for the dragged task (`None` = top-level root).
     pub new_parent: Option<Id>,
@@ -895,7 +1282,7 @@ pub struct TaskDropPlan {
 fn row_task(row: &Row) -> Option<(&Task, usize, bool)> {
     match row {
         Row::Task { task, depth, collapsed, .. } => Some((task, *depth, *collapsed)),
-        Row::Section { .. } | Row::Day { .. } => None,
+        Row::Section { .. } | Row::Subproject { .. } | Row::Day { .. } => None,
     }
 }
 
@@ -906,6 +1293,7 @@ fn group_bounds(rows: &[Row], idx: usize) -> (usize, usize, Option<DropTarget>) 
     }
     let group_drop = start.checked_sub(1).and_then(|h| match &rows[h] {
         Row::Day { drop, .. } => drop.clone(),
+        Row::Subproject { list, .. } => Some(DropTarget::List(Some(list.id))),
         Row::Section { section, .. } => Some(match section {
             Section::Tasks => DropTarget::Kind(Kind::Task),
             Section::Notes => DropTarget::Kind(Kind::Note),
@@ -996,7 +1384,7 @@ pub fn plan_task_drop(
         if prev_task.kind == Kind::Note {
             0
         } else {
-            (prev_depth + 1).min(fern_core::MAX_SUBTASK_DEPTH)
+            prev_depth + 1
         }
     } else {
         0

@@ -26,6 +26,13 @@ fn task_line(task: &Task, today: NaiveDate, strings: &Strings, hour12: bool, dep
     if let Some(date) = task.due_date {
         meta.push(task_rows::due_label_with(date, task.due_time, today, strings, hour12).0);
     }
+    if let Some(deadline) = task.deadline {
+        meta.push(format!(
+            "{}: {}",
+            strings.deadline,
+            task_rows::due_label_with(deadline, None, today, strings, hour12).0
+        ));
+    }
     match task.priority {
         fern_core::Priority::High => meta.push(strings.priority_high.to_owned()),
         fern_core::Priority::Medium => meta.push(strings.priority_medium.to_owned()),
@@ -36,7 +43,7 @@ fn task_line(task: &Task, today: NaiveDate, strings: &Strings, hour12: bool, dep
     let indent = if depth == 0 {
         String::new()
     } else {
-        format!(" style=\"margin-left:{:.1}em\"", depth as f32 * 1.6)
+        format!(" style=\"margin-left:{:.1}em\"", depth.min(8) as f32 * 1.6)
     };
     let box_glyph = if is_note {
         "•"
@@ -63,11 +70,49 @@ pub fn list_html(title: &str, tasks: &[Task], today: NaiveDate, strings: &String
     let tree = fern_core::TaskTree::build(tasks);
     let mut body = String::new();
     for (task, depth) in tree.flatten_with_depth(|_| true) {
-        if depth <= 8 {
-            body.push_str(&task_line(task, today, strings, hour12, depth));
-        }
+        body.push_str(&task_line(task, today, strings, hour12, depth));
     }
     page(title, &format!("<ul>{body}</ul>"))
+}
+
+/// A project page: project description (`notes`), direct tasks, and each active inline subproject
+/// with its heading, description, and tasks (with unlimited subtask depth, clamped visually at 8).
+pub fn project_html(
+    title: &str,
+    notes: &str,
+    direct_tasks: &[Task],
+    subprojects: &[(String, String, Vec<Task>)],
+    today: NaiveDate,
+    strings: &Strings,
+    hour12: bool,
+) -> String {
+    let mut body = String::new();
+    if !notes.trim().is_empty() {
+        body.push_str(&format!("<p class=\"notes\">{}</p>", escape(notes)));
+    }
+    if !direct_tasks.is_empty() {
+        body.push_str("<ul>");
+        let tree = fern_core::TaskTree::build(direct_tasks);
+        for (task, depth) in tree.flatten_with_depth(|_| true) {
+            body.push_str(&task_line(task, today, strings, hour12, depth));
+        }
+        body.push_str("</ul>");
+    }
+    for (sub_title, sub_notes, sub_tasks) in subprojects {
+        body.push_str(&format!("<h2>{}</h2>", escape(sub_title)));
+        if !sub_notes.trim().is_empty() {
+            body.push_str(&format!("<p class=\"notes\">{}</p>", escape(sub_notes)));
+        }
+        if !sub_tasks.is_empty() {
+            body.push_str("<ul>");
+            let tree = fern_core::TaskTree::build(sub_tasks);
+            for (task, depth) in tree.flatten_with_depth(|_| true) {
+                body.push_str(&task_line(task, today, strings, hour12, depth));
+            }
+            body.push_str("</ul>");
+        }
+    }
+    page(title, &body)
 }
 
 /// A task page: title, date and tags, notes and checklist.
@@ -244,6 +289,26 @@ mod tests {
         let parent = store.task(parent.id).unwrap().unwrap();
         let page = task_html(&parent, &store.checklist(parent.id).unwrap(), today, &EN, false);
         assert!(page.contains("Kitchen &amp; bath") && page.contains("☐</span><span>turn off water"));
+
+        // Deep subtasks (> depth 8) are never dropped from print output; indent clamps at 8 * 1.6em.
+        let mut cur = store.add_task("D0").unwrap();
+        for lvl in 1..=10 {
+            cur = store.add_subtask(cur.id, &format!("D{lvl}")).unwrap();
+        }
+        let deep_html = list_html("Deep", &store.tasks().unwrap(), today, &EN, false);
+        assert!(deep_html.contains("D10"), "depth-10 subtask must not disappear from print");
+        assert!(deep_html.contains("margin-left:12.8em"), "indent clamps at 8 * 1.6em");
+
+        let proj_html = project_html(
+            "Launch",
+            "Ship v1",
+            std::slice::from_ref(&parent),
+            &[("Sub".to_owned(), "Sub desc".to_owned(), vec![cur])],
+            today,
+            &EN,
+            false,
+        );
+        assert!(proj_html.contains("Ship v1") && proj_html.contains("<h2>Sub</h2>") && proj_html.contains("Sub desc"));
     }
 
     #[test]

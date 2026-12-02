@@ -66,6 +66,8 @@ pub struct CalendarOptions {
     /// "Show All Repeat Cycle": a repeating task on each of its coming dates, not only the next.
     pub show_repeats: bool,
     pub show_countdowns: bool,
+    /// Show deadline markers on the day of a task's hard deadline (when distinct from its Do Date).
+    pub show_deadlines: bool,
     /// Today's habits on today, and focus records on the days they were made.
     pub show_habits: bool,
     pub show_focus: bool,
@@ -89,6 +91,7 @@ impl Default for CalendarOptions {
             show_completed: true,
             show_repeats: true,
             show_countdowns: true,
+            show_deadlines: true,
             show_habits: false,
             show_focus: false,
             habit_color: HabitColor::Theme,
@@ -105,19 +108,20 @@ const HABIT_COLOR: &str = "calendar_habit_color";
 const COUNTDOWN_COLOR: &str = "calendar_countdown_color";
 const SECONDARY_TIMEZONE: &str = "calendar_secondary_timezone";
 /// The switches, in the order of `CalendarOptions::flags`.
-const FLAGS: [&str; 8] = [
+const FLAGS: [&str; 9] = [
     "calendar_modern",
     "calendar_heatmap",
     "calendar_weekends",
     "calendar_completed",
     "calendar_repeats",
     "calendar_countdowns",
+    "calendar_deadlines",
     "calendar_habits",
     "calendar_focus",
 ];
 
 impl CalendarOptions {
-    fn flags(&mut self) -> [&mut bool; 8] {
+    fn flags(&mut self) -> [&mut bool; 9] {
         [
             &mut self.modern,
             &mut self.heatmap,
@@ -125,6 +129,7 @@ impl CalendarOptions {
             &mut self.show_completed,
             &mut self.show_repeats,
             &mut self.show_countdowns,
+            &mut self.show_deadlines,
             &mut self.show_habits,
             &mut self.show_focus,
         ]
@@ -171,6 +176,16 @@ impl CalendarOptions {
             current = current.advance();
         }
         due == date
+    }
+
+    /// Whether a deadline marker for `task` shows on `date` (separate from its Do Date card).
+    pub fn shows_deadline(&self, task: &Task, date: NaiveDate) -> bool {
+        self.show_deadlines
+            && !task.is_deleted()
+            && !task.is_wont_do()
+            && (self.show_completed || !task.is_completed())
+            && task.deadline == Some(date)
+            && !task.occurs_on(date)
     }
 
     /// Whether a countdown shows on a day.

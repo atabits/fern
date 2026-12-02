@@ -141,10 +141,11 @@ impl HorizonsView {
     }
 
     pub(super) fn matches_filter(&self, task: &Task) -> bool {
-        if let Some(board_id) = self.filter_board
-            && task.list_id != Some(board_id)
-        {
-            return false;
+        if let Some(board_id) = self.filter_board {
+            let subtree = fern_core::ListTree::build(&self.lists).active_subtree_ids(board_id);
+            if !task.list_id.is_some_and(|lid| subtree.contains(&lid)) {
+                return false;
+            }
         }
         if let Some(tag) = &self.filter_tag
             && !task.tags.iter().any(|t| t.eq_ignore_ascii_case(tag))
@@ -160,9 +161,29 @@ impl HorizonsView {
     }
 
     pub(super) fn filter_vec<'a>(&self, items: Vec<&'a Task>) -> Vec<&'a Task> {
+        let board_subtree = self
+            .filter_board
+            .map(|board_id| fern_core::ListTree::build(&self.lists).active_subtree_ids(board_id));
         items
             .into_iter()
-            .filter(|t| self.matches_filter(t))
+            .filter(|t| {
+                if let Some(subtree) = &board_subtree
+                    && !t.list_id.is_some_and(|lid| subtree.contains(&lid))
+                {
+                    return false;
+                }
+                if let Some(tag) = &self.filter_tag
+                    && !t.tags.iter().any(|x| x.eq_ignore_ascii_case(tag))
+                {
+                    return false;
+                }
+                if let Some(priority) = self.filter_priority
+                    && t.priority != priority
+                {
+                    return false;
+                }
+                true
+            })
             .collect()
     }
 
@@ -344,11 +365,14 @@ impl HorizonsView {
         let strings = i18n::t(cx);
         let active_filters = self.has_active_filters();
 
-        let boards: Vec<(Id, String, Option<Hsla>)> = self
-            .lists
-            .iter()
-            .filter(|l| !l.archived && l.completed_at.is_none())
-            .map(|l| (l.id, l.name.clone(), colors::parse_color(l.color.as_deref())))
+        let tree = fern_core::ListTree::build(&self.lists);
+        let boards: Vec<(Id, String, Option<Hsla>)> = task_ui::project_picker::active_project_options(&self.lists, None)
+            .into_iter()
+            .filter(|opt| !tree.is_effectively_hidden(opt.id))
+            .map(|opt| {
+                let label = if opt.depth > 0 { opt.path } else { opt.name };
+                (opt.id, label, colors::parse_color(opt.color.as_deref()))
+            })
             .collect();
 
         let priorities = [
@@ -711,6 +735,7 @@ impl HorizonsView {
             .flex_none()
             .w_full()
             .justify_end()
+            .items_center()
             .px_4()
             .py_1()
             .border_t_1()

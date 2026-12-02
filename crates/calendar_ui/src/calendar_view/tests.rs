@@ -1719,3 +1719,120 @@ fn reload_skips_countdowns_when_disabled_and_loads_when_enabled(cx: &mut TestApp
         });
     });
 }
+
+#[gpui::test]
+fn calendar_deadlines_bucket_toggle_and_drag_independently(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = Local::now().date_naive();
+    let do_day = today + chrono::Duration::days(1);
+    let dl_day = today + chrono::Duration::days(4);
+    let moved_do = today + chrono::Duration::days(2);
+    let moved_dl = today + chrono::Duration::days(5);
+
+    let split = store.add_task("Split task").unwrap();
+    store.set_due(split.id, Some(do_day), None).unwrap();
+    store.set_deadline(split.id, Some(dl_day)).unwrap();
+
+    let same = store.add_task("Same day task").unwrap();
+    store.set_due(same.id, Some(do_day), None).unwrap();
+    store.set_deadline(same.id, Some(do_day)).unwrap();
+
+    let dl_only = store.add_task("Deadline only").unwrap();
+    store.set_deadline(dl_only.id, Some(dl_day)).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| CalendarView::new(store.clone(), window, cx));
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        view.update(cx, |cal, cx| {
+            let buckets = cal.bucket_range(today, moved_dl, today, cx);
+            let dl_ids: Vec<Id> = buckets
+                .deadlines
+                .get(&dl_day)
+                .map(|v| v.iter().map(|t| t.id).collect())
+                .unwrap_or_default();
+            assert!(dl_ids.contains(&split.id), "distinct deadline appears in deadline bucket");
+            assert!(dl_ids.contains(&dl_only.id), "deadline-only task appears in deadline bucket");
+            assert!(
+                !buckets.deadlines.contains_key(&do_day),
+                "same-day due_date == deadline is not duplicated as a separate deadline bar"
+            );
+
+            // Dragging task bar moves due_date only, preserving deadline.
+            cal.drop_on_day(split.id, moved_do, cx);
+            let after_do = store.task(split.id).unwrap().unwrap();
+            assert_eq!(after_do.due_date, Some(moved_do));
+            assert_eq!(after_do.deadline, Some(dl_day));
+
+            // Dragging deadline marker moves deadline only, preserving due_date.
+            cal.drop_deadline_on_day(split.id, moved_dl, cx);
+            let after_dl = store.task(split.id).unwrap().unwrap();
+            assert_eq!(after_dl.due_date, Some(moved_do));
+            assert_eq!(after_dl.deadline, Some(moved_dl));
+
+            // Disabling show_deadlines hides deadline markers.
+            let opts = CalendarOptions {
+                show_deadlines: false,
+                ..CalendarOptions::default()
+            };
+            store.save_calendar_options(&opts).unwrap();
+            cal.reload(cx);
+            let hidden = cal.bucket_range(today, moved_dl, today, cx);
+            assert!(hidden.deadlines.is_empty());
+        });
+    });
+}
+
+#[gpui::test]
+fn calendar_hides_transitively_archived_subprojects_and_filters_subtrees(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = Local::now().date_naive();
+    let parent = store.create_list("Parent").unwrap();
+    let child = store.create_list("Child").unwrap();
+    store.set_list_parent(child.id, Some(parent.id)).unwrap();
+
+    let task = store.add_task("Subproject event").unwrap();
+    store.set_list(task.id, Some(child.id)).unwrap();
+    store.set_due(task.id, Some(today), None).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| CalendarView::new(store.clone(), window, cx));
+    cx.run_until_parked();
+
+    // Filtering by parent project includes its child subproject's tasks.
+    cx.update(|_, cx| {
+        view.update(cx, |cal, cx| {
+            cal.filter = CalendarFilter {
+                all: false,
+                lists: std::collections::HashSet::from([Some(parent.id)]),
+                tags: std::collections::HashSet::new(),
+            };
+            let buckets = cal.bucket_range(today, today, today, cx);
+            let ids: Vec<Id> = buckets
+                .tasks
+                .get(&today)
+                .map(|v| v.iter().map(|t| t.id).collect())
+                .unwrap_or_default();
+            assert!(ids.contains(&task.id), "filtering calendar by parent project must include subproject tasks");
+        });
+    });
+
+    // Archiving parent transitively hides child's tasks from calendar buckets & list_names.
+    store.set_list_archived(parent.id, true).unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |cal, cx| {
+            cal.filter = CalendarFilter::default();
+            cal.reload(cx);
+            assert!(!cal.list_names.iter().any(|(id, _)| *id == parent.id || *id == child.id));
+            let buckets = cal.bucket_range(today, today, today, cx);
+            assert!(buckets.tasks.get(&today).is_none_or(|v| !v.iter().any(|t| t.id == task.id)));
+        });
+    });
+}

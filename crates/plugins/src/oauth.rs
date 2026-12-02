@@ -62,6 +62,25 @@ impl OAuthTokenAuth {
     }
 }
 
+/// Structured error returned when an OAuth token endpoint replies with a non-2xx HTTP status.
+/// Allows JS callers (`fern.oauth.refresh`) to distinguish permanent token revocations
+/// (`HTTP 400/401`, `invalid_grant`) from transient outages (`HTTP 429/5xx`).
+#[derive(Clone, Debug)]
+pub struct OAuthHttpError {
+    pub status: u16,
+    pub oauth_error: Option<String>,
+    pub transient: bool,
+    pub message: String,
+}
+
+impl std::fmt::Display for OAuthHttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for OAuthHttpError {}
+
 #[derive(Clone, Debug)]
 pub struct OAuthAuthorizeRequest {
     pub authorize_url: String,
@@ -454,8 +473,19 @@ fn exchange_token_endpoint(
         if !extra_secrets.is_empty() {
             preview = scrub_secret_variants(&preview, &extra_secrets);
         }
+        let oauth_error = serde_json::from_slice::<JsonValue>(&resp.body)
+            .ok()
+            .and_then(|v| v.get("error").and_then(JsonValue::as_str).map(str::to_owned));
+        let transient = resp.status == 429 || resp.status >= 500;
         let short: String = preview.chars().take(240).collect();
-        bail!("OAuth token endpoint returned HTTP {}: {short}", resp.status);
+        let message = format!("OAuth token endpoint returned HTTP {}: {short}", resp.status);
+        return Err(OAuthHttpError {
+            status: resp.status,
+            oauth_error,
+            transient,
+            message,
+        }
+        .into());
     }
 
     let parsed: JsonValue = serde_json::from_slice(&resp.body)

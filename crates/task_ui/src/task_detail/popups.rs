@@ -208,14 +208,15 @@ impl TaskDetail {
                 }
             })), cx))
             .when(is_note || (task.parent_id.is_none() && self.session.subtasks.is_empty()), |el| {
+                let (icon, label) = if is_note {
+                    (IconName::SquareCheck, strings.convert_to_task)
+                } else {
+                    (IconName::FileText, strings.convert_to_note)
+                };
                 el.child(self.close_side_menu_on_hover(
-                    item(
-                        "more-convert",
-                        if is_note { IconName::SquareCheck } else { IconName::FileText },
-                        if is_note { strings.convert_to_task } else { strings.convert_to_note },
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_kind(cx))),
-                cx,
+                    item("more-convert", icon, label)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_kind(cx))),
+                    cx,
                 ))
             })
             .child(div().py_1().child(Divider::horizontal()))
@@ -554,14 +555,19 @@ impl TaskDetail {
             .unwrap_or_default();
         let submenu_bounds = Rc::new(Cell::new(None::<gpui::Bounds<Pixels>>));
         let outside_submenu = submenu_bounds.clone();
-        let rows: Vec<(Option<Id>, SharedString, IconName)> = std::iter::once((None, SharedString::new_static(strings.inbox), IconName::Inbox))
-            .chain(self.session.lists.iter().map(|l| (Some(l.id), SharedString::from(l.name.clone()), IconName::List)))
-            .filter(|(_, name, _)| list_matches(name, &query))
+        let filtering = !query.trim().is_empty();
+        let options = crate::project_picker::active_project_options(&self.session.lists, None);
+        let filtered_projects = crate::project_picker::filter_project_options(&options, &query);
+        let show_inbox = list_matches(strings.inbox, &query);
+        let rows: Vec<(Option<Id>, Option<crate::project_picker::ProjectOption>)> = show_inbox
+            .then_some((None, None))
+            .into_iter()
+            .chain(filtered_projects.into_iter().map(|opt| (Some(opt.id), Some(opt.clone()))))
             .collect();
         popover(cx)
             .debug_selector(|| "task-list-popup".into())
-            .w(px(200.))
-            .h(px(240.))
+            .w(px(220.))
+            .h(px(250.))
             .p_0()
             .on_mouse_down_out(cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                 if !outside_submenu.get().is_some_and(|bounds| bounds.contains(&event.position)) {
@@ -582,7 +588,7 @@ impl TaskDetail {
             .child(
                 v_scroll(
                     "list-menu-rows-scroll",
-                    v_flex().id("list-menu-rows").p_1().children(rows.into_iter().map(|(list, name, icon)| {
+                    v_flex().id("list-menu-rows").p_1().children(rows.into_iter().map(|(list, opt)| {
                 let selected = current.is_some_and(|(l, _)| l == list);
                 let color = if selected { Color::Accent } else { Color::Default };
                 let sections = self
@@ -605,13 +611,21 @@ impl TaskDetail {
                         }
                     }))
                     .child(
-                        ListItem::new("row")
-                            .height(px(33.))
-                            .toggle_state(open)
-                            .start_slot(Icon::new(icon).color(color))
-                            .child(Label::new(name).color(color).truncate())
-                            .when(has_sections, |item| item.end_slot(Icon::new(if self.sticky_style.is_some() { IconName::ChevronLeft } else { IconName::ChevronRight }).size(IconSize::Small).color(Color::Muted)))
-                            .on_click(cx.listener(move |this, _, window, cx| this.set_list(list, window, cx))),
+                        match opt {
+                            None => ListItem::new("row")
+                                .height(px(33.))
+                                .toggle_state(open)
+                                .start_slot(Icon::new(IconName::Inbox).color(color))
+                                .child(Label::new(strings.inbox).color(color).truncate())
+                                .when(has_sections, |item| item.end_slot(Icon::new(if self.sticky_style.is_some() { IconName::ChevronLeft } else { IconName::ChevronRight }).size(IconSize::Small).color(Color::Muted)))
+                                .on_click(cx.listener(move |this, _, window, cx| this.set_list(list, window, cx))),
+                            Some(ref proj) => ListItem::new("row")
+                                .height(px(33.))
+                                .toggle_state(open)
+                                .child(crate::project_picker::project_option_label(proj, selected, filtering, cx))
+                                .when(has_sections, |item| item.end_slot(Icon::new(if self.sticky_style.is_some() { IconName::ChevronLeft } else { IconName::ChevronRight }).size(IconSize::Small).color(Color::Muted)))
+                                .on_click(cx.listener(move |this, _, window, cx| this.set_list(list, window, cx))),
+                        },
                     )
                     .when(open, |el| {
                         let current_section = current.and_then(|(l, s)| if l == list { s } else { None });

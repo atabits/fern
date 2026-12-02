@@ -379,6 +379,13 @@ impl CalendarView {
             BTreeMap::new()
         };
         for task in &self.tasks {
+            if let Some(dl) = task.deadline
+                && self.options.shows_deadline(task, dl)
+                && (first..=last).contains(&dl)
+                && task.due_date != Some(dl)
+            {
+                *counts.entry(dl).or_default() += 1;
+            }
             let Some(start) = task
                 .due_date
                 .filter(|date| *date <= last && self.options.shows_task(task, *date))
@@ -943,10 +950,16 @@ impl CalendarView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let strings = i18n::t(cx);
+        let today = chrono::Local::now().date_naive();
         let tasks = self.tasks_on(date);
+        let deadlines: Vec<_> = self
+            .tasks
+            .iter()
+            .filter(|t| self.options.shows_deadline(t, date) && t.due_date != Some(date))
+            .collect();
         let events = self.events_on(date, cx);
         let extras = self.day_extras(date, cx);
-        let empty = tasks.is_empty() && events.is_empty() && extras.is_empty();
+        let empty = tasks.is_empty() && deadlines.is_empty() && events.is_empty() && extras.is_empty();
         popover(cx)
             .id("year-day-popover")
             .debug_selector(|| "year-day-card".into())
@@ -990,6 +1003,11 @@ impl CalendarView {
                                 tasks
                                     .into_iter()
                                     .map(|task| self.task_bar(task, Some(date), cx).h(px(22.))),
+                            )
+                            .children(
+                                deadlines
+                                    .into_iter()
+                                    .map(|task| self.deadline_bar(task, date, today, cx).h(px(22.))),
                             )
                             .children(
                                 events

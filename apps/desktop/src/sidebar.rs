@@ -70,6 +70,7 @@ impl Render for DraggedRailItem {
 pub enum Section {
     Tasks,
     Calendar,
+    Horizons,
     Habits,
     Pomodoro,
     Search,
@@ -88,6 +89,7 @@ impl Section {
             RailSection::Tasks => Some(Section::Tasks),
             RailSection::Things => None,
             RailSection::Calendar => Some(Section::Calendar),
+            RailSection::Horizons => Some(Section::Horizons),
             RailSection::Pomodoro => Some(Section::Pomodoro),
             RailSection::Habits => Some(Section::Habits),
             RailSection::Search => Some(Section::Search),
@@ -113,6 +115,7 @@ impl Section {
             Section::Tasks => true,
             Section::Search => true,
             Section::Calendar => features.calendar,
+            Section::Horizons => features.horizons,
             Section::Matrix => features.matrix,
             Section::Habits => features.habits,
             Section::Pomodoro => features.focus,
@@ -126,6 +129,7 @@ impl Section {
         match self {
             Section::Tasks => strings.section_tasks.into(),
             Section::Calendar => strings.section_calendar.into(),
+            Section::Horizons => strings.section_horizons.into(),
             Section::Habits => strings.section_habits.into(),
             Section::Pomodoro => strings.section_pomodoro.into(),
             Section::Search => strings.section_search.into(),
@@ -142,6 +146,7 @@ impl Section {
             // for Focus and a clock for Habit.
             Section::Tasks => IconName::FernTasks,
             Section::Calendar => IconName::FernCalendar,
+            Section::Horizons => IconName::FernHorizons,
             Section::Habits => IconName::FernHabit,
             Section::Pomodoro => IconName::FernFocus,
             Section::Search => IconName::Search,
@@ -156,6 +161,7 @@ impl Section {
         match self {
             Section::Tasks => "section-tasks".into(),
             Section::Calendar => "section-calendar".into(),
+            Section::Horizons => "section-horizons".into(),
             Section::Habits => "section-habits".into(),
             Section::Pomodoro => "section-pomodoro".into(),
             Section::Search => "section-search".into(),

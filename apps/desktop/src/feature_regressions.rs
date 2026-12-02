@@ -12,11 +12,15 @@ fn backup_import_preserves_folders_columns_and_floating_dates() {
         Office,Work,Write,Draft,1,2026-11-13T09:30:00-12:00,false,true,b,\n\
         Personal,Work,Home,Draft,1,,,,c,\n";
     let summary = store.import_ticktick(csv).unwrap();
-    assert_eq!((summary.tasks, summary.lists), (3, 2));
-    let folders = store.list_folders().unwrap();
-    assert_eq!(folders.len(), 2);
-    assert_eq!(store.lists().unwrap().iter().find(|l| l.id == untouched.id).unwrap().folder, None);
-    let office = store.lists().unwrap().into_iter().find(|l| l.folder == Some(folders[0].id)).unwrap();
+    assert_eq!((summary.tasks, summary.lists), (3, 4));
+    let lists = store.lists().unwrap();
+    assert_eq!(lists.iter().find(|l| l.id == untouched.id).unwrap().parent_id, None);
+    let office_parent = lists.iter().find(|l| l.name == "Office" && l.parent_id.is_none()).unwrap();
+    let personal_parent = lists.iter().find(|l| l.name == "Personal" && l.parent_id.is_none()).unwrap();
+    let office = lists.iter().find(|l| l.name == "Work" && l.parent_id == Some(office_parent.id)).unwrap();
+    let personal = lists.iter().find(|l| l.name == "Work" && l.parent_id == Some(personal_parent.id)).unwrap();
+    assert_ne!(office.id, untouched.id);
+    assert_ne!(personal.id, untouched.id);
     let sections = store.list_sections(Some(office.id)).unwrap();
     assert_eq!(sections.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Draft", "Done"]);
     let tasks = store.tasks().unwrap();
@@ -26,7 +30,7 @@ fn backup_import_preserves_folders_columns_and_floating_dates() {
     let write = tasks.iter().find(|t| t.title == "Write").unwrap();
     assert_eq!(write.due_time.unwrap().to_string(), "09:30:00");
     store.import_ticktick(csv).unwrap();
-    assert_eq!(store.list_folders().unwrap().len(), 2);
+    assert_eq!(store.lists().unwrap().len(), 5);
     assert_eq!(store.list_sections(Some(office.id)).unwrap().len(), 2);
 }
 

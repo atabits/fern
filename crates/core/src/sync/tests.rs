@@ -708,3 +708,227 @@ fn clear_synced_user_data_wipes_entities_without_tombstones() -> Result<()> {
     assert!(store.changes_since(0)?.0.is_empty());
     Ok(())
 }
+
+#[test]
+fn deadline_syncs_and_clears_across_stores() -> Result<()> {
+    let a = Store::open_in_memory()?;
+    let b = Store::open_in_memory()?;
+    let dl = chrono::NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+
+    let task = a.add_task("Sync deadline")?;
+    a.set_deadline(task.id, Some(dl))?;
+
+    let (changes, pos) = a.changes_since(0)?;
+    b.apply_changes(&changes)?;
+    assert_eq!(b.task(task.id)?.unwrap().deadline, Some(dl));
+
+    a.set_deadline(task.id, None)?;
+    let (clear_changes, _) = a.changes_since(pos)?;
+    b.apply_changes(&clear_changes)?;
+    assert_eq!(b.task(task.id)?.unwrap().deadline, None);
+    Ok(())
+}
+
+#[test]
+fn project_parent_migration_and_legacy_sync_bridge_never_resurrect() -> Result<()> {
+    // 1. Build a pre-migration database with a legacy folder and child list, then migrate to latest.
+    let mut conn = rusqlite::Connection::open_in_memory()?;
+    crate::store::apply_migrations_up_to(&conn, crate::SCHEMA_VERSION - 1)?;
+    let folder_id = uuid::Uuid::now_v7();
+    let folder_no_wm_id = uuid::Uuid::now_v7();
+    let child_id = uuid::Uuid::now_v7();
+    let root_id = uuid::Uuid::now_v7();
+    conn.execute("INSERT INTO sync_applying VALUES (1)", [])?;
+    conn.execute(
+        "INSERT INTO list_folders (id, name, created_at, sort_order) VALUES (?1, 'Area', 1000, 0)",
+        [folder_id.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO list_folders (id, name, created_at, sort_order) VALUES (?1, 'EmptyArea', 1005, 1)",
+        [folder_no_wm_id.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO sync_watermarks (entity, key, at) VALUES ('list_folders', ?1, 1500)",
+        [folder_id.to_string()],
+    )?;
+    conn.execute("DELETE FROM sync_applying", [])?;
+    conn.execute(
+        "INSERT INTO lists (id, name, created_at, sort_order, folder_id) VALUES (?1, 'RootFirst', 1001, 0, NULL)",
+        [root_id.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO lists (id, name, created_at, sort_order, folder_id) VALUES (?1, 'Child', 1002, 1, ?2)",
+        params![child_id.to_string(), folder_id.to_string()],
+    )?;
+    // Upgrade by running remaining migration via Store::open_from_bytes.
+    let bytes = conn.serialize(rusqlite::MAIN_DB)?.to_vec();
+    let migrated = Store::open_from_bytes(&bytes)?;
+    let lists = migrated.lists()?;
+    let area = lists.iter().find(|l| l.id == folder_id).expect("folder projected into lists");
+    let child = lists.iter().find(|l| l.id == child_id).unwrap();
+    assert_eq!(area.parent_id, None);
+    assert_eq!(child.parent_id, Some(folder_id));
+
+    // Deterministic sync_log timestamps: uses folder watermark (1500) when present, else created_at (1005).
+    let (changes, _) = migrated.changes_since(0)?;
+    let area_change = changes
+        .iter()
+        .find(|c| c.entity == "lists" && c.key == folder_id.to_string())
+        .expect("migrated folder must emit deterministic sync_log entry");
+    assert_eq!(area_change.at, 1500);
+    let empty_area_change = changes
+        .iter()
+        .find(|c| c.entity == "lists" && c.key == folder_no_wm_id.to_string())
+        .expect("unwatermarked folder must fall back to created_at");
+    assert_eq!(empty_area_change.at, 1005);
+
+    // 2. Legacy client sending a `lists` update without `parent_id` preserves local `parent_id`,
+    //    while a brand-new legacy list seeds `parent_id = folder_id`.
+    let b = Store::open_in_memory()?;
+    b.apply_changes(&changes)?;
+    let new_parent = b.create_list("NewParent")?;
+    b.set_list_parent(child_id, Some(new_parent.id))?;
+    let mut legacy_update = serde_json::Map::new();
+    legacy_update.insert("id".into(), Json::from(child_id.to_string()));
+    legacy_update.insert("name".into(), Json::from("Child renamed on old client"));
+    legacy_update.insert("folder_id".into(), Json::from(folder_id.to_string()));
+    legacy_update.insert("created_at".into(), Json::from(1002));
+    legacy_update.insert("sort_order".into(), Json::from(1));
+    legacy_update.insert("kind".into(), Json::from("task"));
+    legacy_update.insert("in_smart_lists".into(), Json::from(1));
+    let future_at = chrono::Utc::now().timestamp_millis() + 60_000;
+    b.apply_changes(&[Change {
+        entity: "lists".into(),
+        key: child_id.to_string(),
+        at: future_at,
+        row: Some(legacy_update),
+    }])?;
+    let child_after = b.lists()?.into_iter().find(|l| l.id == child_id).unwrap();
+    assert_eq!(child_after.name, "Child renamed on old client");
+    assert_eq!(child_after.parent_id, Some(new_parent.id), "must preserve local parent_id");
+
+    // 3. Deleting a project locally and receiving an older/newer legacy `list_folders` row must NOT resurrect it.
+    let del_target = b.create_list("DeleteMe")?;
+    b.delete_list(del_target.id)?;
+    let mut folder_row = serde_json::Map::new();
+    folder_row.insert("id".into(), Json::from(del_target.id.to_string()));
+    folder_row.insert("name".into(), Json::from("Ghost Folder"));
+    folder_row.insert("created_at".into(), Json::from(500));
+    folder_row.insert("sort_order".into(), Json::from(0));
+    b.apply_changes(&[Change {
+        entity: "list_folders".into(),
+        key: del_target.id.to_string(),
+        at: future_at + 10_000,
+        row: Some(folder_row),
+    }])?;
+    assert!(
+        b.lists()?.iter().all(|l| l.id != del_target.id),
+        "legacy list_folders change must never resurrect a deleted project"
+    );
+    Ok(())
+}
+
+#[test]
+fn concurrent_offline_indirect_project_cycle_renders_and_converges() -> Result<()> {
+    let d1 = Store::open_in_memory()?;
+    let d2 = Store::open_in_memory()?;
+
+    let a = d1.create_list("Project A")?;
+    let b = d1.create_list("Project B")?;
+    let c = d1.create_list("Project C")?;
+    let d_child = d1.create_list("Child of A")?;
+    d1.set_list_parent(d_child.id, Some(a.id))?;
+    let t_a = d1.add_task("Task in A")?;
+    d1.set_list(t_a.id, Some(a.id))?;
+    let t_b = d1.add_task("Task in B")?;
+    d1.set_list(t_b.id, Some(b.id))?;
+    let t_d = d1.add_task("Task in D")?;
+    d1.set_list(t_d.id, Some(d_child.id))?;
+
+    let pos_d1 = relay(&d1, 0, &d2);
+    let pos_d2 = d2.sync_position()?;
+
+    // Concurrent offline reparents creating an indirect 2-cycle: A -> B on d1, B -> A on d2.
+    d1.set_list_parent(a.id, Some(b.id))?;
+    d2.set_list_parent(b.id, Some(a.id))?;
+
+    // Sync both ways: neither side rejects or drops rows.
+    let pos_d1 = relay(&d1, pos_d1, &d2);
+    let _pos_d2 = relay(&d2, pos_d2, &d1);
+
+    let today = chrono::Local::now().date_naive();
+    let expected_all: std::collections::HashSet<crate::Id> =
+        [a.id, b.id, c.id, d_child.id].into_iter().collect();
+
+    for (label, store) in [("d1", &d1), ("d2", &d2)] {
+        let lists = store.lists()?;
+        let by_id: std::collections::HashMap<crate::Id, Option<crate::Id>> =
+            lists.iter().map(|l| (l.id, l.parent_id)).collect();
+        assert_eq!(by_id.get(&a.id), Some(&Some(b.id)), "{label}: A points to B");
+        assert_eq!(by_id.get(&b.id), Some(&Some(a.id)), "{label}: B points to A");
+        assert_eq!(by_id.get(&d_child.id), Some(&Some(a.id)), "{label}: D stays under A");
+
+        let tree = crate::ListTree::build(&lists);
+        let flat = tree.flatten_active_with_depth(|_| true);
+        assert_eq!(flat.len(), 4, "{label}: all projects must render once despite cycle");
+        let flat_ids: std::collections::HashSet<crate::Id> =
+            flat.iter().map(|(l, _)| l.id).collect();
+        assert_eq!(flat_ids, expected_all, "{label}: no projects dropped");
+
+        // All cycle-sensitive queries terminate cleanly with bounded results.
+        assert!(tree.ancestors(a.id).len() <= 2);
+        assert!(tree.breadcrumb_path(d_child.id).len() <= 2);
+        assert!(tree.subtree_ids(a.id).contains(&a.id));
+        assert!(tree.subtree_ids(a.id).contains(&b.id));
+        assert!(tree.subtree_ids(a.id).contains(&d_child.id));
+        assert_eq!(tree.depth(c.id), 0);
+
+        let a_tasks = store.tasks_in(&View::List(a.id), today)?;
+        assert_eq!(a_tasks.len(), 3, "{label}: subtree query returns A, B, and D tasks once");
+        let progress = store.all_subtree_project_progress()?;
+        assert_eq!(progress[&a.id].total, 3);
+        assert_eq!(progress[&b.id].total, 3);
+    }
+
+    // Device 1 breaks the cycle by promoting A back to root; sync converges both sides deterministically.
+    d1.set_list_parent(a.id, None)?;
+    // Ensure a strictly newer timestamp even if the test runs inside the same millisecond.
+    let bump = chrono::Utc::now().timestamp_millis() + 10_000;
+    d1.conn.execute(
+        "UPDATE sync_log SET at = ?2 WHERE entity = 'lists' AND key = ?1",
+        params![a.id.to_string(), bump],
+    )?;
+    let pos_d1 = relay(&d1, pos_d1, &d2);
+
+    let snapshot = |store: &Store| -> Result<Vec<(crate::Id, Option<crate::Id>, usize)>> {
+        let lists = store.lists()?;
+        let tree = crate::ListTree::build(&lists);
+        Ok(tree
+            .flatten_active_with_depth(|_| true)
+            .into_iter()
+            .map(|(l, depth)| (l.id, l.parent_id, depth))
+            .collect())
+    };
+    let s1 = snapshot(&d1)?;
+    let s2 = snapshot(&d2)?;
+    assert_eq!(s1, s2, "both devices converge to identical acyclic hierarchy");
+    assert_eq!(s1.len(), 4);
+    assert!(s1.iter().any(|&(id, p, depth)| id == a.id && p.is_none() && depth == 0));
+    assert!(s1.iter().any(|&(id, p, depth)| id == b.id && p == Some(a.id) && depth == 1));
+    assert!(s1.iter().any(|&(id, p, depth)| id == d_child.id && p == Some(a.id) && depth == 1));
+    assert!(s1.iter().any(|&(id, p, depth)| id == c.id && p.is_none() && depth == 0));
+
+    // Reparenting A under C also converges cleanly across both sides.
+    d1.set_list_parent(a.id, Some(c.id))?;
+    d1.conn.execute(
+        "UPDATE sync_log SET at = ?2 WHERE entity = 'lists' AND key = ?1",
+        params![a.id.to_string(), bump + 10_000],
+    )?;
+    relay(&d1, pos_d1, &d2);
+    let s1_next = snapshot(&d1)?;
+    let s2_next = snapshot(&d2)?;
+    assert_eq!(s1_next, s2_next);
+    assert!(s1_next.iter().any(|&(id, p, depth)| id == a.id && p == Some(c.id) && depth == 1));
+    assert!(s1_next.iter().any(|&(id, p, depth)| id == b.id && p == Some(a.id) && depth == 2));
+    Ok(())
+}

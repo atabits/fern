@@ -5,7 +5,7 @@
 
 use std::rc::Rc;
 
-use fern_core::{Id, Kind, ListDraft, ListFolder, Store};
+use fern_core::{Id, Kind, List, ListDraft, ListTree, Store};
 use gpui::{Entity, EventEmitter, Focusable, FontWeight, Subscription};
 use ui::prelude::*;
 use ui::{Placement, PopoverAttachment, popover};
@@ -80,7 +80,7 @@ pub struct ListDialog {
     draft: ListDraft,
     layout: Layout,
     name: Entity<TextInput>,
-    folders: Vec<ListFolder>,
+    lists: Vec<List>,
     open: Option<Menu>,
     emoji_search: Entity<TextInput>,
     emoji_tab: usize,
@@ -94,11 +94,12 @@ pub struct ListDialog {
 impl EventEmitter<DialogEvent> for ListDialog {}
 
 impl ListDialog {
-    /// Opens the dialog for a new list (in `folder` when given), or for the list `editing`.
-    pub fn new(store: Rc<Store>, editing: Option<Id>, folder: Option<Id>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Opens the dialog for a new project (under `parent_id` when given), or for editing `editing`.
+    pub fn new(store: Rc<Store>, editing: Option<Id>, parent_id: Option<Id>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let strings = i18n::t(cx);
-        let list = editing.and_then(|id| store.lists().ok()?.into_iter().find(|l| l.id == id));
-        let draft = list.as_ref().map_or_else(|| ListDraft { folder, ..ListDraft::default() }, ListDraft::of);
+        let lists = store.lists().unwrap_or_default();
+        let list = editing.and_then(|id| lists.iter().find(|l| l.id == id));
+        let draft = list.map_or_else(|| ListDraft { parent_id, ..ListDraft::default() }, ListDraft::of);
         let layout = editing.map_or(Layout::List, |id| Layout::of(&store, id));
         let name = cx.new(|cx| {
             let mut input = TextInput::new(Mode::SingleLine, strings.list_name, cx);
@@ -121,7 +122,7 @@ impl ListDialog {
         ];
         window.focus(&name.focus_handle(cx), cx);
         Self {
-            folders: store.list_folders().unwrap_or_default(),
+            lists,
             store,
             editing,
             draft,
@@ -171,13 +172,14 @@ impl ListDialog {
         cx.notify();
     }
 
+    #[cfg(debug_assertions)]
     fn start_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = None;
         let dialog = cx.new(|cx| FolderDialog::new(self.store.clone(), None, window, cx));
         cx.subscribe(&dialog, |this, _, event: &DialogEvent, cx| {
             if let DialogEvent::FolderSaved(id) = event {
-                this.folders = this.store.list_folders().unwrap_or_default();
-                this.draft.folder = Some(*id);
+                this.lists = this.store.lists().unwrap_or_default();
+                this.draft.parent_id = Some(*id);
             }
             this.new_folder = None;
             cx.notify();
@@ -364,8 +366,12 @@ impl ListDialog {
             .bg(theme.colors().background)
             .child(
                 h_flex()
-                    .gap_1()
-                    .child(Icon::new(IconName::Menu).size(IconSize::XSmall).color(Color::Muted))
+                    .gap_1p5()
+                    .child(
+                        ui::ProjectRing::new(accent)
+                            .icon(self.draft.icon.clone())
+                            .size(px(12.)),
+                    )
                     .child(div().text_size(px(9.)).font_weight(FontWeight::MEDIUM).child(ui::LabelText::new(name))),
             )
             .child(body)
@@ -424,31 +430,31 @@ impl Render for ListDialog {
                 .into_any_element()
         };
 
-        let folder = self.draft.folder;
-        let folder_text: SharedString = folder
-            .and_then(|id| self.folders.iter().find(|f| f.id == id))
-            .map_or(SharedString::new_static(strings.none_option), |f| f.name.clone().into());
-        let mut folder_items: Vec<AnyElement> = vec![
-            choice("list-folder-none".into(), strings.none_option.into(), folder.is_none())
-                .on_click(cx.listener(|this, _, _, cx| this.update(cx, |this| (this.draft.folder, this.open) = (None, None))))
+        let parent_id = self.draft.parent_id;
+        let list_tree = ListTree::build(&self.lists);
+        let parent_text: SharedString = parent_id
+            .filter(|id| list_tree.contains(*id))
+            .map_or(SharedString::new_static(strings.no_parent_project), |id| {
+                list_tree.path_label(id, " / ").into()
+            });
+        let parent_options = crate::project_picker::active_project_options(&self.lists, self.editing);
+        let mut parent_items: Vec<AnyElement> = vec![
+            choice("list-parent-none".into(), strings.no_parent_project.into(), parent_id.is_none())
+                .on_click(cx.listener(|this, _, _, cx| this.update(cx, |this| (this.draft.parent_id, this.open) = (None, None))))
                 .into_any_element(),
         ];
-        for f in &self.folders {
-            let id = f.id;
-            folder_items.push(
-                choice(SharedString::from(format!("list-folder-{id}")), f.name.clone().into(), folder == Some(id))
-                    .on_click(cx.listener(move |this, _, _, cx| this.update(cx, |this| (this.draft.folder, this.open) = (Some(id), None))))
+        for opt in &parent_options {
+            let id = opt.id;
+            let selected = parent_id == Some(id);
+            parent_items.push(
+                ListItem::new(SharedString::from(format!("list-parent-{id}")))
+                    .height(px(34.))
+                    .child(crate::project_picker::project_option_label(opt, selected, false, cx))
+                    .when_some(check(selected), |item, icon| item.end_slot(icon))
+                    .on_click(cx.listener(move |this, _, _, cx| this.update(cx, |this| (this.draft.parent_id, this.open) = (Some(id), None))))
                     .into_any_element(),
             );
         }
-        folder_items.push(
-            ListItem::new("list-folder-new")
-                .height(px(34.))
-                .start_slot(Icon::new(IconName::Plus))
-                .child(Label::new(strings.new_folder))
-                .on_click(cx.listener(|this, _, window, cx| this.start_new_folder(window, cx)))
-                .into_any_element(),
-        );
         let kind = self.draft.kind;
         let type_items: Vec<AnyElement> = [(Kind::Task, strings.task_list), (Kind::Note, strings.note_list)]
             .into_iter()
@@ -467,7 +473,7 @@ impl Render for ListDialog {
                     .into_any_element()
             })
             .collect();
-        let folder_menu = dropdown(Menu::Folder, folder_text, folder_items, cx);
+        let parent_menu = dropdown(Menu::Folder, parent_text, parent_items, cx);
         let type_menu = dropdown(Menu::Type, (if kind == Kind::Note { strings.note_list } else { strings.task_list }).into(), type_items, cx);
         let smart_menu = dropdown(Menu::Smart, (if smart { strings.smart_all_tasks } else { strings.smart_do_not_show }).into(), smart_items, cx);
 
@@ -584,7 +590,7 @@ impl Render for ListDialog {
                     .child(layout_button("list-layout-timeline", IconName::ChartGantt, strings.layout_timeline, Layout::Timeline))
                     .into_any_element(),
             ))
-            .child(row(strings.list_folder, 54., folder_menu))
+            .child(row(strings.parent_project, 54., parent_menu))
             .child(row(strings.list_type, 44., type_menu))
             .child(row(strings.show_in_smart_list, 44., smart_menu))
             .children(self.error.clone().map(|e| Label::new(e).size(LabelSize::Small).color(Color::Error)))

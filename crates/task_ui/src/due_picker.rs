@@ -19,6 +19,8 @@ pub enum DueMenu {
     Repeat,
     /// The custom repeat editor with the rule being edited.
     Custom(Recurrence),
+    /// Hard external deadline date picker inside the unified due popover.
+    Deadline,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -43,6 +45,10 @@ pub struct DueDraft {
     pub is_floating: bool,
     pub constant_reminder: bool,
     pub horizon: Option<Horizon>,
+    /// Hard external deadline (independent from Do Date, Duration, and Horizon).
+    pub deadline: Option<NaiveDate>,
+    /// Displayed month inside `DueMenu::Deadline`.
+    pub deadline_month: NaiveDate,
 }
 
 /// The tabs of the due-date popover.
@@ -79,7 +85,28 @@ impl DueDraft {
             is_floating: task.is_floating,
             constant_reminder: task.constant_reminder,
             horizon: task.horizon,
+            deadline: task.deadline,
+            deadline_month: calendar::month_start(task.deadline.unwrap_or(today)),
         }
+    }
+
+    /// Sets or clears the hard deadline without touching Do Date, Duration, or Horizon.
+    pub fn pick_deadline(&mut self, deadline: Option<NaiveDate>, today: NaiveDate) {
+        self.deadline = deadline;
+        self.deadline_month = calendar::month_start(deadline.unwrap_or(today));
+        self.menu = None;
+    }
+
+    /// True when the planned finish (`end_date` or `date`) falls after `deadline`.
+    pub fn is_after_deadline(&self) -> bool {
+        let Some(dl) = self.deadline else {
+            return false;
+        };
+        if let Some(d) = self.date {
+            let planned_end = self.end().map_or(d, |(e, _)| e.max(d));
+            return planned_end > dl;
+        }
+        self.horizon.is_some_and(|h| h.conflicts_with_deadline(dl))
     }
 
     /// Assigns a time horizon bucket and clears concrete date/duration fields for mutual exclusion.
@@ -203,7 +230,7 @@ impl DueDraft {
         self.menu = None;
     }
 
-    /// Turns a reminder on or off; like a time, a reminder without a date schedules today.
+    /// Turns a reminder on or off; like a time, a reminder without a date or deadline schedules today.
     pub fn toggle_reminder(&mut self, minutes: i64, today: NaiveDate) {
         self.reminders_changed = true;
         if let Some(at) = self.reminders.iter().position(|m| *m == minutes) {
@@ -212,7 +239,7 @@ impl DueDraft {
             self.reminders.push(minutes);
             self.reminders.sort();
         }
-        if self.date.is_none() {
+        if self.date.is_none() && self.deadline.is_none() {
             self.horizon = None;
             self.date = Some(today);
         }
@@ -229,7 +256,7 @@ impl DueDraft {
     pub fn pick_repeat(&mut self, repeat: Option<Recurrence>, today: NaiveDate) {
         let repeats = repeat.is_some();
         self.repeat = repeat;
-        if repeats && self.date.is_none() && self.horizon.is_none() {
+        if repeats && self.date.is_none() && self.horizon.is_none() && self.deadline.is_none() {
             self.date = Some(today);
         }
         self.menu = None;

@@ -357,6 +357,13 @@ pub(super) fn load_filtered_tasks(store: &Store, filter: &JsonValue) -> Result<V
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
+    let include_deleted = filter
+        .get("includeDeleted")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false);
+    let completed_opt = filter.get("completed").and_then(JsonValue::as_bool);
+    let modified_after_opt = filter.get("modifiedAfter").and_then(JsonValue::as_i64);
+
     let mut tasks = if let Some(view_name) = view_opt {
         let view = match view_name {
             "inbox" => View::Inbox,
@@ -370,12 +377,12 @@ pub(super) fn load_filtered_tasks(store: &Store, filter: &JsonValue) -> Result<V
             other => bail!("unknown task view {other:?}"),
         };
         store.tasks_in(&view, today)?
-    } else if let Some(list_id) = list_id_opt {
-        store.tasks_in(&View::List(list_id), today)?
     } else if let Some(tag) = tag_opt {
         store.tasks_in(&View::Tag(tag.to_owned()), today)?
     } else {
-        store.tasks()?
+        // Push deleted/completed/list/modifiedAfter predicates directly into SQLite so plugins
+        // querying only open tasks do not load or hydrate thousands of archived/completed rows.
+        store.tasks_filtered(include_deleted, completed_opt, list_id_opt, modified_after_opt)?
     };
 
     if view_opt.is_some()
@@ -383,22 +390,31 @@ pub(super) fn load_filtered_tasks(store: &Store, filter: &JsonValue) -> Result<V
     {
         tasks.retain(|t| t.list_id == Some(list_id));
     }
-    if (view_opt.is_some() || list_id_opt.is_some())
+    if view_opt.is_some()
         && let Some(tag) = tag_opt
     {
         let family = collect_tag_family_lower(store, tag);
         tasks.retain(|t| t.tags.iter().any(|tg| family.contains(&tg.to_lowercase())));
     }
+    if view_opt.is_none()
+        && tag_opt.is_some()
+        && let Some(list_id) = list_id_opt
+    {
+        tasks.retain(|t| t.list_id == Some(list_id));
+    }
 
-    let include_deleted = filter
-        .get("includeDeleted")
-        .and_then(JsonValue::as_bool)
-        .unwrap_or(false);
-    if !include_deleted && view_opt != Some("trash") {
+    if (view_opt.is_some() || tag_opt.is_some()) && !include_deleted && view_opt != Some("trash") {
         tasks.retain(|t| !t.is_deleted());
     }
-    if let Some(completed) = filter.get("completed").and_then(JsonValue::as_bool) {
+    if (view_opt.is_some() || tag_opt.is_some())
+        && let Some(completed) = completed_opt
+    {
         tasks.retain(|t| t.is_completed() == completed);
+    }
+    if (view_opt.is_some() || tag_opt.is_some())
+        && let Some(ts) = modified_after_opt
+    {
+        tasks.retain(|t| t.modified_at.unwrap_or(t.created_at) >= ts);
     }
     if let Some(h_val) = filter.get("horizon") {
         match h_val {
@@ -446,6 +462,7 @@ pub fn task_to_json(task: &Task) -> JsonValue {
         },
         "dueDate": task.due_date.map(|d| d.format("%Y-%m-%d").to_string()),
         "dueTime": task.due_time.map(|t| t.format("%H:%M").to_string()),
+        "deadline": task.deadline.map(|d| d.format("%Y-%m-%d").to_string()),
         "endDate": task.end_date.map(|d| d.format("%Y-%m-%d").to_string()),
         "endTime": task.end_time.map(|t| t.format("%H:%M").to_string()),
         "startDate": task.start_date.map(|d| d.format("%Y-%m-%d").to_string()),
@@ -478,6 +495,7 @@ pub(super) fn list_to_json(list: &fern_core::model::List) -> JsonValue {
         "openCount": list.open_count,
         "icon": list.icon,
         "folderId": list.folder.map(|f| f.to_string()),
+        "parentId": list.parent_id.map(|p| p.to_string()),
         "kind": list.kind.as_str(),
         "inSmartLists": list.in_smart_lists,
         "archived": list.archived,
@@ -544,6 +562,11 @@ pub fn parse_task_draft(input: &JsonValue) -> Result<(TaskDraft, bool)> {
         && !t.trim().is_empty()
     {
         draft.due_time = Some(parse_time(t)?);
+    }
+    if let Some(d) = obj.get("deadline").and_then(JsonValue::as_str)
+        && !d.trim().is_empty()
+    {
+        draft.deadline = Some(parse_date(d)?);
     }
     if let Some(d) = obj.get("endDate").and_then(JsonValue::as_str)
         && !d.trim().is_empty()
@@ -663,6 +686,8 @@ pub(super) fn apply_task_patch(store: &Store, id: Id, patch: &JsonValue) -> Resu
         };
         store.set_section(id, sec_id)?;
     }
+    let mut current_due_date = existing.due_date;
+    let mut current_due_time = existing.due_time;
     if obj.contains_key("dueDate") || obj.contains_key("dueTime") {
         let next_date = match obj.get("dueDate") {
             Some(JsonValue::Null) => None,
@@ -679,6 +704,17 @@ pub(super) fn apply_task_patch(store: &Store, id: Id, patch: &JsonValue) -> Resu
             None => existing.due_time,
         };
         store.set_due(id, next_date, next_time)?;
+        current_due_date = next_date;
+        current_due_time = next_date.and(next_time);
+    }
+    if let Some(dl_val) = obj.get("deadline") {
+        let next_deadline = match dl_val {
+            JsonValue::Null => None,
+            JsonValue::String(s) if s.trim().is_empty() => None,
+            JsonValue::String(s) => Some(parse_date(s)?),
+            _ => bail!("invalid deadline"),
+        };
+        store.set_deadline(id, next_deadline)?;
     }
     if obj.contains_key("endDate") || obj.contains_key("endTime") {
         let next_end_date = match obj.get("endDate") {
@@ -695,7 +731,19 @@ pub(super) fn apply_task_patch(store: &Store, id: Id, patch: &JsonValue) -> Resu
             Some(_) => bail!("invalid endTime"),
             None => existing.end_time,
         };
-        store.set_due_end(id, next_end_date.map(|d| (d, next_end_time)))?;
+        if let Some(d) = next_end_date {
+            store.set_due_end_parts(id, Some(d), next_end_time)?;
+        } else {
+            // Preserve single-day timed block endTime (e.g. Calendar resize_timed_range)
+            // when the task has both dueDate and dueTime.
+            let stored_end_time =
+                if current_due_date.is_some() && current_due_time.is_some() {
+                    next_end_time
+                } else {
+                    None
+                };
+            store.set_due_end_parts(id, None, stored_end_time)?;
+        }
     }
     if obj.contains_key("startDate") || obj.contains_key("scheduleBucket") {
         let next_start = match obj.get("startDate") {
@@ -734,7 +782,9 @@ pub(super) fn apply_task_patch(store: &Store, id: Id, patch: &JsonValue) -> Resu
             }
             _ => bail!("invalid repeat"),
         };
-        store.set_repeat(id, rule, today)?;
+        if rule != existing.repeat {
+            store.set_repeat(id, rule, today)?;
+        }
     }
     if let Some(tags_arr) = obj.get("tags").and_then(JsonValue::as_array) {
         let tags: Vec<String> = tags_arr
@@ -870,6 +920,11 @@ pub(super) fn parse_list_draft(input: &JsonValue) -> Result<ListDraft> {
         && !folder_id.trim().is_empty()
     {
         draft.folder = Some(parse_uuid(folder_id)?);
+    }
+    if let Some(parent_id) = obj.get("parentId").and_then(JsonValue::as_str)
+        && !parent_id.trim().is_empty()
+    {
+        draft.parent_id = Some(parse_uuid(parent_id)?);
     }
     if let Some(kind) = obj.get("kind").and_then(JsonValue::as_str) {
         draft.kind = Kind::parse(kind);

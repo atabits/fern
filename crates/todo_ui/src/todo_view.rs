@@ -8,7 +8,7 @@ use gpui::{ElementId, Entity, FocusHandle, Focusable, FontWeight, ListState, Mou
 use ui::prelude::*;
 
 use crate::drag::{
-    DraggedColumn, DraggedFilter, DraggedFolder, DraggedList, DraggedParentTag,
+    DraggedColumn, DraggedFilter, DraggedList, DraggedParentTag,
     DraggedSidebarSection, DraggedSmartList, DraggedTag, DraggedTask, ResizeEdge, ResizedTask,
 };
 use ui::{HorizontalScrollbar, Placement, PopoverAttachment, SubmenuItem, popover};
@@ -98,6 +98,7 @@ struct CompletingTask {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ConfirmDeleteTarget {
     List(Id, String),
+    ListWithChildren(Id, String, usize),
     Tag(String),
     Filter(Id, String),
     Section(Id, String),
@@ -146,6 +147,7 @@ struct TimelineState {
 struct QuickAddState {
     pub input: Entity<TextInput>,
     pub due: Option<(NaiveDate, Option<chrono::NaiveTime>)>,
+    pub deadline: Option<NaiveDate>,
     pub horizon: Option<fern_core::Horizon>,
     pub repeat: bool,
     pub templates_open: bool,
@@ -213,14 +215,15 @@ pub struct TodoView {
     save_widths: Option<gpui::Task<()>>,
     collapsed_tasks: HashSet<Id>,
     collapsed_sections: HashSet<Section>,
-    collapsed_days: HashSet<String>,
+    collapsed_days: HashSet<task_rows::CollapseKey>,
     list_focus: FocusHandle,
     list_state: ListState,
     list_entries: Vec<ListEntry>,
+    list_entry_ctx: Vec<list_render::EntryProjectCtx>,
     list_rows: Rc<Vec<Row>>,
     rows_version: u64,
     cached_rows: RefCell<Option<(RowsCacheKey, Rc<Vec<Row>>)>>,
-    synced_list_key: Option<(RowsCacheKey, bool, bool)>,
+    synced_list_key: Option<(RowsCacheKey, bool, bool, bool, Option<Id>)>,
     list_entry_bounds: Rc<RefCell<HashMap<usize, gpui::Bounds<Pixels>>>>,
     list_colors: HashMap<Id, Hsla>,
     tag_colors: Rc<HashMap<String, Hsla>>,
@@ -240,6 +243,10 @@ pub struct TodoView {
     sort_by: SortBy,
     group_by: GroupBy,
     sections: Vec<fern_core::ListSection>,
+    all_sections: HashMap<Option<Id>, Vec<fern_core::ListSection>>,
+    project_progress: HashMap<Id, fern_core::things::ProjectProgress>,
+    active_inline_project: Option<Id>,
+    project_notes_edit: Option<(Id, Entity<TextInput>, String, gpui::Subscription)>,
     new_section: Option<Entity<TextInput>>,
     new_section_index: Option<usize>,
     suggestions_open: Option<bool>,
@@ -258,7 +265,6 @@ pub struct TodoView {
     subtask_progress: HashMap<Id, (usize, usize)>,
     cached_templates: Vec<fern_core::Template>,
     summary: Entity<crate::summary_view::SummaryView>,
-    horizons: Entity<crate::horizons_view::HorizonsView>,
     list_activity: Option<Vec<(fern_core::Activity, Id, String)>>,
     detail: Entity<TaskDetail>,
     card_detail: Entity<TaskDetail>,
@@ -294,18 +300,6 @@ impl TodoView {
     ) -> Self {
         let strings = i18n::t(cx);
         let summary = cx.new(|cx| crate::summary_view::SummaryView::new(store.clone(), cx));
-        let horizons = cx.new(|cx| crate::horizons_view::HorizonsView::new(store.clone(), window, cx));
-        cx.subscribe_in(&horizons, window, |_this, _, event: &crate::horizons_view::HorizonsEvent, window, cx| {
-            match event {
-                crate::horizons_view::HorizonsEvent::StartFocus { task_id, title, stopwatch } => {
-                    cx.emit(StartFocus(*task_id, title.clone(), *stopwatch));
-                }
-                crate::horizons_view::HorizonsEvent::OpenSearch => {
-                    window.dispatch_action(Box::new(crate::actions::Search), cx);
-                }
-            }
-        })
-        .detach();
         let mini_expanded = store.setting("mini_expanded").ok().flatten().as_deref() == Some("1");
         let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.add_task, cx).intercept_multiline_paste());
         cx.subscribe_in(&input, window, |this, _, Submitted(text), window, cx| this.submit_new_task(text, window, cx))
@@ -466,6 +460,7 @@ impl TodoView {
             list_focus: cx.focus_handle(),
             list_state: Self::new_list_state(),
             list_entries: Vec::new(),
+            list_entry_ctx: Vec::new(),
             list_rows: Rc::new(Vec::new()),
             rows_version: 0,
             cached_rows: RefCell::new(None),
@@ -489,6 +484,10 @@ impl TodoView {
             sort_by: SortBy::Custom,
             group_by: GroupBy::Custom,
             sections: Vec::new(),
+            all_sections: HashMap::new(),
+            project_progress: HashMap::new(),
+            active_inline_project: None,
+            project_notes_edit: None,
             new_section: None,
             new_section_index: None,
             suggestions_open: None,
@@ -507,7 +506,6 @@ impl TodoView {
             subtask_progress: HashMap::new(),
             cached_templates: Vec::new(),
             summary,
-            horizons,
             list_activity: None,
             detail,
             card_detail,
@@ -556,6 +554,7 @@ impl TodoView {
             quick_add: QuickAddState {
                 input,
                 due: None,
+                deadline: None,
                 horizon: None,
                 repeat: false,
                 templates_open: false,
@@ -666,12 +665,12 @@ impl TodoView {
     }
 
     fn default_task_for_view(&self, cx: &App) -> Option<Task> {
-        if matches!(self.view, View::Summary | View::Horizons) || self.uses_board_layout() || self.uses_popup_details() {
+        if matches!(self.view, View::Summary) || self.uses_board_layout() || self.uses_popup_details() {
             return None;
         }
         self.rows_rc(i18n::t(cx), cx).iter().find_map(|row| match row {
             Row::Task { task, .. } => Some(task.clone()),
-            Row::Section { .. } | Row::Day { .. } => None,
+            Row::Section { .. } | Row::Subproject { .. } | Row::Day { .. } => None,
         })
     }
 
@@ -687,8 +686,6 @@ impl TodoView {
 
     fn sync_subview_active(&self, cx: &mut Context<Self>) {
         let active = self.refresh.is_active();
-        let horizons_active = active && self.view == View::Horizons;
-        self.horizons.update(cx, |horizons, cx| horizons.set_active(horizons_active, cx));
         let summary_active = active && matches!(self.view, View::Summary);
         self.summary.update(cx, |summary, cx| summary.set_active(summary_active, cx));
     }
@@ -703,14 +700,11 @@ impl TodoView {
 
     pub fn reload_external(&mut self, cx: &mut Context<Self>) {
         self.reload_inner(false, false, cx);
-        self.horizons.update(cx, |horizons, cx| horizons.sync_external(cx));
     }
 
     pub fn sync_external(&mut self, cx: &mut Context<Self>) {
         if self.refresh.mark_dirty_or_reload() {
             self.reload_external(cx);
-        } else {
-            self.horizons.update(cx, |horizons, cx| horizons.sync_external(cx));
         }
     }
 
@@ -734,11 +728,19 @@ impl TodoView {
         let all_tasks = self.store.tasks().unwrap_or_default();
         let today = Self::today();
         let week_start = self.preferences.week_start;
+        if let Some(lists) = self.check(self.store.lists()) {
+            self.lists = lists;
+            self.refresh_list_colors();
+        }
         if let Some(filters) = self.check(self.store.filters()) {
+            let list_tree = fern_core::ListTree::build(&self.lists);
             self.filters = filters
                 .into_iter()
                 .map(|filter| {
-                    let count = all_tasks.iter().filter(|t| filter.matches(t, today, week_start)).count();
+                    let count = all_tasks
+                        .iter()
+                        .filter(|t| filter.matches_with_lists(t, today, week_start, Some(&list_tree)))
+                        .count();
                     (filter, count)
                 })
                 .collect();
@@ -749,10 +751,6 @@ impl TodoView {
                 switched = true;
             }
         }
-        if let Some(lists) = self.check(self.store.lists()) {
-            self.lists = lists;
-            self.refresh_list_colors();
-        }
         // The current list may have been deleted.
         if let View::List(id) = self.view
             && !self.lists.iter().any(|l| l.id == id)
@@ -760,10 +758,26 @@ impl TodoView {
             self.view = View::Inbox;
             switched = true;
         }
-        // If Horizons was turned off in Settings -> Features, leave View::Horizons cleanly.
-        if !crate::calendar::horizons_enabled(cx) && self.view == View::Horizons {
-            self.view = View::Today;
-            switched = true;
+        if switched {
+            self.active_inline_project = None;
+            self.project_notes_edit = None;
+        } else {
+            let list_tree = fern_core::ListTree::build(&self.lists);
+            if let Some(active_sub) = self.active_inline_project {
+                let valid = self.preferences.show_subprojects_in_list
+                    && matches!(self.view, View::List(root_id)
+                        if active_sub != root_id
+                            && !list_tree.is_effectively_archived(root_id)
+                            && list_tree.active_descendants(root_id).iter().any(|d| d.id == active_sub));
+                if !valid {
+                    self.active_inline_project = None;
+                }
+            }
+            if let Some((notes_id, _, _, _)) = &self.project_notes_edit
+                && (list_tree.get(*notes_id).is_none() || list_tree.is_effectively_archived(*notes_id))
+            {
+                self.project_notes_edit = None;
+            }
         }
         self.sync_subview_active(cx);
         self.sync_input_placeholder(cx);
@@ -822,8 +836,10 @@ impl TodoView {
             .and_then(|s| s.parse().ok())
             .filter(|s| *s < 3)
             .unwrap_or(0);
+        self.all_sections = self.store.all_list_sections().unwrap_or_default();
+        self.project_progress = self.store.all_subtree_project_progress().unwrap_or_default();
         self.sections = match self.section_owner() {
-            Some(list) => self.store.list_sections(list).unwrap_or_default(),
+            Some(list) => self.all_sections.get(&list).cloned().unwrap_or_default(),
             None => Vec::new(),
         };
         self.kanban.section_colors = self
@@ -851,7 +867,13 @@ impl TodoView {
         self.collapsed_tags = self.store.setting("collapsed_tags").ok().flatten().unwrap_or_default().lines().map(str::to_owned).collect();
         self.tags_collapsed = self.store.setting("tags_collapsed").ok().flatten().is_some_and(|v| v == "1");
         if self.suggestions_open.is_some() && self.view == View::Today {
-            self.cached_suggestions = fern_core::suggest::suggestions(&all_tasks, today);
+            let hidden = fern_core::ListTree::build(&self.lists).effectively_hidden_ids();
+            let visible_tasks: Vec<Task> = all_tasks
+                .iter()
+                .filter(|t| t.list_id.is_none_or(|id| !hidden.contains(&id)))
+                .cloned()
+                .collect();
+            self.cached_suggestions = fern_core::suggest::suggestions(&visible_tasks, today);
         }
         if let Some(edit) = self.overlays.filter_edit.as_mut() {
             edit.all_tasks = all_tasks.clone();
@@ -882,6 +904,7 @@ impl TodoView {
             self.reset_view_transients(cx);
             self.list_state = Self::new_list_state();
             self.list_entries.clear();
+            self.list_entry_ctx.clear();
             self.list_rows = Rc::new(Vec::new());
             self.synced_list_key = None;
             let selected = self.default_task_for_view(cx);
@@ -1022,9 +1045,10 @@ impl TodoView {
     }
 
 
-    /// The lists not archived, for choosing a list.
+    /// The lists not archived (including transitively via archived ancestors), for choosing a list.
     fn active_lists(&self) -> Vec<List> {
-        self.lists.iter().filter(|l| !l.archived).cloned().collect()
+        let archived = fern_core::ListTree::build(&self.lists).effectively_archived_ids();
+        self.lists.iter().filter(|l| !archived.contains(&l.id)).cloned().collect()
     }
 
     /// Database errors are shown in a line at the bottom of the window instead of crashing.
@@ -1042,7 +1066,7 @@ impl TodoView {
     }
 
     pub(super) fn is_list_archived(&self, list_id: Id) -> bool {
-        self.lists.iter().any(|l| l.id == list_id && l.archived)
+        fern_core::ListTree::build(&self.lists).is_effectively_archived(list_id)
     }
 
     pub(super) fn is_current_view_archived_list(&self) -> bool {
@@ -1156,7 +1180,6 @@ impl Render for TodoView {
             .on_drag_move(cx.listener(Self::move_smart_list_drag))
             .on_drag_move(cx.listener(Self::move_sidebar_section_drag))
             .on_drag_move(cx.listener(Self::move_list_drag))
-            .on_drag_move(cx.listener(Self::move_folder_drag))
             .on_drag_move(cx.listener(Self::move_tag_drag))
             .on_drag_move(cx.listener(Self::move_parent_tag_drag))
             .on_drag_move(cx.listener(Self::move_filter_drag))
@@ -1182,6 +1205,7 @@ impl Render for TodoView {
                         active: &self.view,
                         counts: &self.counts,
                         lists: &self.lists,
+                        project_progress: &self.project_progress,
                         tags: &self.tags,
                         strings,
                         folders: &self.folders,
@@ -1221,12 +1245,11 @@ impl Render for TodoView {
                 if self.view == View::Summary {
                     return el.child(div().flex_1().min_w_0().h_full().child(self.summary.clone()));
                 }
-                if self.view == View::Horizons {
-                    return el.child(div().flex_1().min_w_0().h_full().child(self.horizons.clone()));
-                }
                 let multi = self.is_multi_selecting();
                 // As in the original, the Timeline takes the whole width until a task is opened.
-                if (timeline_view || kanban_only) && (self.selected.is_none() || multi) && self.list_activity.is_none() {
+                if (timeline_view || kanban_only) && (self.selected.is_none() || multi)
+                    && self.list_activity.is_none()
+                {
                     return el.child(list);
                 }
                 // View Options' Pop-up: in a narrow window an opened task shows over the list.
@@ -1251,7 +1274,7 @@ impl Render for TodoView {
                 )
             })
             .when(
-                !matches!(self.view, View::Summary | View::Horizons)
+                !matches!(self.view, View::Summary)
                     && self.is_multi_selecting()
                     && (popup_details || ((timeline_view || kanban_only) && self.list_activity.is_none())),
                 |el| {

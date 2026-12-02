@@ -40,7 +40,13 @@ pub(super) enum ListMenuTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ListAction {
     Edit,
+    AddSubproject,
+    ExpandAllSubprojects,
+    CollapseAllSubprojects,
+    IndentProject,
+    OutdentProject,
     Duplicate,
+    DuplicateWithSubprojects,
     Archive,
     Delete,
     AddList,
@@ -93,6 +99,7 @@ impl TodoView {
                 "created" => (IconName::Plus, theme.colors().accent),
                 "completed" => (IconName::Check, theme.status().success),
                 "deleted" => (IconName::Trash, theme.status().error),
+                "deadline" | "deadline_cleared" => (IconName::Target, theme.colors().accent),
                 _ => (IconName::Pencil, theme.colors().text_muted),
             };
             let task = *task;
@@ -179,7 +186,12 @@ impl TodoView {
 
     pub(super) fn refresh_suggestions(&mut self) {
         let tasks = self.store.tasks().unwrap_or_default();
-        self.cached_suggestions = fern_core::suggest::suggestions(&tasks, Self::today());
+        let hidden = fern_core::ListTree::build(&self.lists).effectively_hidden_ids();
+        let visible: Vec<Task> = tasks
+            .into_iter()
+            .filter(|t| t.list_id.is_none_or(|id| !hidden.contains(&id)))
+            .collect();
+        self.cached_suggestions = fern_core::suggest::suggestions(&visible, Self::today());
     }
 
     /// The original's Suggested Tasks: Recently Added and Long Unfinished, each with "+" to plan
@@ -218,6 +230,31 @@ impl TodoView {
                 )
                 .into_any_element()
         };
+        let approaching: Vec<AnyElement> = found
+            .approaching_deadline
+            .iter()
+            .map(|task| {
+                let note = match task.deadline {
+                    Some(dl) => {
+                        let (label, overdue) = task_rows::due_label(dl, None, today, strings, cx);
+                        let days = (dl - today).num_days();
+                        if overdue {
+                            format!("{}: {label}", strings.deadline)
+                        } else if days > 1 {
+                            format!(
+                                "{}: {label} · {}",
+                                strings.deadline,
+                                strings.deadline_left_days.replace("{n}", &days.to_string())
+                            )
+                        } else {
+                            format!("{}: {label}", strings.deadline)
+                        }
+                    }
+                    None => String::new(),
+                };
+                row(task, note, cx)
+            })
+            .collect();
         let recent: Vec<AnyElement> = found
             .recent
             .iter()
@@ -263,7 +300,17 @@ impl TodoView {
                                         })),
                                 ),
                         )
-                        .when(recent.is_empty() && long.is_empty(), |el| el.child(Label::new(strings.no_suggestions).color(Color::Muted)))
+                        .when(approaching.is_empty() && recent.is_empty() && long.is_empty(), |el| el.child(Label::new(strings.no_suggestions).color(Color::Muted)))
+                        .when(!approaching.is_empty(), |el| {
+                            el.child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(Icon::new(IconName::Target).size(IconSize::Small).color(Color::Warning))
+                                    .child(heading(strings.deadline_approaching)),
+                            )
+                            .children(approaching)
+                        })
                         .when(!recent.is_empty(), |el| el.child(heading(strings.recently_added)).children(recent))
                         .when(!long.is_empty(), |el| {
                             el.child(
@@ -692,9 +739,53 @@ impl TodoView {
                 self.check(result);
             }
             (ListAction::Edit, _) => return self.open_list_dialog(list, None, window, cx),
+            (ListAction::AddSubproject, _) => {
+                if let Some(id) = list {
+                    return self.open_list_dialog(None, Some(id), window, cx);
+                }
+            }
+            (ListAction::ExpandAllSubprojects, _) => {
+                if let Some(id) = list {
+                    self.overlays.header_menu_open = false;
+                    self.set_subprojects_collapsed(id, false, cx);
+                    return;
+                }
+            }
+            (ListAction::CollapseAllSubprojects, _) => {
+                if let Some(id) = list {
+                    self.overlays.header_menu_open = false;
+                    self.set_subprojects_collapsed(id, true, cx);
+                    return;
+                }
+            }
+            (ListAction::IndentProject, _) => {
+                if let Some(id) = list {
+                    self.overlays.header_menu_open = false;
+                    self.indent_project(id, cx);
+                    return;
+                }
+            }
+            (ListAction::OutdentProject, _) => {
+                if let Some(id) = list {
+                    self.overlays.header_menu_open = false;
+                    self.outdent_project(id, cx);
+                    return;
+                }
+            }
             (ListAction::Duplicate, _) => {
                 if let Some(id) = list {
                     let result = self.store.duplicate_list(id, i18n::t(cx).list_copy_suffix);
+                    if let Some(copy) = self.check(result) {
+                        self.overlays.header_menu_open = false;
+                        crate::data_version::data_changed(cx.entity_id(), cx);
+                        self.set_view(View::List(copy.id), cx);
+                        return;
+                    }
+                }
+            }
+            (ListAction::DuplicateWithSubprojects, _) => {
+                if let Some(id) = list {
+                    let result = self.store.duplicate_list_recursive(id, i18n::t(cx).list_copy_suffix, true);
                     if let Some(copy) = self.check(result) {
                         self.overlays.header_menu_open = false;
                         crate::data_version::data_changed(cx.entity_id(), cx);
@@ -713,15 +804,7 @@ impl TodoView {
             }
             (ListAction::Delete, _) => {
                 if let Some(id) = list {
-                    let name = self
-                        .lists
-                        .iter()
-                        .find(|l| l.id == id)
-                        .map(|l| l.name.clone())
-                        .unwrap_or_default();
-                    self.overlays.confirm_delete = Some(ConfirmDeleteTarget::List(id, name));
-                    self.overlays.header_menu_open = false;
-                    cx.notify();
+                    self.request_delete_list(id, cx);
                     return;
                 }
             }
@@ -731,38 +814,160 @@ impl TodoView {
         self.reload(cx);
     }
 
-    /// The menu of a list (Edit, Duplicate, Archive or Unarchive, Delete) or of a folder (Edit,
-    /// Add List, Ungroup), from the list header's "…" or a right click in the lists column.
+    pub(super) fn set_subprojects_collapsed(&mut self, id: Id, collapsed: bool, cx: &mut Context<Self>) {
+        let tree = fern_core::ListTree::build(&self.lists);
+        if tree.is_effectively_archived(id) || !tree.has_active_children(id) {
+            return;
+        }
+        let active_desc: Vec<Id> = tree.active_descendants(id).into_iter().map(|l| l.id).collect();
+        let mut sidebar_changed = false;
+        if collapsed {
+            sidebar_changed |= self.collapsed_folders.insert(id);
+            for &desc_id in &active_desc {
+                if tree.has_active_children(desc_id) {
+                    sidebar_changed |= self.collapsed_folders.insert(desc_id);
+                }
+                self.collapsed_days.insert(task_rows::CollapseKey::Subproject(desc_id));
+            }
+        } else {
+            sidebar_changed |= self.collapsed_folders.remove(&id);
+            for &desc_id in &active_desc {
+                sidebar_changed |= self.collapsed_folders.remove(&desc_id);
+                self.collapsed_days.remove(&task_rows::CollapseKey::Subproject(desc_id));
+            }
+        }
+        if sidebar_changed {
+            self.persist_collapsed_sidebar_sets();
+        }
+        self.invalidate_rows();
+        cx.notify();
+    }
+
+    /// The menu of a list (Edit, Add Subproject, Expand/Collapse All Subprojects, Nest/Move Up,
+    /// Duplicate, Archive or Unarchive, Delete) or of a folder (Edit, Add List, Ungroup), from the
+    /// list header's "…" or a right click in the lists column.
     pub(super) fn render_list_items(&self, target: ListMenuTarget, strings: &'static Strings, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let item = |id: &'static str, icon: IconName, label: &'static str, action: ListAction, cx: &mut Context<Self>| {
-            ListItem::new(id)
-                .height(px(34.))
-                .start_slot(Icon::new(icon).color(if action == ListAction::Delete { Color::Error } else { Color::Icon }))
-                .child(Label::new(label).color(if action == ListAction::Delete { Color::Error } else { Color::Default }))
-                .on_click(cx.listener(move |this, _, window, cx| this.list_action(action, window, cx)))
+            div()
+                .when(cfg!(test), |el| el.debug_selector(move || id.to_owned()))
+                .child(
+                    ListItem::new(id)
+                        .height(px(34.))
+                        .start_slot(Icon::new(icon).color(if action == ListAction::Delete { Color::Error } else { Color::Icon }))
+                        .child(Label::new(label).color(if action == ListAction::Delete { Color::Error } else { Color::Default }))
+                        .on_click(cx.listener(move |this, _, window, cx| this.list_action(action, window, cx))),
+                )
                 .into_any_element()
         };
         match target {
             ListMenuTarget::List(id) => {
-                let archived = self.lists.iter().any(|l| l.id == id && l.archived);
-                vec![
+                let tree = fern_core::ListTree::build(&self.lists);
+                let own_archived = self.lists.iter().any(|l| l.id == id && l.archived);
+                let eff_archived = tree.is_effectively_archived(id);
+                let has_children = tree.has_children(id);
+                let has_active_children = !eff_archived && tree.has_active_children(id);
+                let has_parent = tree.parent(id).is_some();
+                let siblings: Vec<&List> = match tree.parent(id) {
+                    Some(parent) => tree.active_children(parent.id).collect(),
+                    None => tree.active_roots().collect(),
+                };
+                let can_indent = !eff_archived
+                    && siblings.iter().position(|s| s.id == id).is_some_and(|pos| pos > 0);
+                let mut items = vec![
                     item("list-menu-edit", IconName::Pencil, strings.edit, ListAction::Edit, cx),
-                    item("list-menu-duplicate", IconName::Copy, strings.duplicate, ListAction::Duplicate, cx),
-                    item(
-                        "list-menu-archive",
-                        if archived { IconName::ArchiveRestore } else { IconName::Archive },
-                        if archived { strings.unarchive_list } else { strings.archive_list },
-                        ListAction::Archive,
+                ];
+                if !eff_archived {
+                    items.push(item(
+                        "list-menu-add-subproject",
+                        IconName::Plus,
+                        strings.add_subproject,
+                        ListAction::AddSubproject,
                         cx,
-                    ),
-                    div().my_1().child(Divider::horizontal()).into_any_element(),
+                    ));
+                }
+                if has_active_children {
+                    let active_desc: Vec<Id> = tree.active_descendants(id).into_iter().map(|l| l.id).collect();
+                    let in_inline_scope = self.preferences.show_subprojects_in_list
+                        && matches!(self.view, View::List(cur)
+                            if cur == id || tree.ancestors(id).iter().any(|anc| anc.id == cur));
+                    let mut any_collapsed = self.collapsed_folders.contains(&id);
+                    let mut any_expanded = !self.collapsed_folders.contains(&id);
+                    for &desc_id in &active_desc {
+                        if tree.has_active_children(desc_id) {
+                            let c = self.collapsed_folders.contains(&desc_id);
+                            any_collapsed |= c;
+                            any_expanded |= !c;
+                        }
+                        if in_inline_scope {
+                            let c = self.collapsed_days.contains(&task_rows::CollapseKey::Subproject(desc_id));
+                            any_collapsed |= c;
+                            any_expanded |= !c;
+                        }
+                    }
+                    if any_collapsed {
+                        items.push(item(
+                            "list-menu-expand-all",
+                            IconName::ChevronDown,
+                            strings.expand_all_subprojects,
+                            ListAction::ExpandAllSubprojects,
+                            cx,
+                        ));
+                    }
+                    if any_expanded {
+                        items.push(item(
+                            "list-menu-collapse-all",
+                            IconName::ChevronUp,
+                            strings.collapse_all_subprojects,
+                            ListAction::CollapseAllSubprojects,
+                            cx,
+                        ));
+                    }
+                }
+                if can_indent {
+                    items.push(item(
+                        "list-menu-indent",
+                        IconName::ChevronRight,
+                        strings.indent_project,
+                        ListAction::IndentProject,
+                        cx,
+                    ));
+                }
+                if !eff_archived && has_parent {
+                    items.push(item(
+                        "list-menu-outdent",
+                        IconName::ChevronLeft,
+                        strings.outdent_project,
+                        ListAction::OutdentProject,
+                        cx,
+                    ));
+                }
+                items.push(item("list-menu-duplicate", IconName::Copy, strings.duplicate, ListAction::Duplicate, cx));
+                if has_children {
+                    items.push(item(
+                        "list-menu-duplicate-subprojects",
+                        IconName::Copy,
+                        strings.duplicate_with_subprojects,
+                        ListAction::DuplicateWithSubprojects,
+                        cx,
+                    ));
+                }
+                items.push(item(
+                    "list-menu-archive",
+                    if own_archived { IconName::ArchiveRestore } else { IconName::Archive },
+                    if own_archived { strings.unarchive_list } else { strings.archive_list },
+                    ListAction::Archive,
+                    cx,
+                ));
+                items.push(div().my_1().child(Divider::horizontal()).into_any_element());
+                items.push(
                     ListItem::new("list-menu-delete")
                         .height(px(34.))
                         .start_slot(Icon::new(IconName::Trash).color(Color::Error))
                         .child(Label::new(strings.delete).color(Color::Error))
                         .on_click(cx.listener(|this, _, window, cx| this.list_action(ListAction::Delete, window, cx)))
                         .into_any_element(),
-                ]
+                );
+                items
             }
             ListMenuTarget::Tag(tag) => {
                 // As in the original: words only. "Move to Shared Tags" needs shared lists.
@@ -887,6 +1092,7 @@ impl TodoView {
         }
         match action {
             MenuAction::Due(None) => self.start_detail(id, "due", window, cx),
+            MenuAction::Deadline(None) => self.start_detail(id, "deadline", window, cx),
             MenuAction::AddSubtask => self.start_detail(id, "subtask", window, cx),
             MenuAction::LinkParent => self.start_detail(id, "link-parent", window, cx),
             MenuAction::Tags => self.start_detail(id, "tags", window, cx),
@@ -1161,14 +1367,15 @@ impl TodoView {
             Some(ClosedMenu::Lists(draft)) => draft.clone(),
             _ => None,
         };
-        let entries: Vec<(Option<Option<Id>>, SharedString, IconName)> = std::iter::once((None, strings.all_lists.into(), IconName::Layers))
-            .chain(std::iter::once((Some(None), strings.inbox.into(), IconName::Inbox)))
-            .chain(self.lists.iter().map(|l| (Some(Some(l.id)), l.name.clone().into(), IconName::List)))
+        let tree = fern_core::ListTree::build(&self.lists);
+        let entries: Vec<(Option<Option<Id>>, SharedString, IconName, usize)> = std::iter::once((None, strings.all_lists.into(), IconName::Layers, 0))
+            .chain(std::iter::once((Some(None), strings.inbox.into(), IconName::Inbox, 0)))
+            .chain(tree.flatten_with_depth(|_| true).into_iter().map(|(l, depth)| (Some(Some(l.id)), l.name.clone().into(), IconName::List, depth)))
             .collect();
         let lists_menu = popover(cx)
             .min_w(px(240.))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.set_closed_menu(None, cx)))
-            .children(entries.into_iter().map(|(list, label, icon)| {
+            .children(entries.into_iter().map(|(list, label, icon, depth)| {
                 let selected = match (&list, &draft) {
                     (None, None) => true,
                     (Some(list), Some(lists)) => lists.contains(list),
@@ -1179,9 +1386,14 @@ impl TodoView {
                     Some(None) => "closed-list-inbox".to_owned(),
                     Some(Some(id)) => format!("closed-list-{id}"),
                 };
+                let indent = crate::project_picker::indent_px(depth);
                 ListItem::new(SharedString::from(id))
-                    .start_slot(Icon::new(icon).color(if selected { Color::Accent } else { Color::Muted }))
-                    .child(Label::new(label).color(if selected { Color::Accent } else { Color::Default }))
+                    .start_slot(
+                        div()
+                            .pl(indent)
+                            .child(Icon::new(icon).color(if selected { Color::Accent } else { Color::Muted })),
+                    )
+                    .child(Label::new(label).color(if selected { Color::Accent } else { Color::Default }).truncate())
                     .when(selected, |item| item.end_slot(check()))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_closed_list(list, cx)))
             }))
@@ -1323,8 +1535,7 @@ impl TodoView {
                         .hover(|s| s.bg(theme.colors().ghost_element_hover))
                         .child(Icon::new(icon).color(if on { Color::Accent } else { Color::Icon }))
                 };
-                el.when(in_list, |el| el.child(div().my_1().child(Divider::horizontal())))
-                    .child(div().px_2().pt_1().child(Label::new(strings.view_label).size(LabelSize::Small).color(Color::Muted)))
+                el.child(div().px_2().pt_1().child(Label::new(strings.view_label).size(LabelSize::Small).color(Color::Muted)))
                     .child(
                         h_flex()
                             .px_2()
@@ -1359,6 +1570,20 @@ impl TodoView {
                             .child(Label::new(if details { strings.hide_details } else { strings.show_details }))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_view_flag("show_details", false, cx))),
                     )
+                    .when(in_list, |el| {
+                        let show_subs = self.preferences.show_subprojects_in_list;
+                        el.child(
+                            ListItem::new("toggle-show-subprojects")
+                                .start_slot(Icon::new(IconName::Folder).color(Color::Icon))
+                                .child(Label::new(strings.show_subprojects_in_list))
+                                .end_slot(ui::Switch::new().toggle_state(show_subs))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.overlays.header_menu_open = false;
+                                    this.save_preferences(|p| p.show_subprojects_in_list = !show_subs, cx);
+                                    this.reload(cx);
+                                })),
+                        )
+                    })
                     .when(!timeline, |el| {
                         let parents = self.parent_task_ids(strings, cx);
                         if parents.is_empty() {

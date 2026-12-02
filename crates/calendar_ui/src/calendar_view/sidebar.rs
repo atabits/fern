@@ -40,10 +40,20 @@ impl CalendarFilter {
     }
 
     pub(super) fn matches(&self, task: &Task) -> bool {
+        self.matches_with_lists(task, None)
+    }
+
+    pub(super) fn matches_with_lists(&self, task: &Task, list_tree: Option<&fern_core::ListTree<'_>>) -> bool {
         if self.all {
             return true;
         }
-        (!self.lists.is_empty() && self.lists.contains(&task.list_id))
+        let list_ok = !self.lists.is_empty()
+            && (self.lists.contains(&task.list_id)
+                || list_tree.is_some_and(|tree| {
+                    let selected: Vec<Option<Id>> = self.lists.iter().copied().collect();
+                    tree.expand_list_ids(&selected).contains(&task.list_id)
+                }));
+        list_ok
             || (!self.tags.is_empty() && task.tags.iter().any(|t| self.tags.contains(&t.to_lowercase())))
     }
 
@@ -389,18 +399,23 @@ impl CalendarView {
                             )
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_list_filter(None, cx))),
                         )
-                        .children(self.list_names.iter().map(|(id, name)| {
-                            let list_id = *id;
+                        .children(task_ui::project_picker::active_project_options(&self.lists, None).into_iter().map(|opt| {
+                            let list_id = opt.id;
                             let checked = !self.filter.all && self.filter.lists.contains(&Some(list_id));
-                            let icon_color = self.list_colors.get(&list_id).copied().unwrap_or(colors.list_text_muted);
-                            check_row(
-                                SharedString::from(format!("calendar-filter-list-{list_id}")),
-                                name.clone(),
-                                false,
-                                Some((IconName::List, icon_color)),
-                                checked,
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_list_filter(Some(list_id), cx)))
+                            let row_id = SharedString::from(format!("calendar-filter-list-{list_id}"));
+                            let box_id = SharedString::from(format!("calendar-filter-list-{list_id}-box"));
+                            h_flex()
+                                .id(row_id.clone())
+                                .debug_selector(move || row_id.to_string())
+                                .h(px(32.))
+                                .px_2()
+                                .gap_2()
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(colors.list_hover))
+                                .child(task_ui::project_picker::project_option_label(&opt, false, false, cx))
+                                .child(Checkbox::new(box_id).size(px(15.)).accent().toggle_state(checked))
+                                .on_click(cx.listener(move |this, _, _, cx| this.toggle_list_filter(Some(list_id), cx)))
                         })),
                 ),
         )

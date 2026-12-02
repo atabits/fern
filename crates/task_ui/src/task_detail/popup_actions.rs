@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use chrono::Local;
 use fern_core::{Id, Kind, Priority, Task};
@@ -52,6 +52,7 @@ impl TaskDetail {
         let strings = crate::i18n::t(cx);
         match self.session.popup {
             Some(Popup::Due) => self.render_due_popup_in(available, strings, cx),
+            Some(Popup::Deadline) => self.render_deadline_popup_in(available, strings, cx),
             Some(Popup::More) => self.render_more_popup_in(Some(available.height), strings, cx),
             Some(Popup::Priority) => self.render_priority_popup(strings, cx),
             Some(Popup::List) => self.render_list_popup(strings, cx),
@@ -79,34 +80,22 @@ impl TaskDetail {
         };
         let all_tasks = self.session.store.tasks().unwrap_or_default();
         let tree = fern_core::TaskTree::build(&all_tasks);
-        let task_depth = tree.depth(task.id);
         let descendants = tree.descendants(task.id);
-        let subtree_height = descendants
-            .iter()
-            .map(|desc| tree.depth(desc.id).saturating_sub(task_depth))
-            .max()
-            .unwrap_or(0);
         let excluded: HashSet<Id> = descendants
             .iter()
             .map(|desc| desc.id)
             .chain([task.id])
-            .collect();
-        let depth_by_id: HashMap<Id, usize> = all_tasks
-            .iter()
-            .map(|t| (t.id, tree.depth(t.id)))
             .collect();
         drop(descendants);
         drop(tree);
         all_tasks
             .into_iter()
             .filter(|t| {
-                let cand_depth = depth_by_id.get(&t.id).copied().unwrap_or(0);
                 !t.is_closed()
                     && !t.is_deleted()
                     && t.kind != Kind::Note
                     && !excluded.contains(&t.id)
                     && task.parent_id != Some(t.id)
-                    && cand_depth + 1 + subtree_height <= fern_core::MAX_SUBTASK_DEPTH
             })
             .collect()
     }
@@ -126,6 +115,17 @@ impl TaskDetail {
                     input.update(cx, |input, cx| input.set_text("", cx));
                 }
                 self.session.due_draft = self.session.task.as_ref().map(|task| self.due_preview(task, today));
+            }
+            Popup::Deadline => {
+                let today = Local::now().date_naive();
+                let current = self.session.task.as_ref().and_then(|task| {
+                    if self.session.draft.is_some() {
+                        self.due_preview(task, today).deadline
+                    } else {
+                        task.deadline
+                    }
+                });
+                self.session.deadline_draft = Some((current, calendar::month_start(current.unwrap_or(today))));
             }
             Popup::Tags | Popup::InlineTags => {
                 self.session.all_tags = self.session.store.tags().unwrap_or_default();
@@ -199,6 +199,7 @@ impl TaskDetail {
                 window.focus(&self.subtask_input.focus_handle(cx), cx);
             }
             "due" => self.open_popup_from_ui(Popup::Due, window, cx),
+            "deadline" => self.open_popup_from_ui(Popup::Deadline, window, cx),
             "tags" => self.open_tags(Popup::Tags, window, cx),
             "link-parent" if self.can_link_parent() => {
                 self.open_popup_from_ui(Popup::LinkParent, window, cx);
@@ -223,6 +224,7 @@ impl TaskDetail {
 
         let popup = match popup {
             "due" => Popup::Due,
+            "deadline" => Popup::Deadline,
             "priority" => Popup::Priority,
             "tags" => Popup::Tags,
             "list" => Popup::List,
@@ -329,6 +331,7 @@ impl TaskDetail {
         self.session.popup = None;
         self.editor_window.popup_return_focus = None;
         self.session.tag_draft = None;
+        self.session.deadline_draft = None;
         self.focus_submenu = false;
         cx.notify();
     }
@@ -484,7 +487,9 @@ impl TaskDetail {
                     || draft.constant_reminder != before.constant_reminder
                     || draft.horizon != before.horizon
             });
-            let reminders: Vec<i64> = if draft.date.is_some() {
+            let before_deadline = self.session.task.as_ref().map(|task| self.due_preview(task, today).deadline);
+            let deadline_changed = before_deadline.is_some_and(|before| draft.deadline != before);
+            let reminders: Vec<i64> = if draft.date.is_some() || draft.deadline.is_some() {
                 draft.reminders.clone()
             } else {
                 Vec::new()
@@ -503,6 +508,10 @@ impl TaskDetail {
                     task.horizon = target_horizon;
                     state.date_changed = true;
                 }
+                if deadline_changed {
+                    task.deadline = draft.deadline;
+                    state.deadline_changed = true;
+                }
                 task.reminders = reminders.clone();
                 task.constant_reminder = constant;
                 state.reminders_changed = draft.reminders_changed;
@@ -514,20 +523,64 @@ impl TaskDetail {
                         store.set_timezone(id, draft.timezone.as_deref(), draft.is_floating)?;
                         store.set_reminders(id, &reminders)?;
                         store.set_task_constant_reminder(id, constant)?;
-                        store.set_repeat(id, draft.repeat, today)
+                        store.set_repeat(id, draft.repeat, today)?;
                     } else {
                         store.set_due(id, None, None)?;
                         store.set_due_end(id, None)?;
                         store.set_timezone(id, None, false)?;
-                        store.set_reminders(id, &[])?;
-                        store.set_task_constant_reminder(id, false)?;
+                        store.set_reminders(id, &reminders)?;
+                        store.set_task_constant_reminder(id, constant)?;
                         store.set_horizon(id, target_horizon)?;
-                        store.set_repeat(id, draft.repeat, today)
+                        store.set_repeat(id, draft.repeat, today)?;
                     }
+                    if deadline_changed {
+                        store.set_deadline(id, draft.deadline)?;
+                    }
+                    Ok(())
                 });
             } else {
                 self.refresh_draft_title(cx);
             }
+        }
+        self.dismiss_popup(window, cx);
+    }
+
+    /// Saves or clears the task's hard external deadline from the standalone `Popup::Deadline`,
+    /// emitting an `Undoable` action so Ctrl+Z restores the previous deadline cleanly.
+    pub(super) fn apply_deadline(
+        &mut self,
+        deadline: Option<chrono::NaiveDate>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.session.deadline_draft = None;
+        let previous = self.session.task.as_ref().and_then(|t| t.deadline);
+        let task_id = self.session.task.as_ref().map(|t| t.id);
+        if !self.edit_draft(cx, |task, state| {
+            task.deadline = deadline;
+            state.deadline_changed = true;
+        }) {
+            if previous != deadline {
+                self.save(cx, |store, id| store.set_deadline(id, deadline));
+                if let Some(id) = task_id {
+                    let strings = crate::i18n::t(cx);
+                    let label = if deadline.is_some() {
+                        strings.activity_deadline.to_owned()
+                    } else {
+                        strings.activity_deadline_cleared.to_owned()
+                    };
+                    cx.emit(super::Undoable(
+                        desktop_common::undo::UndoAction::RestoreDeadline {
+                            id,
+                            before: previous,
+                            after: deadline,
+                        },
+                        label,
+                    ));
+                }
+            }
+        } else {
+            self.refresh_draft_title(cx);
         }
         self.dismiss_popup(window, cx);
     }

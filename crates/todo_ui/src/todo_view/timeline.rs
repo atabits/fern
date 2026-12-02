@@ -8,7 +8,7 @@ pub(super) struct TimelineCacheKey {
     show_weekends: bool,
 }
 
-pub(super) type TimelineGroup = (String, Vec<(Task, usize, usize)>);
+pub(super) type TimelineGroup = (String, String, Vec<(Task, usize, usize)>);
 
 pub(super) struct TimelineCacheData {
     days: Vec<NaiveDate>,
@@ -276,13 +276,20 @@ impl TodoView {
             task_rows::kanban_columns(self.rows_with(strings, &HashSet::new(), &HashSet::new(), cx), strings);
         let groups = raw_groups
             .into_iter()
-            .map(|(label, _, cards)| {
+            .enumerate()
+            .map(|(idx, (label, drop, cards))| {
+                let fold_key = match &drop {
+                    Some(DropTarget::Section { list, section }) => format!("sec:{list:?}:{section:?}"),
+                    Some(DropTarget::List(Some(id))) => format!("sub:{id}"),
+                    Some(DropTarget::List(None)) => "list:inbox".to_owned(),
+                    _ => format!("lbl:{idx}:{label}"),
+                };
                 let bars = cards
                     .into_iter()
                     .flat_map(|(task, subtasks)| std::iter::once(task).chain(subtasks))
                     .filter_map(|task| visible_timeline_bar(&task, &days).map(|(first, span)| (task, first, span)))
                     .collect();
-                (label, bars)
+                (fold_key, label, bars)
             })
             .collect();
         let data = Rc::new(TimelineCacheData { days, groups });
@@ -443,12 +450,12 @@ impl TodoView {
                             .on_click(shift(step)),
                     ),
             );
-        let rows = cached.groups.iter().enumerate().map(|(i, (label, bars))| {
+        let rows = cached.groups.iter().enumerate().map(|(i, (fold_key, label, bars))| {
             // A group folds up with the arrow before its name, as in the original.
-            let folded = self.timeline.folded.contains(label);
+            let folded = self.timeline.folded.contains(fold_key);
             let bars: &[(Task, usize, usize)] = if folded { &[] } else { bars.as_slice() };
             let height = px(if folded { 40. } else { 20. + 40. * bars.len().max(1) as f32 });
-            let fold_label = label.clone();
+            let fold_id = fold_key.clone();
             h_flex()
                 .h(height)
                 .border_b_1()
@@ -468,8 +475,8 @@ impl TodoView {
                         .child(Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown }).size(IconSize::XSmall).color(Color::Muted))
                         .child(Label::new(label.clone()).size(LabelSize::Small).weight(FontWeight::SEMIBOLD))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.timeline.folded.remove(&fold_label) {
-                                this.timeline.folded.insert(fold_label.clone());
+                            if !this.timeline.folded.remove(&fold_id) {
+                                this.timeline.folded.insert(fold_id.clone());
                             }
                             cx.notify();
                         })),
@@ -663,7 +670,7 @@ impl TodoView {
                 .into_any_element()
         };
         let mut items: Vec<AnyElement> = Vec::new();
-        for (label, _, cards) in groups {
+        for (idx, (label, drop, cards)) in groups.into_iter().enumerate() {
             let undated: Vec<(Task, Vec<Task>)> = cards
                 .into_iter()
                 .filter(|(task, _)| !task.is_closed())
@@ -674,12 +681,17 @@ impl TodoView {
             if count == 0 {
                 continue;
             }
-            let collapse_key = format!("arrange:{label}");
+            let collapse_id = match &drop {
+                Some(DropTarget::Section { list, section }) => format!("arrange:sec:{list:?}:{section:?}"),
+                Some(DropTarget::List(Some(id))) => format!("arrange:sub:{id}"),
+                _ => format!("arrange:{idx}:{label}"),
+            };
+            let collapse_key = task_rows::CollapseKey::Label(collapse_id.clone());
             let collapsed = self.collapsed_days.contains(&collapse_key);
             let toggle_key = collapse_key.clone();
             items.push(
                 h_flex()
-                    .id(SharedString::from(collapse_key))
+                    .id(SharedString::from(collapse_id))
                     .pt_2()
                     .pb_1()
                     .px_1()
@@ -687,7 +699,7 @@ impl TodoView {
                     .rounded(px(4.))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.colors().ghost_element_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_day(toggle_key.clone(), cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(toggle_key.clone(), cx)))
                     .child(Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).size(IconSize::XSmall).color(Color::Muted))
                     .child(Label::new(label).size(LabelSize::Small).weight(FontWeight::SEMIBOLD))
                     .child(Label::new(count.to_string()).size(LabelSize::XSmall).color(Color::Muted))

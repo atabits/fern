@@ -1,10 +1,11 @@
 use super::*;
 
 use crate::actions::{
-    AddSubtask, ClearDate, DeleteTask, ExtendSelectionNext, ExtendSelectionPrevious, OpenAsSticky,
-    PinTask, PriorityHigh, PriorityLow, PriorityMedium, PriorityNone, SelectNext, SelectPrevious,
-    SetDate, SetNextWeek, SetToday, SetTomorrow, ToggleAllGroups, ToggleAllSubtasks,
-    ToggleComplete, ViewKanban, ViewList, ViewTimeline,
+    AddSubtask, ClearDate, DeleteTask, ExtendSelectionNext, ExtendSelectionPrevious, IndentProject,
+    NewSubproject, OpenAsSticky, OutdentProject, PinTask, PriorityHigh, PriorityLow,
+    PriorityMedium, PriorityNone, SelectNext, SelectPrevious, SetDate, SetNextWeek, SetToday,
+    SetTomorrow, ToggleAllGroups, ToggleAllSubtasks, ToggleComplete, ViewKanban, ViewList,
+    ViewTimeline,
 };
 
 impl TodoView {
@@ -36,7 +37,7 @@ impl TodoView {
             .iter()
             .filter_map(|row| match row {
                 Row::Task { task, .. } => Some(task.id),
-                Row::Section { .. } | Row::Day { .. } => None,
+                Row::Section { .. } | Row::Subproject { .. } | Row::Day { .. } => None,
             })
             .collect()
     }
@@ -45,13 +46,43 @@ impl TodoView {
         self.overlays.header_menu_open = false;
         let strings = i18n::t(cx);
         let title = self.view_title(strings, cx);
-        let html = crate::print::list_html(
-            &title,
-            &self.tasks,
-            Self::today(),
-            strings,
-            crate::calendar::hour12(cx),
-        );
+        let today = Self::today();
+        let hour12 = crate::calendar::hour12(cx);
+        let html = if let View::List(root_id) = self.view {
+            let notes = self
+                .lists
+                .iter()
+                .find(|l| l.id == root_id)
+                .map(|l| l.notes.as_str())
+                .unwrap_or("");
+            let direct_tasks: Vec<Task> = self
+                .tasks
+                .iter()
+                .filter(|t| t.list_id == Some(root_id))
+                .cloned()
+                .collect();
+            let subprojects: Vec<(String, String, Vec<Task>)> =
+                if self.preferences.show_subprojects_in_list {
+                    let tree = fern_core::ListTree::build(&self.lists);
+                    tree.flatten_descendants_with_depth(root_id, |_| true, true)
+                        .into_iter()
+                        .map(|(sub, _)| {
+                            let sub_tasks: Vec<Task> = self
+                                .tasks
+                                .iter()
+                                .filter(|t| t.list_id == Some(sub.id))
+                                .cloned()
+                                .collect();
+                            (sub.name.clone(), sub.notes.clone(), sub_tasks)
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+            crate::print::project_html(&title, notes, &direct_tasks, &subprojects, today, strings, hour12)
+        } else {
+            crate::print::list_html(&title, &self.tasks, today, strings, hour12)
+        };
         let task = crate::print::open_async("list", html, cx);
         cx.spawn(async move |this, cx| {
             if let Err(err) = task.await {
@@ -270,6 +301,8 @@ impl TodoView {
         self.new_section_index = None;
         self.section_rename = None;
         self.title_edit = None;
+        self.active_inline_project = None;
+        self.project_notes_edit = None;
         self.kanban.pan = None;
         self.clear_kanban_quick_adds();
         self.kanban.col_scrolls.clear();
@@ -284,16 +317,10 @@ impl TodoView {
         self.set_view(view, cx);
         if switching {
             match self.view {
-                View::Horizons => window.focus(&self.horizons.focus_handle(cx), cx),
                 View::Summary => window.focus(&self.summary.focus_handle(cx), cx),
                 _ => window.focus(&self.list_focus, cx),
             }
         }
-    }
-
-    #[cfg(debug_assertions)]
-    pub fn dev_horizons_mode(&mut self, spec: &str, cx: &mut Context<Self>) {
-        self.horizons.update(cx, |h, cx| h.dev_select_mode(spec, cx));
     }
 
     pub fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
@@ -301,6 +328,7 @@ impl TodoView {
         self.list_activity = None;
         if self.view != view {
             self.finish_title_edit(true, cx);
+            self.finish_project_notes_edit(true, cx);
             self.reset_view_transients(cx);
             self.view = view;
             self.reload_inner(true, false, cx);
@@ -315,6 +343,7 @@ impl TodoView {
         self.list_activity = None;
         if self.view != View::All {
             self.finish_title_edit(true, cx);
+            self.finish_project_notes_edit(true, cx);
             self.reset_view_transients(cx);
             self.view = View::All;
             self.list_state = Self::new_list_state();
@@ -338,6 +367,7 @@ impl TodoView {
             return;
         }
         self.finish_title_edit(true, cx);
+        self.finish_project_notes_edit(true, cx);
         self.view = View::Search(query);
         if let Some(tasks) = self.check(self.store.tasks_in(&self.view, Self::today())) {
             self.tasks = tasks;
@@ -395,6 +425,9 @@ impl TodoView {
             .on_action(cx.listener(Self::toggle_all_subtasks))
             .on_action(cx.listener(Self::add_subtask_selected))
             .on_action(cx.listener(Self::open_selected_as_sticky))
+            .on_action(cx.listener(Self::indent_active_project))
+            .on_action(cx.listener(Self::outdent_active_project))
+            .on_action(cx.listener(Self::new_subproject_action))
             .on_action(cx.listener(|this, _: &ViewList, _, cx| {
                 if this.title_edit.is_none() {
                     this.set_layout(false, false, cx);
@@ -414,6 +447,105 @@ impl TodoView {
             .on_action(cx.listener(|this, _: &crate::actions::Redo, _, cx| this.apply_redo(cx)))
     }
 
+    pub(super) fn target_project_id(&self) -> Option<Id> {
+        self.active_inline_project.or(match self.view {
+            View::List(id) => Some(id),
+            _ => None,
+        })
+    }
+
+    pub(super) fn indent_project(&mut self, id: Id, cx: &mut Context<Self>) {
+        if self.is_list_archived(id) {
+            return;
+        }
+        let before_lists = self.store.lists().unwrap_or_else(|_| self.lists.clone());
+        let before_slot = crate::undo::ProjectSlot::of(&before_lists, id);
+        let result = self.store.indent_list(id);
+        if let Some(Some(new_parent)) = self.check(result) {
+            if self.collapsed_folders.remove(&new_parent) {
+                self.persist_collapsed_sidebar_sets();
+            }
+            let after_slot = self
+                .store
+                .lists()
+                .ok()
+                .and_then(|ls| crate::undo::ProjectSlot::of(&ls, id))
+                .unwrap_or(crate::undo::ProjectSlot {
+                    parent: Some(new_parent),
+                    after_sibling: None,
+                    before_sibling: None,
+                });
+            if let Some(before) = before_slot {
+                let label = i18n::t(cx).project_moved.to_owned();
+                self.offer_undo(
+                    crate::undo::UndoAction::RestoreProjectParent {
+                        id,
+                        before,
+                        after: after_slot,
+                    },
+                    label,
+                    cx,
+                );
+            }
+            self.reload(cx);
+        }
+    }
+
+    pub(super) fn outdent_project(&mut self, id: Id, cx: &mut Context<Self>) {
+        if self.is_list_archived(id) {
+            return;
+        }
+        let before_lists = self.store.lists().unwrap_or_else(|_| self.lists.clone());
+        let before_slot = crate::undo::ProjectSlot::of(&before_lists, id);
+        let result = self.store.outdent_list(id);
+        if let Some(true) = self.check(result) {
+            let after_slot = self
+                .store
+                .lists()
+                .ok()
+                .and_then(|ls| crate::undo::ProjectSlot::of(&ls, id));
+            if let (Some(before), Some(after)) = (before_slot, after_slot) {
+                let label = i18n::t(cx).project_moved.to_owned();
+                self.offer_undo(
+                    crate::undo::UndoAction::RestoreProjectParent {
+                        id,
+                        before,
+                        after,
+                    },
+                    label,
+                    cx,
+                );
+            }
+            self.reload(cx);
+        }
+    }
+
+    fn indent_active_project(&mut self, _: &IndentProject, _: &mut Window, cx: &mut Context<Self>) {
+        if self.title_edit.is_some() || self.project_notes_edit.is_some() {
+            return;
+        }
+        if let Some(id) = self.target_project_id() {
+            self.indent_project(id, cx);
+        }
+    }
+
+    fn outdent_active_project(&mut self, _: &OutdentProject, _: &mut Window, cx: &mut Context<Self>) {
+        if self.title_edit.is_some() || self.project_notes_edit.is_some() {
+            return;
+        }
+        if let Some(id) = self.target_project_id() {
+            self.outdent_project(id, cx);
+        }
+    }
+
+    fn new_subproject_action(&mut self, _: &NewSubproject, window: &mut Window, cx: &mut Context<Self>) {
+        if self.title_edit.is_some() || self.project_notes_edit.is_some() {
+            return;
+        }
+        let parent = self.target_project_id().filter(|id| !self.is_list_archived(*id));
+        self.open_list_dialog(None, parent, window, cx);
+    }
+
     pub(super) fn toggle_task_collapsed(&mut self, id: Id, cx: &mut Context<Self>) {
         if !self.collapsed_tasks.remove(&id) {
             self.collapsed_tasks.insert(id);
@@ -422,9 +554,9 @@ impl TodoView {
         cx.notify();
     }
 
-    pub(super) fn toggle_day(&mut self, label: String, cx: &mut Context<Self>) {
-        if !self.collapsed_days.remove(&label) {
-            self.collapsed_days.insert(label);
+    pub(super) fn toggle_group(&mut self, key: task_rows::CollapseKey, cx: &mut Context<Self>) {
+        if !self.collapsed_days.remove(&key) {
+            self.collapsed_days.insert(key);
         }
         self.invalidate_rows();
         cx.notify();
@@ -592,7 +724,7 @@ impl TodoView {
         }
     }
 
-    fn apply_redo(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn apply_redo(&mut self, cx: &mut Context<Self>) {
         if let Some((action, label)) = self.redo.take() {
             let result = action.redo(&self.store);
             if let Some(Some(new_undo)) = self.check(result) {
@@ -679,7 +811,7 @@ impl TodoView {
             View::WontDo => self.store.set_wont_do(id, true),
             View::Trash => self.store.delete_task(id),
             View::Day(day) => self.store.set_due(id, Some(*day), time),
-            View::All | View::Search(_) | View::Filter(_) | View::Horizons | View::Summary => Ok(()),
+            View::All | View::Search(_) | View::Filter(_) | View::Summary => Ok(()),
         };
         self.check(result);
         self.reload(cx);
@@ -727,13 +859,14 @@ impl TodoView {
     }
 
     fn toggle_all_groups(&mut self, _: &ToggleAllGroups, _: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() {
+        if self.title_edit.is_some() || self.project_notes_edit.is_some() {
             return;
         }
         let strings = i18n::t(cx);
         let rows = self.rows_with(strings, &self.collapsed_tasks, &HashSet::new(), cx);
         let mut sections: Vec<Section> = Vec::new();
-        let mut days: Vec<String> = Vec::new();
+        let mut groups: Vec<task_rows::CollapseKey> = Vec::new();
+        let mut current_subproject: Option<Id> = None;
         for row in rows {
             match row {
                 Row::Section { section, .. } => {
@@ -741,28 +874,36 @@ impl TodoView {
                         sections.push(section);
                     }
                 }
-                Row::Day { label, .. } => {
-                    if !days.contains(&label) {
-                        days.push(label);
+                Row::Subproject { list, .. } => {
+                    current_subproject = Some(list.id);
+                    let key = task_rows::CollapseKey::Subproject(list.id);
+                    if !groups.contains(&key) {
+                        groups.push(key);
+                    }
+                }
+                Row::Day { label, drop, .. } => {
+                    let key = task_rows::day_collapse_key_in(current_subproject, &label, drop.as_ref());
+                    if !groups.contains(&key) {
+                        groups.push(key);
                     }
                 }
                 Row::Task { .. } => {}
             }
         }
-        if sections.is_empty() && days.is_empty() {
+        if sections.is_empty() && groups.is_empty() {
             return;
         }
         let any_expanded = sections.iter().any(|s| !self.collapsed_sections.contains(s))
-            || days.iter().any(|d| !self.collapsed_days.contains(d));
+            || groups.iter().any(|g| !self.collapsed_days.contains(g));
         if any_expanded {
             self.collapsed_sections.extend(sections);
-            self.collapsed_days.extend(days);
+            self.collapsed_days.extend(groups);
         } else {
             for s in sections {
                 self.collapsed_sections.remove(&s);
             }
-            for d in days {
-                self.collapsed_days.remove(&d);
+            for g in groups {
+                self.collapsed_days.remove(&g);
             }
         }
         self.invalidate_rows();

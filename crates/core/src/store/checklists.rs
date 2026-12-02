@@ -28,6 +28,33 @@ impl Store {
         Ok(items)
     }
 
+    /// Loads checklists for many tasks in one query, preserving each task's display order.
+    pub fn checklists_for_tasks(&self, task_ids: &[Id]) -> Result<HashMap<Id, Vec<ChecklistItem>>> {
+        if task_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids: Vec<String> = task_ids.iter().map(ToString::to_string).collect();
+        let ids_json = serde_json::to_string(&ids)?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, task_id, title, completed_at IS NOT NULL FROM checklist_items
+             WHERE task_id IN (SELECT value FROM json_each(?1))
+             ORDER BY task_id, sort_order, rowid",
+        )?;
+        let mut map: HashMap<Id, Vec<ChecklistItem>> = HashMap::new();
+        for row in stmt.query_map([&ids_json], |row| {
+            Ok(ChecklistItem {
+                id: parse_uuid(&row.get::<_, String>(0)?, 0)?,
+                task_id: parse_uuid(&row.get::<_, String>(1)?, 1)?,
+                title: row.get(2)?,
+                completed: row.get(3)?,
+            })
+        })? {
+            let item = row?;
+            map.entry(item.task_id).or_default().push(item);
+        }
+        Ok(map)
+    }
+
     /// Adds an item to the end of the checklist, or right after `after` when given.
     pub fn add_checklist_item(&self, task: Id, title: &str, after: Option<Id>) -> Result<ChecklistItem> {
         self.in_tx(|| {

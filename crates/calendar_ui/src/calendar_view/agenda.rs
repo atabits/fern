@@ -130,18 +130,38 @@ impl CalendarView {
                         // Countdowns, as in the original: an orange card and a filled dot instead of
                         // the task's circle; a click shows the countdown's card.
                         let countdown = item.countdown;
+                        let is_deadline = item.is_deadline;
                         let item_color = item.color.clone();
                         let tint = if countdown {
                             theme.status().warning
+                        } else if is_deadline {
+                            if date < today {
+                                theme.status().error
+                            } else if date == today {
+                                theme.status().warning
+                            } else {
+                                theme.colors().text_muted
+                            }
                         } else {
                             task_rows::priority_color(item.priority, &theme).unwrap_or(theme.colors().accent)
                         };
-                        let when = item.time.map_or(strings.range_all_day.to_owned(), |time| calendar::format_time(time, strings, cx));
+                        let when = if is_deadline {
+                            strings.deadline.to_owned()
+                        } else {
+                            item.time.map_or(strings.range_all_day.to_owned(), |time| calendar::format_time(time, strings, cx))
+                        };
+                        let when_color = if is_deadline && date < today {
+                            Color::Error
+                        } else if is_deadline && date == today {
+                            Color::Warning
+                        } else {
+                            Color::Muted
+                        };
                         h_flex()
                             .gap_3()
-                            .child(div().w(px(72.)).flex_none().child(Label::new(when).size(LabelSize::Small).color(Color::Muted)))
-                            // As in the original: a countdown's round icon, a repeating task's repeat
-                            // mark, or a task's circle.
+                            .child(div().w(px(72.)).flex_none().child(Label::new(when).size(LabelSize::Small).color(when_color)))
+                            // As in the original: a countdown's round icon, a deadline's target,
+                            // a repeating task's repeat mark, or a task's circle.
                             .child(div().w(px(16.)).flex_none().flex().justify_center().child(if countdown {
                                 div()
                                     .size(px(16.))
@@ -159,6 +179,8 @@ impl CalendarView {
                                             .into_any_element(),
                                     })
                                     .into_any_element()
+                            } else if is_deadline {
+                                Icon::new(IconName::Target).size(IconSize::XSmall).color(when_color).into_any_element()
                             } else if item.repeats {
                                 Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Muted).into_any_element()
                             } else {
@@ -174,10 +196,11 @@ impl CalendarView {
                                     .pr_3()
                                     .gap_2()
                                     .rounded(px(6.))
+                                    .when(is_deadline, |el| el.border_1().border_color(tint.opacity(0.55)))
                                     .border_l_3()
                                     .border_color(tint)
-                                    .bg(tint.opacity(0.12))
-                                    .hover(|s| s.bg(tint.opacity(0.2)))
+                                    .bg(tint.opacity(if is_deadline { 0.07 } else { 0.12 }))
+                                    .hover(|s| s.bg(tint.opacity(if is_deadline { 0.14 } else { 0.2 })))
                                     .cursor_pointer()
                                     .when(!countdown, |el| {
                                         el.child(

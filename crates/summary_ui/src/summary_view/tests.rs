@@ -1,5 +1,6 @@
 use super::*;
 use crate::i18n::EN;
+use fern_core::summary::summarize;
 
 #[test]
 fn report_lines_and_markdown() {

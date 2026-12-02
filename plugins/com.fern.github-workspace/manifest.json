@@ -1,0 +1,196 @@
+{
+  "id": "com.fern.github-workspace",
+  "name": "GitHub Workspace",
+  "version": "1.0.0",
+  "api_version": 1,
+  "min_fern_version": "0.4.0",
+  "description": "Two-way GitHub Workspace for Fern: Assigned Issues, Review Requests, My PRs, Notifications, CI status, quick comments, and native task sync.",
+  "author": "Fern",
+  "entry": "dist/index.js",
+  "permissions": [
+    "tasks:read",
+    "tasks:write",
+    "lists:read",
+    "lists:write",
+    "tags:read",
+    "tags:write",
+    "storage",
+    "meta",
+    "hooks:intercept",
+    "clipboard",
+    { "network": ["api.github.com", "github.com"] }
+  ],
+  "activation_events": [
+    "onStartup",
+    "onView:workspace",
+    "onCommand:*",
+    "onEvent:task.completed",
+    "onEvent:task.reopened",
+    "onHook:beforeTaskComplete"
+  ],
+  "contributions": {
+    "sidebar": [
+      {
+        "id": "workspace",
+        "title": "GitHub",
+        "icon": "icons/github.svg"
+      }
+    ],
+    "commands": [
+      {
+        "id": "sync",
+        "title": "GitHub: Sync Workspace Now"
+      },
+      {
+        "id": "oauth_login",
+        "title": "GitHub: Sign in with OAuth 2.0"
+      },
+      {
+        "id": "oauth_logout",
+        "title": "GitHub: Sign out of OAuth 2.0"
+      },
+      {
+        "id": "open_item",
+        "title": "GitHub: Open URL in Browser"
+      }
+    ],
+    "search_providers": [
+      {
+        "id": "gh-workspace",
+        "title": "GitHub Workspace",
+        "prefix": "gh:"
+      }
+    ]
+  },
+  "settings": [
+    {
+      "key": "auth_mode",
+      "type": "select",
+      "label": "Authentication Mode",
+      "description": "Use a Fine-Grained Personal Access Token or OAuth 2.0 loopback flow.",
+      "options": [
+        { "label": "Personal Access Token (PAT)", "value": "pat" },
+        { "label": "OAuth 2.0 (Loopback)", "value": "oauth" }
+      ],
+      "default": "pat"
+    },
+    {
+      "key": "token",
+      "type": "secret",
+      "label": "Personal Access Token (PAT)",
+      "description": "Fine-Grained or classic GitHub PAT (issues, pull requests, commit statuses/checks, notifications). Stored encrypted in SecretsVault."
+    },
+    {
+      "key": "oauth_client_id",
+      "type": "text",
+      "label": "OAuth Client ID",
+      "placeholder": "Ov23li...",
+      "description": "GitHub OAuth App or GitHub App Client ID. Register callback URL: http://127.0.0.1:18481/callback",
+      "default": ""
+    },
+    {
+      "key": "oauth_client_secret",
+      "type": "secret",
+      "label": "OAuth Client Secret",
+      "description": "Client Secret for GitHub OAuth Apps (optional for public PKCE apps). Never exposed to plugin JS."
+    },
+    {
+      "key": "repos_filter",
+      "type": "text",
+      "label": "Repository Filter (optional)",
+      "placeholder": "owner/repo1, owner/repo2",
+      "description": "Comma-separated owner/repo allowlist. Leave empty to include all accessible repositories.",
+      "default": ""
+    },
+    {
+      "key": "sync_enabled",
+      "type": "boolean",
+      "label": "Enable Background Sync",
+      "description": "Periodically sync in the background using ETag (If-None-Match) conditional requests.",
+      "default": true
+    },
+    {
+      "key": "sync_interval_min",
+      "type": "number",
+      "label": "Sync Interval (minutes)",
+      "description": "Background polling interval. 304 Not Modified responses do not consume GitHub API rate limits.",
+      "default": 5,
+      "min": 1,
+      "max": 1440,
+      "step": 1
+    },
+    {
+      "key": "sync_issues_to_tasks",
+      "type": "boolean",
+      "label": "Sync Assigned Issues to Fern Tasks",
+      "default": true
+    },
+    {
+      "key": "sync_reviews_to_tasks",
+      "type": "boolean",
+      "label": "Sync Review Requests to Fern Tasks",
+      "default": false
+    },
+    {
+      "key": "sync_my_prs_to_tasks",
+      "type": "boolean",
+      "label": "Sync My Open PRs to Fern Tasks",
+      "default": false
+    },
+    {
+      "key": "auto_create_repo_lists",
+      "type": "boolean",
+      "label": "Map Repositories to Fern Lists",
+      "description": "Automatically create or reuse a Fern list for each repository.",
+      "default": true
+    },
+    {
+      "key": "list_name_prefix",
+      "type": "text",
+      "label": "Repository List Prefix",
+      "placeholder": "GH: ",
+      "description": "Optional prefix for repository lists (e.g. 'GH: ' -> 'GH: owner/repo').",
+      "default": ""
+    },
+    {
+      "key": "sync_labels_to_tags",
+      "type": "boolean",
+      "label": "Sync GitHub Labels to Fern Tags",
+      "default": true
+    },
+    {
+      "key": "label_tag_prefix",
+      "type": "text",
+      "label": "Label Tag Prefix",
+      "placeholder": "gh/",
+      "description": "Optional prefix for GitHub label tags so they stay distinct from personal tags.",
+      "default": ""
+    },
+    {
+      "key": "sync_checklist",
+      "type": "boolean",
+      "label": "Extract Markdown Checkboxes (- [ ]) to Task Checklist",
+      "default": true
+    },
+    {
+      "key": "close_issue_on_complete",
+      "type": "boolean",
+      "label": "Close GitHub Issue When Fern Task Completes",
+      "description": "Applies only to synced Issues (Pull Requests are never auto-closed).",
+      "default": true
+    },
+    {
+      "key": "confirm_before_close",
+      "type": "boolean",
+      "label": "Confirm & Optionally Comment Before Closing Issue",
+      "description": "Uses beforeTaskComplete to ask for confirmation and an optional closing comment.",
+      "default": true
+    },
+    {
+      "key": "reopen_issue_on_reopen",
+      "type": "boolean",
+      "label": "Reopen GitHub Issue When Fern Task Reopens",
+      "default": false
+    }
+  ]
+}

@@ -23,6 +23,9 @@ pub enum MenuAction {
     /// Completes a repeating task permanently without scheduling a next occurrence.
     CompleteForever,
     ClearDate,
+    /// Hard deadline in this many days; `None` opens the task's deadline picker.
+    Deadline(Option<i64>),
+    ClearDeadline,
     /// Assigns or clears a time horizon bucket (Week, Month, Year, Life).
     SetHorizon(Option<Horizon>),
     Priority(Priority),
@@ -41,6 +44,8 @@ pub enum MenuAction {
     /// The original's "Open as Sticky Note".
     StickyNote,
     Convert,
+    /// Converts a task (and its subtasks / checklist) into a subproject.
+    ConvertToProject,
     Delete,
     /// Brings a trashed task back to its list.
     Restore,
@@ -84,6 +89,8 @@ pub fn apply(store: &Store, task: &Task, action: MenuAction, today: NaiveDate) -
         MenuAction::SkipRecurrence => store.skip_recurrence(id),
         MenuAction::CompleteForever => store.complete_forever(id, today),
         MenuAction::ClearDate => store.set_due(id, None, None),
+        MenuAction::Deadline(Some(days)) => store.set_deadline(id, Some(today + Duration::days(days))),
+        MenuAction::ClearDeadline => store.set_deadline(id, None),
         MenuAction::SetHorizon(horizon) => store.set_horizon(id, horizon),
         MenuAction::Priority(priority) => store.set_priority(id, priority),
         MenuAction::UnlinkParent => store.unlink_parent(id),
@@ -93,6 +100,7 @@ pub fn apply(store: &Store, task: &Task, action: MenuAction, today: NaiveDate) -
         MenuAction::Move(list) => store.set_list(id, list),
         MenuAction::Duplicate => store.duplicate_task(id).map(|_| ()),
         MenuAction::Convert => store.set_kind(id, if task.kind == Kind::Note { Kind::Task } else { Kind::Note }),
+        MenuAction::ConvertToProject => store.convert_task_to_project(id).map(|_| ()),
         _ => return None,
     })
 }
@@ -262,24 +270,52 @@ pub fn render<V: 'static>(
     };
     let pinned = task.pinned_at.is_some();
     let note = task.kind == Kind::Note;
-    let can_add_subtask = kind == MenuKind::List && !note && nesting.depth < fern_core::MAX_SUBTASK_DEPTH;
+    let can_add_subtask = kind == MenuKind::List && !note;
     let can_convert = note || (task.parent_id.is_none() && !nesting.has_subtasks);
-    let move_items: Vec<ListItem> = std::iter::once((None, SharedString::new_static(strings.inbox)))
-        .chain(lists.iter().map(|l| (Some(l.id), SharedString::from(l.name.clone()))))
-        .map(|(list, name)| {
-            let current = task.list_id == list;
-            ListItem::new(SharedString::from(format!("task-menu-move-{list:?}")))
-                .child(Label::new(name).color(if current { Color::Accent } else { Color::Default }))
-                .when(current, |item| item.end_slot(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Accent)))
-                .on_click(on_click(&act, MenuAction::Move(list), cx))
-        })
-        .collect();
+    let project_options = crate::project_picker::active_project_options(lists, None);
+    let move_items: Vec<ListItem> = std::iter::once(
+        ListItem::new("task-menu-move-inbox")
+            .start_slot(Icon::new(IconName::Inbox).size(IconSize::Small).color(if task.list_id.is_none() { Color::Accent } else { Color::Muted }))
+            .child(Label::new(strings.inbox).color(if task.list_id.is_none() { Color::Accent } else { Color::Default }))
+            .when(task.list_id.is_none(), |item| item.end_slot(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Accent)))
+            .on_click(on_click(&act, MenuAction::Move(None), cx)),
+    )
+    .chain(project_options.iter().map(|opt| {
+        let list = Some(opt.id);
+        let current = task.list_id == list;
+        ListItem::new(SharedString::from(format!("task-menu-move-{}", opt.id)))
+            .child(crate::project_picker::project_option_label(opt, current, false, cx))
+            .when(current, |item| item.end_slot(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Accent)))
+            .on_click(on_click(&act, MenuAction::Move(list), cx))
+    }))
+    .collect();
     let focus_items: Vec<ListItem> = [(false, strings.start_pomo), (true, strings.start_stopwatch)]
         .into_iter()
         .map(|(stopwatch, label)| {
             ListItem::new(SharedString::from(format!("task-menu-focus-{stopwatch}"))).child(Label::new(label)).on_click(on_click(&act, MenuAction::Focus(stopwatch), cx))
         })
         .collect();
+    let mut deadline_items: Vec<ListItem> = [
+        ("today", strings.today, MenuAction::Deadline(Some(0))),
+        ("tomorrow", strings.tomorrow, MenuAction::Deadline(Some(1))),
+        ("week", strings.next_week, MenuAction::Deadline(Some(7))),
+        ("month", strings.next_month, MenuAction::Deadline(Some(30))),
+        ("custom", strings.custom_date, MenuAction::Deadline(None)),
+    ]
+    .into_iter()
+    .map(|(key, label, action)| {
+        ListItem::new(SharedString::from(format!("task-menu-deadline-{key}")))
+            .child(Label::new(label))
+            .on_click(on_click(&act, action, cx))
+    })
+    .collect();
+    if task.deadline.is_some() {
+        deadline_items.push(
+            ListItem::new("task-menu-deadline-clear")
+                .child(Label::new(strings.clear_deadline).color(Color::Muted))
+                .on_click(on_click(&act, MenuAction::ClearDeadline, cx)),
+        );
+    }
     let submenu_bounds = Rc::new(Cell::new(None::<gpui::Bounds<Pixels>>));
     let outside_submenu = submenu_bounds.clone();
     let close = {
@@ -337,6 +373,17 @@ pub fn render<V: 'static>(
                 .on_hover(on_hover(&act, 0, side, cx))
                 .items(move_items),
         )
+        .when(!note, |el| {
+            el.child(
+                SubmenuItem::new("task-menu-deadline", strings.deadline)
+                    .icon(IconName::Target)
+                    .height(px(34.))
+                    .open(side == Some(2))
+                    .track_bounds(submenu_bounds.clone())
+                    .on_hover(on_hover(&act, 2, side, cx))
+                    .items(deadline_items),
+            )
+        })
         .child(item("task-menu-tags", IconName::Tag, strings.tags, MenuAction::Tags, cx))
         .child(div().py_1().child(Divider::horizontal()))
         .child(
@@ -354,7 +401,11 @@ pub fn render<V: 'static>(
         .child(div().py_1().child(Divider::horizontal()))
         .child(item("task-menu-sticky", IconName::StickyNote, strings.open_sticky_note, MenuAction::StickyNote, cx))
         .when(can_convert, |el| {
-            el.child(item("task-menu-convert", IconName::FileText, if note { strings.convert_to_task } else { strings.convert_to_note }, MenuAction::Convert, cx))
+            let label = if note { strings.convert_to_task } else { strings.convert_to_note };
+            el.child(item("task-menu-convert", IconName::FileText, label, MenuAction::Convert, cx))
+        })
+        .when(kind == MenuKind::List && !note, |el| {
+            el.child(item("task-menu-convert-project", IconName::Folder, strings.convert_to_project, MenuAction::ConvertToProject, cx))
         })
         .child(div().my_1().child(Divider::horizontal()))
         .child(closes_side(

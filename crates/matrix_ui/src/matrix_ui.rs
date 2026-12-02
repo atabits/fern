@@ -22,7 +22,7 @@ use desktop_common::actions::{
 use desktop_common::layout;
 use desktop_common::text_input::{Mode, Submitted, TextInput};
 use fern_core::matrix::{
-    DropOutcome, MatrixKind, QuadrantRule, build_tag_families, quadrant_of, quadrants_of,
+    DropOutcome, MatrixKind, QuadrantRule, build_tag_families, quadrant_of,
 };
 use fern_core::{Id, Kind, List, Preferences, Store, Task, TaskDraft};
 use fern_i18n::{self as i18n, Strings};
@@ -289,6 +289,7 @@ impl MatrixView {
         let strings = i18n::t(cx);
         let today = Local::now().date_naive();
         let all_ids: HashSet<Id> = self.tasks.iter().map(|t| t.id).collect();
+        let list_tree = fern_core::ListTree::build(&self.lists);
 
         let mut per_quadrant_open: [Vec<Task>; 4] = std::array::from_fn(|_| Vec::new());
         let mut per_quadrant_done: [Vec<Task>; 4] = std::array::from_fn(|_| Vec::new());
@@ -297,11 +298,13 @@ impl MatrixView {
             if !self.show_subtasks && task.parent_id.is_some_and(|p| all_ids.contains(&p)) {
                 continue;
             }
-            for q in quadrants_of(&self.rules, task, today, &self.tag_families) {
-                if task.is_completed() {
-                    per_quadrant_done[q].push(task.clone());
-                } else {
-                    per_quadrant_open[q].push(task.clone());
+            for (q, rule) in self.rules.iter().enumerate() {
+                if rule.matches_with_context(task, today, &self.tag_families, Some(&list_tree)) {
+                    if task.is_completed() {
+                        per_quadrant_done[q].push(task.clone());
+                    } else {
+                        per_quadrant_open[q].push(task.clone());
+                    }
                 }
             }
         }
@@ -395,7 +398,7 @@ impl MatrixView {
         let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.matrix_add_placeholder, cx).without_cancel());
         cx.subscribe(&input, |this, input, _: &desktop_common::text_input::Changed, cx| {
             let text = input.read(cx).text().to_owned();
-            let list_names: Vec<String> = this.lists.iter().map(|l| l.name.clone()).collect();
+            let list_names = fern_core::quick_add::list_match_candidates(&this.lists);
             let parsed = fern_core::parse_quick_add_with(&text, Local::now().date_naive(), &list_names, this.preferences.recognition);
             input.update(cx, |input, cx| input.set_highlights(parsed.spans, cx));
         })
@@ -556,7 +559,8 @@ impl MatrixView {
 
     fn destination_notice(&self, quadrant: usize, task: &Task, today: NaiveDate, strings: &Strings) -> Option<MatrixNotice> {
         let shown = self.tasks.iter().any(|visible| visible.id == task.id);
-        if shown && self.rules[quadrant].matches_with_tags(task, today, &self.tag_families) {
+        let list_tree = fern_core::ListTree::build(&self.lists);
+        if shown && self.rules[quadrant].matches_with_context(task, today, &self.tag_families, Some(&list_tree)) {
             return None;
         }
         let actual = shown.then(|| quadrant_of(&self.rules, task, today)).flatten();
@@ -578,8 +582,10 @@ impl MatrixView {
     ) -> anyhow::Result<(TaskDraft, bool)> {
         let preferences = store.preferences()?;
         let lists = store.lists()?;
-        let available = |id: Id| lists.iter().any(|list| list.id == id && !list.archived);
-        let list_names: Vec<_> = lists.iter().filter(|list| !list.archived).map(|list| list.name.clone()).collect();
+        let list_tree = fern_core::ListTree::build(&lists);
+        let archived = list_tree.effectively_archived_ids();
+        let available = |id: Id| list_tree.contains(id) && !archived.contains(&id);
+        let list_names = fern_core::quick_add::list_match_candidates(&lists);
         let mut parsed = fern_core::parse_quick_add_with(input, today, &list_names, preferences.recognition);
         let title = if parsed.title.is_empty() { input.trim() } else { &parsed.title };
         let (priority, date) = rule.new_task_defaults(today);
@@ -589,8 +595,12 @@ impl MatrixView {
         } else {
             rule.lists.iter().copied().find(|id| id.is_none_or(available)).unwrap_or(preferred)
         };
-        let selected_list = parsed.list.and_then(|name| lists.iter().find(|list| list.name == name && !list.archived));
-        let list_id = selected_list.map(|list| list.id).or(default_list);
+        let selected_list = parsed
+            .list
+            .as_deref()
+            .and_then(|tok| fern_core::quick_add::resolve_list_id(tok, &lists))
+            .filter(|id| available(*id));
+        let list_id = selected_list.or(default_list);
         let list_kind = lists.iter().find(|list| Some(list.id) == list_id).map_or(Kind::Task, |list| list.kind);
         let kind = match rule.kind {
             MatrixKind::NoteOnly => Kind::Note,
@@ -799,7 +809,8 @@ impl MatrixView {
             return;
         };
         let today = Local::now().date_naive();
-        let available_lists: Vec<Id> = self.lists.iter().filter(|l| !l.archived).map(|l| l.id).collect();
+        let archived = fern_core::ListTree::build(&self.lists).effectively_archived_ids();
+        let available_lists: Vec<Id> = self.lists.iter().filter(|l| !archived.contains(&l.id)).map(|l| l.id).collect();
         match self.rules[quadrant].drop_changes(&task, today, &available_lists, &self.tag_families) {
             DropOutcome::AlreadyMatches => {
                 if !task.is_completed() {

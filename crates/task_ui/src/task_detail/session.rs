@@ -29,6 +29,8 @@ pub(super) struct TaskDetailSession {
     pub parent: Option<Task>,
     pub popup: Option<Popup>,
     pub due_draft: Option<DueDraft>,
+    /// Standalone Deadline popover draft: `(picked_deadline, shown_month)`.
+    pub deadline_draft: Option<(Option<NaiveDate>, NaiveDate)>,
     pub specific_month: Option<NaiveDate>,
     pub estimate_draft: EstimateDraft,
     pub activity: Option<Vec<fern_core::Activity>>,
@@ -59,6 +61,7 @@ impl TaskDetailSession {
             parent: None,
             popup: None,
             due_draft: None,
+            deadline_draft: None,
             specific_month: None,
             estimate_draft: EstimateDraft { minutes: false, amount: 0 },
             activity: None,

@@ -764,7 +764,7 @@ async fn handle_ui_event(
     let call_res = run_with_gate(
         &ctx,
         &gate,
-        GateOptions::for_runtime(DEFAULT_EVENT_TIMEOUT, driver_state, Rc::clone(&api)),
+        GateOptions::for_runtime(DEFAULT_COMMAND_TIMEOUT, driver_state, Rc::clone(&api)),
         async move |ctx| {
             let handler = {
                 let map = api_c.handlers.borrow();
@@ -1000,7 +1000,7 @@ pub(super) fn fire_due_timers(env: &Rc<WorkerEnv>) {
             let res = run_with_gate(
                 &ctx,
                 &gate,
-                GateOptions::for_runtime(DEFAULT_EVENT_TIMEOUT, driver_state, Rc::clone(&api)),
+                GateOptions::for_runtime(DEFAULT_COMMAND_TIMEOUT, driver_state, Rc::clone(&api)),
                 async move |ctx| {
                     let cb = {
                         let timers = api_c.timers.borrow();

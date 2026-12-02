@@ -171,7 +171,13 @@ impl Notices {
 /// Reminders of open tasks, of habits not yet done that day and of countdowns, firing in
 /// `(after, until]`.
 pub fn fired(store: &Store, after: NaiveDateTime, until: NaiveDateTime) -> Vec<Notice> {
-    let tasks = store.tasks().unwrap_or_default();
+    let hidden = store.hidden_list_ids().unwrap_or_default();
+    let tasks: Vec<_> = store
+        .tasks()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|task| !task.list_id.is_some_and(|l| hidden.contains(&l)))
+        .collect();
     let mut notices: Vec<Notice> = reminder::due_between(&tasks, after, until)
         .into_iter()
         .map(|(task, at)| Notice {
@@ -365,11 +371,12 @@ fn should_persist_checked_at(
 
 fn is_target_still_open(store: &Store, target: Target, today: chrono::NaiveDate) -> bool {
     match target {
-        Target::Task(id) => store
-            .task(id)
-            .ok()
-            .flatten()
-            .is_some_and(|t| !t.is_closed() && !t.is_deleted() && t.snoozed_until.is_none()),
+        Target::Task(id) => store.task(id).ok().flatten().is_some_and(|t| {
+            !t.is_closed()
+                && !t.is_deleted()
+                && t.snoozed_until.is_none()
+                && !t.list_id.is_some_and(|l| store.hidden_list_ids().unwrap_or_default().contains(&l))
+        }),
         Target::Habit(id) => {
             let Some(habit) = store
                 .habits()

@@ -25,6 +25,8 @@ pub struct ParsedTask {
     /// A date was typed, rather than inferred as today from a time alone.
     pub explicit_date: bool,
     pub due_time: Option<NaiveTime>,
+    /// Hard external deadline (`{dec 18}`, `deadline fri`, `дедлайн 18 дек`, or `завтра до пятницы`).
+    pub deadline: Option<NaiveDate>,
     pub priority: Option<Priority>,
     pub tags: Vec<String>,
     pub repeat: Option<Recurrence>,
@@ -52,6 +54,31 @@ impl Default for Recognition {
     fn default() -> Self {
         Self { dates: true, remove_date_text: true, tags: true, remove_tag_text: true }
     }
+}
+
+/// Builds quick-add project match candidates from a slice of projects: full slash-separated
+/// paths (`"Parent/Subproject"`) as well as plain leaf names for active projects.
+pub fn list_match_candidates(lists: &[crate::model::List]) -> Vec<String> {
+    let tree = crate::list_tree::ListTree::build(lists);
+    let archived = tree.effectively_archived_ids();
+    let mut out = Vec::with_capacity(lists.len() * 2);
+    for list in lists {
+        if archived.contains(&list.id) {
+            continue;
+        }
+        let path = tree.path_label(list.id, "/");
+        if path.contains('/') {
+            out.push(path);
+        }
+        out.push(list.name.clone());
+    }
+    out
+}
+
+/// Resolves a quick-add `ParsedTask::list` token (either `"Parent/Subproject"` or `"Project"`)
+/// back to its project [`crate::model::Id`].
+pub fn resolve_list_id(token: &str, lists: &[crate::model::List]) -> Option<crate::model::Id> {
+    crate::list_tree::ListTree::build(lists).resolve_path(token).map(|l| l.id)
 }
 
 pub fn parse_quick_add(input: &str, today: NaiveDate, lists: &[String]) -> ParsedTask {
@@ -94,6 +121,9 @@ fn parse_quick_add_context(
     let mut parsed = ParsedTask::default();
     // With "Remove text in tasks" off, recognized date words are marked here and stay in the title.
     let mut dates_used = vec![false; words.len()];
+    // Tracks whether `parsed.due_date` was preceded by `"до"` or `"by"` so a second non-by date
+    // promotes the `"до/by"` date to `deadline` ("До пятницы сделать отчёт завтра").
+    let mut due_from_by = false;
 
     let mut i = 0;
     while i < words.len() {
@@ -112,13 +142,50 @@ fn parse_quick_add_context(
         } else if let Some(list) = word
             .strip_prefix('^')
             .or_else(|| word.strip_prefix('~'))
-            .and_then(|name| lists.iter().find(|l| l.to_lowercase() == name))
+            .and_then(|name| {
+                let needle = name.trim_matches('/');
+                if needle.is_empty() {
+                    return None;
+                }
+                lists
+                    .iter()
+                    .find(|l| l.to_lowercase() == needle)
+                    .or_else(|| {
+                        needle.contains('/').then(|| {
+                            let suffix = format!("/{needle}");
+                            lists.iter().find(|l| l.to_lowercase().ends_with(&suffix))
+                        })?
+                    })
+            })
         {
             parsed.list = Some(list.clone());
             used[i] = true;
         } else if let Some(priority) = word.strip_prefix('!').and_then(parse_priority) {
             parsed.priority = Some(priority);
             used[i] = true;
+        } else if recognition.dates
+            && !time_only
+            && parsed.deadline.is_none()
+            && let Some((deadline, len)) = parse_explicit_deadline(&lower[i..], today)
+        {
+            parsed.deadline = Some(deadline);
+            let target = if recognition.remove_date_text { &mut used } else { &mut dates_used };
+            target[i..i + len].iter_mut().for_each(|u| *u = true);
+            i += len;
+            continue;
+        } else if recognition.dates
+            && !time_only
+            && parsed.due_date.is_some()
+            && parsed.deadline.is_none()
+            && matches!(word, "до" | "by")
+            && i + 1 < lower.len()
+            && let Some((deadline, len)) = parse_date(&lower[i + 1..], today)
+        {
+            parsed.deadline = Some(deadline);
+            let target = if recognition.remove_date_text { &mut used } else { &mut dates_used };
+            target[i..i + 1 + len].iter_mut().for_each(|u| *u = true);
+            i += 1 + len;
+            continue;
         } else if recognition.dates
             && !time_only
             && parsed.repeat.is_none()
@@ -167,8 +234,26 @@ fn parse_quick_add_context(
             && parsed.due_date.is_none()
             && let Some((date, len)) = parse_date(&lower[i..], today)
         {
+            due_from_by = i > 0
+                && !used[i - 1]
+                && !dates_used[i - 1]
+                && matches!(lower[i - 1].as_str(), "до" | "by");
             parsed.due_date = Some(date);
             parsed.explicit_date = true;
+            mark_with_preposition(if recognition.remove_date_text { &mut used } else { &mut dates_used }, &lower, i, len);
+            i += len;
+            continue;
+        } else if recognition.dates
+            && !time_only
+            && due_from_by
+            && parsed.deadline.is_none()
+            && let Some((do_date, len)) = parse_date(&lower[i..], today)
+        {
+            // Promote the earlier "до/by <date>" to deadline and use this second date as Do Date.
+            parsed.deadline = parsed.due_date;
+            parsed.due_date = Some(do_date);
+            parsed.explicit_date = true;
+            due_from_by = false;
             mark_with_preposition(if recognition.remove_date_text { &mut used } else { &mut dates_used }, &lower, i, len);
             i += len;
             continue;
@@ -214,6 +299,60 @@ fn parse_quick_add_context(
         .collect::<Vec<_>>()
         .join(" ");
     parsed
+}
+
+/// Recognizes explicit deadline tokens at the start of `words`:
+/// - braced Todoist-style dates: `{dec 18}`, `{friday}`, `{in 3 days}`, `{18 дек}`, `{через неделю}`;
+/// - keyword prefixes: `deadline <date>`, `dl <date>`, `дедлайн <дата>`, `截止 <дата>`,
+///   `due by <date>`, `к сроку <дата>`.
+fn parse_explicit_deadline(words: &[String], today: NaiveDate) -> Option<(NaiveDate, usize)> {
+    let first = words.first()?.as_str();
+    if first.starts_with('{') {
+        let max_end = words.len().min(5);
+        for end in 0..max_end {
+            if !words[end].ends_with('}') {
+                continue;
+            }
+            let mut inner: Vec<String> = Vec::with_capacity(end + 1);
+            for (idx, token) in words[..=end].iter().enumerate() {
+                let mut s = token.as_str();
+                if idx == 0 {
+                    s = s.strip_prefix('{').unwrap_or(s);
+                }
+                if idx == end {
+                    s = s.strip_suffix('}').unwrap_or(s);
+                }
+                if !s.is_empty() {
+                    inner.push(s.to_owned());
+                }
+            }
+            if !inner.is_empty()
+                && let Some((date, used_len)) = parse_date(&inner, today)
+                && used_len == inner.len()
+            {
+                return Some((date, end + 1));
+            }
+            break;
+        }
+    }
+    if matches!(first, "deadline" | "dl" | "дедлайн" | "截止") && words.len() >= 2 {
+        let rest = &words[1..];
+        let skip = if rest.len() >= 2 && matches!(rest[0].as_str(), "до" | "к" | "by" | "on" | ":") {
+            1
+        } else {
+            0
+        };
+        if let Some((date, len)) = parse_date(&rest[skip..], today) {
+            return Some((date, 1 + skip + len));
+        }
+    }
+    if words.len() >= 3
+        && ((first == "due" && words[1] == "by") || (first == "к" && words[1] == "сроку"))
+        && let Some((date, len)) = parse_date(&words[2..], today)
+    {
+        return Some((date, 2 + len));
+    }
+    None
 }
 
 /// Marks `len` words starting at `start`, plus a preposition right before them.
@@ -689,26 +828,26 @@ fn parse_numeric_date(word: &str, today: NaiveDate) -> Option<NaiveDate> {
 
 fn parse_weekday(word: &str) -> Option<Weekday> {
     Some(match word {
-        "пн" | "понедельник" | "mon" | "monday" | "周一" | "週一" | "星期一" | "montag"
+        "пн" | "понедельник" | "понедельника" | "понедельнику" | "mon" | "monday" | "周一" | "週一" | "星期一" | "montag"
         | "lunes" | "月曜" | "月曜日" | "lundi" | "segunda" | "segunda-feira" | "월요일"
         | "poniedziałek" | "poniedzialek" | "lunedì" | "lunedi" | "pazartesi" => Weekday::Mon,
-        "вт" | "вторник" | "tue" | "tuesday" | "周二" | "週二" | "星期二" | "dienstag"
+        "вт" | "вторник" | "вторника" | "вторнику" | "tue" | "tuesday" | "周二" | "週二" | "星期二" | "dienstag"
         | "martes" | "火曜" | "火曜日" | "mardi" | "terça" | "terca" | "terça-feira"
         | "화요일" | "wtorek" | "martedì" | "martedi" | "salı" | "sali" => Weekday::Tue,
-        "ср" | "среда" | "среду" | "wed" | "wednesday" | "周三" | "週三" | "星期三"
+        "ср" | "среда" | "среду" | "среды" | "среде" | "wed" | "wednesday" | "周三" | "週三" | "星期三"
         | "mittwoch" | "miércoles" | "miercoles" | "水曜" | "水曜日" | "mercredi" | "quarta"
         | "quarta-feira" | "수요일" | "środa" | "sroda" | "mercoledì" | "mercoledi"
         | "çarşamba" | "carsamba" => Weekday::Wed,
-        "чт" | "четверг" | "thu" | "thursday" | "周四" | "週四" | "星期四" | "donnerstag"
+        "чт" | "четверг" | "четверга" | "четвергу" | "thu" | "thursday" | "周四" | "週四" | "星期四" | "donnerstag"
         | "jueves" | "木曜" | "木曜日" | "jeudi" | "quinta" | "quinta-feira" | "목요일"
         | "czwartek" | "giovedì" | "giovedi" | "perşembe" | "persembe" => Weekday::Thu,
-        "пт" | "пятница" | "пятницу" | "fri" | "friday" | "周五" | "週五" | "星期五"
+        "пт" | "пятница" | "пятницу" | "пятницы" | "пятнице" | "fri" | "friday" | "周五" | "週五" | "星期五"
         | "freitag" | "viernes" | "金曜" | "金曜日" | "vendredi" | "sexta" | "sexta-feira"
         | "금요일" | "piątek" | "piatek" | "venerdì" | "venerdi" | "cuma" => Weekday::Fri,
-        "сб" | "суббота" | "субботу" | "sat" | "saturday" | "周六" | "週六" | "星期六"
+        "сб" | "суббота" | "субботу" | "субботы" | "субботе" | "sat" | "saturday" | "周六" | "週六" | "星期六"
         | "samstag" | "sábado" | "sabado" | "土曜" | "土曜日" | "samedi" | "토요일"
         | "sobota" | "sabato" | "cumartesi" => Weekday::Sat,
-        "вс" | "воскресенье" | "sun" | "sunday" | "周日" | "週日" | "星期日" | "星期天"
+        "вс" | "воскресенье" | "воскресенья" | "воскресенью" | "sun" | "sunday" | "周日" | "週日" | "星期日" | "星期天"
         | "sonntag" | "domingo" | "日曜" | "日曜日" | "dimanche" | "일요일" | "niedziela"
         | "domenica" | "pazar" => Weekday::Sun,
         _ => return None,
@@ -1167,5 +1306,65 @@ mod tests {
         let ru_nw = parse_quick_add("Созвон через неделю", day, &[]);
         assert_eq!(ru_nw.horizon, None);
         assert_eq!(ru_nw.due_date, Some(day + Duration::days(7)));
+    }
+
+    #[test]
+    fn deadlines_braced_keywords_hybrid_and_horizons() {
+        let day = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap(); // Monday
+        let tue = day + Duration::days(1);
+        let fri = day + Duration::days(4);
+
+        // 1. Todoist braced syntax `{date}` works alone, with Do Date, and with Horizon.
+        let p = parse_quick_add("Tax return tomorrow {fri}", day, &[]);
+        assert_eq!(p.title, "Tax return");
+        assert_eq!(p.due_date, Some(tue));
+        assert_eq!(p.deadline, Some(fri));
+
+        let braced_only = parse_quick_add("Submit forms {2026-12-01}", day, &[]);
+        assert_eq!(braced_only.title, "Submit forms");
+        assert_eq!(braced_only.due_date, None);
+        assert_eq!(braced_only.deadline, NaiveDate::from_ymd_opt(2026, 12, 1));
+
+        let with_horizon = parse_quick_add("Draft proposal this week {fri}", day, &[]);
+        assert_eq!(with_horizon.title, "Draft proposal");
+        assert_eq!(with_horizon.due_date, None);
+        assert_eq!(with_horizon.horizon, Some(Horizon::current_week(day)));
+        assert_eq!(with_horizon.deadline, Some(fri));
+
+        // 2. Explicit keywords in EN / RU / ZH.
+        for input in [
+            "Report tomorrow deadline fri",
+            "Report tomorrow dl fri",
+            "Report tomorrow due by fri",
+            "Report завтра дедлайн пятница",
+            "Report завтра к сроку пятница",
+            "Report 明天 截止 2026-11-27",
+        ] {
+            let parsed = parse_quick_add(input, day, &[]);
+            assert_eq!(parsed.title, "Report", "title for {input:?}");
+            assert_eq!(parsed.due_date, Some(tue), "due_date for {input:?}");
+            assert_eq!(parsed.deadline, Some(fri), "deadline for {input:?}");
+        }
+
+        // 3. Hybrid "до / by" promotion: two dates promote the prepositional date to deadline in either order.
+        let ru_a = parse_quick_add("Сдать отчёт завтра до пятницы", day, &[]);
+        assert_eq!(ru_a.title, "Сдать отчёт");
+        assert_eq!(ru_a.due_date, Some(tue));
+        assert_eq!(ru_a.deadline, Some(fri));
+
+        let ru_b = parse_quick_add("Сдать отчёт до пятницы завтра", day, &[]);
+        assert_eq!(ru_b.title, "Сдать отчёт");
+        assert_eq!(ru_b.due_date, Some(tue));
+        assert_eq!(ru_b.deadline, Some(fri));
+
+        let en_a = parse_quick_add("Send deck tomorrow by fri", day, &[]);
+        assert_eq!(en_a.title, "Send deck");
+        assert_eq!(en_a.due_date, Some(tue));
+        assert_eq!(en_a.deadline, Some(fri));
+
+        // Single "до пятницы" stays due_date for backward compatibility.
+        let single = parse_quick_add("Сдать отчёт до пятницы", day, &[]);
+        assert_eq!(single.due_date, Some(fri));
+        assert_eq!(single.deadline, None);
     }
 }

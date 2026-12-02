@@ -2,7 +2,51 @@
 
 use anyhow::Result;
 use chrono::{NaiveDate, NaiveDateTime};
-use fern_core::{Horizon, Id, Store, Task};
+use fern_core::{Horizon, Id, List, Store, Task};
+
+/// A project's parent and neighboring active siblings, used to restore exact sibling order on Undo/Redo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProjectSlot {
+    pub parent: Option<Id>,
+    /// Active sibling that immediately preceded this project under `parent`.
+    pub after_sibling: Option<Id>,
+    /// Active sibling that immediately followed this project under `parent`.
+    pub before_sibling: Option<Id>,
+}
+
+impl ProjectSlot {
+    /// Captures `id`'s current parent and neighboring active siblings in `lists`.
+    pub fn of(lists: &[List], id: Id) -> Option<Self> {
+        let list = lists.iter().find(|l| l.id == id)?;
+        let parent = list.parent_id;
+        let siblings: Vec<Id> = lists
+            .iter()
+            .filter(|l| !l.archived && l.parent_id == parent)
+            .map(|l| l.id)
+            .collect();
+        let pos = siblings.iter().position(|&s| s == id);
+        let after_sibling = pos.and_then(|i| i.checked_sub(1)).map(|i| siblings[i]);
+        let before_sibling = pos.and_then(|i| siblings.get(i + 1).copied());
+        Some(Self { parent, after_sibling, before_sibling })
+    }
+
+    /// Resolves the best `(target_sibling, after)` anchor against the current `lists` snapshot.
+    fn resolve_anchor(&self, lists: &[List], id: Id) -> Option<(Id, bool)> {
+        let is_active_sibling = |sid: Id| {
+            sid != id
+                && lists
+                    .iter()
+                    .any(|l| l.id == sid && !l.archived && l.parent_id == self.parent)
+        };
+        if let Some(next) = self.before_sibling.filter(|&sid| is_active_sibling(sid)) {
+            return Some((next, false));
+        }
+        if let Some(prev) = self.after_sibling.filter(|&sid| is_active_sibling(sid)) {
+            return Some((prev, true));
+        }
+        None
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UndoAction {
@@ -10,7 +54,7 @@ pub enum UndoAction {
     Reopen { id: Id, cascaded: Vec<Id> },
     /// The task went to the trash.
     Restore(Id),
-    /// A repeating task was completed: its completed copy goes and its dates/horizon/state come back.
+    /// A repeating task was completed: its completed copy goes and its dates/horizon/deadline/state come back.
     ReopenRepeat {
         id: Id,
         copy: Id,
@@ -18,6 +62,7 @@ pub enum UndoAction {
         end: Option<NaiveDate>,
         start: Option<NaiveDate>,
         horizon: Option<Horizon>,
+        deadline: Option<NaiveDate>,
         repeat: Option<fern_core::Recurrence>,
         in_progress: bool,
         snoozed_until: Option<NaiveDateTime>,
@@ -27,6 +72,24 @@ pub enum UndoAction {
         id: Id,
         before: Option<Horizon>,
         after: Option<Horizon>,
+    },
+    /// A task's hard deadline changed.
+    RestoreDeadline {
+        id: Id,
+        before: Option<NaiveDate>,
+        after: Option<NaiveDate>,
+    },
+    /// A project was reparented (e.g. indented, outdented, or dragged in the tree).
+    RestoreProjectParent {
+        id: Id,
+        before: ProjectSlot,
+        after: ProjectSlot,
+    },
+    /// A project's description (`notes`) changed.
+    RestoreProjectNotes {
+        id: Id,
+        before: String,
+        after: String,
     },
 }
 
@@ -40,7 +103,7 @@ impl UndoAction {
                 store.reopen_tasks(&ids)
             }
             Self::Restore(id) => store.restore_task(*id),
-            Self::ReopenRepeat { id, copy, due, end, start: _, horizon, repeat, in_progress, snoozed_until } => {
+            Self::ReopenRepeat { id, copy, due, end, start: _, horizon, deadline, repeat, in_progress, snoozed_until } => {
                 // Never delete the completed copy if the repeating parent was purged or deleted.
                 let Some(parent) = store.task(*id)? else {
                     return Ok(());
@@ -48,7 +111,7 @@ impl UndoAction {
                 if parent.is_deleted() {
                     return Ok(());
                 }
-                store.undo_repeat_with_horizon(*id, *copy, *due, *end, *horizon, repeat.as_ref())?;
+                store.undo_repeat_full(*id, *copy, *due, *end, *horizon, *deadline, repeat.as_ref())?;
                 if *in_progress {
                     store.set_in_progress(*id, true)?;
                 }
@@ -66,6 +129,37 @@ impl UndoAction {
                 }
                 store.set_horizon(*id, *before)
             }
+            Self::RestoreDeadline { id, before, .. } => {
+                let Some(task) = store.task(*id)? else {
+                    return Ok(());
+                };
+                if task.is_deleted() {
+                    return Ok(());
+                }
+                store.set_deadline(*id, *before)
+            }
+            Self::RestoreProjectParent { id, before, .. } => {
+                let lists = store.lists()?;
+                if !lists.iter().any(|l| l.id == *id) {
+                    return Ok(());
+                }
+                if let Some(pid) = before.parent
+                    && !lists.iter().any(|l| l.id == pid)
+                {
+                    return Ok(());
+                }
+                if fern_core::ListTree::build(&lists).would_cycle(*id, before.parent) {
+                    return Ok(());
+                }
+                let anchor = before.resolve_anchor(&lists, *id);
+                store.move_list_in_tree(*id, before.parent, anchor)
+            }
+            Self::RestoreProjectNotes { id, before, .. } => {
+                if !store.lists()?.iter().any(|l| l.id == *id) {
+                    return Ok(());
+                }
+                store.set_list_notes(*id, before)
+            }
         }
     }
 
@@ -79,18 +173,19 @@ impl UndoAction {
                 }
                 Ok(Some(complete(store, &task)?))
             }
-            Self::ReopenRepeat { id, copy, due, end, start, horizon, .. } => {
+            Self::ReopenRepeat { id, copy, due, end, start, horizon, deadline, .. } => {
                 let Some(task) = store.task(*id)? else { return Ok(None) };
                 if task.is_deleted() || task.is_completed() {
                     return Ok(None);
                 }
                 // Guard against double-advancing when the repeating task was never undone
-                // or has already moved past its pre-completion dates/horizon.
+                // or has already moved past its pre-completion dates/horizon/deadline.
                 if store.task(*copy)?.is_some()
                     || task.due_date != *due
                     || task.end_date != *end
                     || task.start_date != *start
                     || task.horizon != *horizon
+                    || task.deadline != *deadline
                 {
                     return Ok(None);
                 }
@@ -116,6 +211,61 @@ impl UndoAction {
                     after: *after,
                 }))
             }
+            Self::RestoreDeadline { id, before, after } => {
+                let Some(task) = store.task(*id)? else { return Ok(None) };
+                if task.is_deleted() || task.deadline != *before {
+                    return Ok(None);
+                }
+                store.set_deadline(*id, *after)?;
+                Ok(Some(Self::RestoreDeadline {
+                    id: *id,
+                    before: *before,
+                    after: *after,
+                }))
+            }
+            Self::RestoreProjectParent { id, before, after } => {
+                let lists = store.lists()?;
+                let Some(list) = lists.iter().find(|l| l.id == *id) else {
+                    return Ok(None);
+                };
+                if before.parent != after.parent {
+                    if list.parent_id != before.parent {
+                        return Ok(None);
+                    }
+                } else if ProjectSlot::of(&lists, *id) != Some(*before) {
+                    return Ok(None);
+                }
+                if let Some(pid) = after.parent
+                    && !lists.iter().any(|l| l.id == pid)
+                {
+                    return Ok(None);
+                }
+                if fern_core::ListTree::build(&lists).would_cycle(*id, after.parent) {
+                    return Ok(None);
+                }
+                let anchor = after.resolve_anchor(&lists, *id);
+                store.move_list_in_tree(*id, after.parent, anchor)?;
+                Ok(Some(Self::RestoreProjectParent {
+                    id: *id,
+                    before: *before,
+                    after: *after,
+                }))
+            }
+            Self::RestoreProjectNotes { id, before, after } => {
+                let lists = store.lists()?;
+                let Some(list) = lists.iter().find(|l| l.id == *id) else {
+                    return Ok(None);
+                };
+                if list.notes != *before {
+                    return Ok(None);
+                }
+                store.set_list_notes(*id, after)?;
+                Ok(Some(Self::RestoreProjectNotes {
+                    id: *id,
+                    before: before.clone(),
+                    after: after.clone(),
+                }))
+            }
         }
     }
 }
@@ -131,6 +281,7 @@ pub fn complete(store: &Store, task: &Task) -> Result<UndoAction> {
             end: task.end_date,
             start: task.start_date,
             horizon: task.horizon,
+            deadline: task.deadline,
             repeat: task.repeat.clone(),
             in_progress: task.in_progress_at.is_some(),
             snoozed_until: task.snoozed_until,
@@ -343,5 +494,200 @@ mod tests {
         assert_eq!(store.task(move_task.id).unwrap().unwrap().horizon, Some(m12));
         // Redo again without undo is guarded.
         assert!(redone_move.redo(&store).unwrap().is_none());
+    }
+
+    #[test]
+    fn restore_deadline_and_repeat_undo_redo_preserve_deadline() {
+        let store = Store::open_in_memory().unwrap();
+        let d1 = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+
+        let t = store.add_task("Tax filing").unwrap();
+        store.set_deadline(t.id, Some(d2)).unwrap();
+        let action = UndoAction::RestoreDeadline {
+            id: t.id,
+            before: Some(d1),
+            after: Some(d2),
+        };
+        action.apply(&store).unwrap();
+        assert_eq!(store.task(t.id).unwrap().unwrap().deadline, Some(d1));
+
+        let redone = action.redo(&store).unwrap().expect("redo reapplies deadline");
+        assert_eq!(store.task(t.id).unwrap().unwrap().deadline, Some(d2));
+        // Second redo without undo is a no-op because current deadline already matches after.
+        assert!(redone.redo(&store).unwrap().is_none());
+
+        // Repeating task completion shifts deadline and undo/redo restores it.
+        let rep = store.add_task("Weekly report").unwrap();
+        store.set_due(rep.id, Some(d1), None).unwrap();
+        store.set_deadline(rep.id, Some(d2)).unwrap();
+        store
+            .set_repeat(rep.id, Some(fern_core::Recurrence::new(fern_core::Frequency::Weekly, 1)), d1)
+            .unwrap();
+        let before = store.task(rep.id).unwrap().unwrap();
+        let undo = complete(&store, &before).unwrap();
+        assert_eq!(
+            store.task(rep.id).unwrap().unwrap().deadline,
+            Some(d2 + chrono::Duration::days(7))
+        );
+        undo.apply(&store).unwrap();
+        assert_eq!(store.task(rep.id).unwrap().unwrap().deadline, Some(d2));
+        let redone_rep = undo.redo(&store).unwrap().expect("redo advances repeating deadline");
+        assert_eq!(
+            store.task(rep.id).unwrap().unwrap().deadline,
+            Some(d2 + chrono::Duration::days(7))
+        );
+        redone_rep.apply(&store).unwrap();
+        assert_eq!(store.task(rep.id).unwrap().unwrap().deadline, Some(d2));
+    }
+
+    #[test]
+    fn restore_project_parent_and_notes_undo_redo_and_guards() {
+        let store = Store::open_in_memory().unwrap();
+        let parent = store
+            .add_list(&fern_core::ListDraft { name: "Parent".into(), ..Default::default() })
+            .unwrap();
+        let child = store
+            .add_list(&fern_core::ListDraft { name: "Child".into(), ..Default::default() })
+            .unwrap();
+        let before_slot = ProjectSlot::of(&store.lists().unwrap(), child.id).unwrap();
+        store.set_list_parent(child.id, Some(parent.id)).unwrap();
+        let after_slot = ProjectSlot::of(&store.lists().unwrap(), child.id).unwrap();
+
+        let parent_undo = UndoAction::RestoreProjectParent {
+            id: child.id,
+            before: before_slot,
+            after: after_slot,
+        };
+        // Redo without undo is a no-op because parent_id already equals after.
+        assert!(parent_undo.redo(&store).unwrap().is_none());
+        // Undo moves child back to root.
+        parent_undo.apply(&store).unwrap();
+        assert_eq!(
+            store.lists().unwrap().into_iter().find(|l| l.id == child.id).unwrap().parent_id,
+            None
+        );
+        // Redo nests child back under parent.
+        let redone = parent_undo.redo(&store).unwrap().expect("redo must reparent");
+        assert_eq!(
+            store.lists().unwrap().into_iter().find(|l| l.id == child.id).unwrap().parent_id,
+            Some(parent.id)
+        );
+        // Cycle guard: if parent is moved under child in the meantime, undo/redo safely no-ops.
+        store.set_list_parent(child.id, None).unwrap();
+        store.set_list_parent(parent.id, Some(child.id)).unwrap();
+        assert!(redone.redo(&store).unwrap().is_none());
+        let stale_cycle = UndoAction::RestoreProjectParent {
+            id: child.id,
+            before: ProjectSlot { parent: Some(parent.id), after_sibling: None, before_sibling: None },
+            after: ProjectSlot { parent: None, after_sibling: None, before_sibling: None },
+        };
+        stale_cycle.apply(&store).unwrap();
+        assert_eq!(
+            store.lists().unwrap().into_iter().find(|l| l.id == child.id).unwrap().parent_id,
+            None
+        );
+
+        // RestoreProjectNotes undo/redo roundtrip + deleted-list guard.
+        store.set_list_notes(child.id, "New project brief").unwrap();
+        let notes_undo = UndoAction::RestoreProjectNotes {
+            id: child.id,
+            before: String::new(),
+            after: "New project brief".into(),
+        };
+        assert!(notes_undo.redo(&store).unwrap().is_none());
+        notes_undo.apply(&store).unwrap();
+        assert_eq!(
+            store.lists().unwrap().into_iter().find(|l| l.id == child.id).unwrap().notes,
+            ""
+        );
+        let redone_notes = notes_undo.redo(&store).unwrap().expect("redo must restore notes");
+        assert_eq!(
+            store.lists().unwrap().into_iter().find(|l| l.id == child.id).unwrap().notes,
+            "New project brief"
+        );
+        store.delete_list(child.id).unwrap();
+        redone_notes.apply(&store).unwrap();
+        assert!(redone_notes.redo(&store).unwrap().is_none());
+    }
+
+    #[test]
+    fn restore_project_parent_preserves_exact_sibling_order_on_undo_and_redo() {
+        let store = Store::open_in_memory().unwrap();
+        let add = |name: &str, parent_id: Option<Id>| {
+            store
+                .add_list(&fern_core::ListDraft { name: name.into(), parent_id, ..Default::default() })
+                .unwrap()
+        };
+        let root_a = add("Root A", None);
+        let root_b = add("Root B", None);
+        let root_c = add("Root C", None);
+        let a1 = add("A1", Some(root_a.id));
+        let a2 = add("A2", Some(root_a.id));
+        let a3 = add("A3", Some(root_a.id));
+
+        let siblings_of = |parent: Option<Id>| -> Vec<Id> {
+            store
+                .lists()
+                .unwrap()
+                .into_iter()
+                .filter(|l| !l.archived && l.parent_id == parent)
+                .map(|l| l.id)
+                .collect()
+        };
+
+        // 1. Move middle root (Root B) between A1 and A2 under Root A.
+        let before = ProjectSlot::of(&store.lists().unwrap(), root_b.id).unwrap();
+        store.move_list_in_tree(root_b.id, Some(root_a.id), Some((a2.id, false))).unwrap();
+        let after = ProjectSlot::of(&store.lists().unwrap(), root_b.id).unwrap();
+        assert_eq!(siblings_of(None), vec![root_a.id, root_c.id]);
+        assert_eq!(siblings_of(Some(root_a.id)), vec![a1.id, root_b.id, a2.id, a3.id]);
+
+        let undo = UndoAction::RestoreProjectParent { id: root_b.id, before, after };
+        undo.apply(&store).unwrap();
+        assert_eq!(siblings_of(None), vec![root_a.id, root_b.id, root_c.id]);
+        assert_eq!(siblings_of(Some(root_a.id)), vec![a1.id, a2.id, a3.id]);
+
+        let redone = undo.redo(&store).unwrap().expect("redo restores exact middle slot");
+        assert_eq!(siblings_of(None), vec![root_a.id, root_c.id]);
+        assert_eq!(siblings_of(Some(root_a.id)), vec![a1.id, root_b.id, a2.id, a3.id]);
+        redone.apply(&store).unwrap();
+        assert_eq!(siblings_of(None), vec![root_a.id, root_b.id, root_c.id]);
+
+        // 2. Outdent first child (A1) to root (immediately after Root A, before Root B).
+        let before_first = ProjectSlot::of(&store.lists().unwrap(), a1.id).unwrap();
+        assert!(store.outdent_list(a1.id).unwrap());
+        let after_first = ProjectSlot::of(&store.lists().unwrap(), a1.id).unwrap();
+        assert_eq!(siblings_of(None), vec![root_a.id, a1.id, root_b.id, root_c.id]);
+        assert_eq!(siblings_of(Some(root_a.id)), vec![a2.id, a3.id]);
+
+        let undo_first = UndoAction::RestoreProjectParent {
+            id: a1.id,
+            before: before_first,
+            after: after_first,
+        };
+        undo_first.apply(&store).unwrap();
+        assert_eq!(siblings_of(Some(root_a.id)), vec![a1.id, a2.id, a3.id]);
+        assert_eq!(siblings_of(None), vec![root_a.id, root_b.id, root_c.id]);
+
+        let redone_first = undo_first.redo(&store).unwrap().expect("redo restores exact root slot");
+        assert_eq!(siblings_of(None), vec![root_a.id, a1.id, root_b.id, root_c.id]);
+        assert_eq!(siblings_of(Some(root_a.id)), vec![a2.id, a3.id]);
+        redone_first.apply(&store).unwrap();
+        assert_eq!(siblings_of(Some(root_a.id)), vec![a1.id, a2.id, a3.id]);
+
+        // 3. Fallback when following sibling was deleted: still anchors right after preceding sibling.
+        let before_mid = ProjectSlot::of(&store.lists().unwrap(), a2.id).unwrap();
+        assert!(store.outdent_list(a2.id).unwrap());
+        let after_mid = ProjectSlot::of(&store.lists().unwrap(), a2.id).unwrap();
+        store.delete_list(a3.id).unwrap();
+        let a4 = add("A4", Some(root_a.id));
+        let undo_mid = UndoAction::RestoreProjectParent {
+            id: a2.id,
+            before: before_mid,
+            after: after_mid,
+        };
+        undo_mid.apply(&store).unwrap();
+        assert_eq!(siblings_of(Some(root_a.id)), vec![a1.id, a2.id, a4.id]);
     }
 }

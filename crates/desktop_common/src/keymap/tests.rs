@@ -33,6 +33,9 @@ fn resolved_shortcuts_read_defaults_without_conflicts() {
         Some(("V".to_owned(), "K".to_owned()))
     );
     assert_eq!(find("sticky::TogglePin").keys, ["F12"]);
+    assert_eq!(find("task_list::IndentProject").keys, [display_keys("secondary-right")]);
+    assert_eq!(find("task_list::OutdentProject").keys, [display_keys("secondary-left")]);
+    assert_eq!(find("task_list::NewSubproject").keys, [display_keys("alt-shift-n")]);
     for row in &list {
         assert!(
             row.conflicts.is_empty(),
@@ -164,6 +167,24 @@ fn update_user_keymap_preserves_comments_other_rules_and_fixed_chords() {
     .unwrap();
     assert!(!restored.contains("ShowToday"));
     assert!(restored.contains("fern::MinimizeWindow"));
+
+    // Rebind project shortcuts cleanly via Settings → Shortcuts helper.
+    let rebound_sub = update_user_keymap_source(
+        DEFAULT_JSON,
+        None,
+        "task_list::NewSubproject",
+        Some("ctrl-alt-p"),
+    )
+    .unwrap();
+    let resolved_sub = resolve_shortcuts_with_user(DEFAULT_JSON, Some(&rebound_sub)).unwrap();
+    assert_eq!(
+        resolved_sub
+            .iter()
+            .find(|r| r.spec.action == "task_list::NewSubproject")
+            .unwrap()
+            .keys,
+        [display_keys("ctrl-alt-p")]
+    );
 
     // Broken user JSON is never silently overwritten.
     assert!(

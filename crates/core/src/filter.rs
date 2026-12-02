@@ -251,6 +251,29 @@ impl DateRule {
             None => from.is_none_or(|lo| start >= lo) && until.is_none_or(|hi| start < hi),
         }
     }
+
+    fn matches_deadline(self, task: &Task, today: NaiveDate, week_start: Weekday) -> bool {
+        if self == Self::All {
+            return true;
+        }
+        if self == Self::Recurring {
+            return task.deadline.is_some() && task.repeat.is_some();
+        }
+        if self == Self::NoDate {
+            return task.deadline.is_none();
+        }
+        let Some(dl) = task.deadline else {
+            return false;
+        };
+        if self == Self::Overdue {
+            return dl < today;
+        }
+        let Some((from, until)) = self.bounds(today, week_start) else {
+            return false;
+        };
+        let start = (dl - today).num_days() * 86_400;
+        from.is_none_or(|lo| start >= lo) && until.is_none_or(|hi| start < hi)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -265,16 +288,18 @@ pub enum Field {
     Lists,
     Tags,
     Date,
+    Deadline,
     Priority,
     Include,
     Type,
     Status,
 }
 impl Field {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Lists,
         Self::Tags,
         Self::Date,
+        Self::Deadline,
         Self::Priority,
         Self::Include,
         Self::Type,
@@ -285,6 +310,7 @@ impl Field {
             Self::Lists => "lists",
             Self::Tags => "tags",
             Self::Date => "date",
+            Self::Deadline => "deadline",
             Self::Priority => "priority",
             Self::Include => "include",
             Self::Type => "type",
@@ -312,6 +338,7 @@ pub enum ConditionValue {
     Lists(Vec<Option<Id>>),
     Tags { names: Vec<String>, untagged: bool },
     Date(Vec<DateRule>),
+    Deadline(Vec<DateRule>),
     Priority(Vec<Priority>),
     Include(String),
     Type(Option<Kind>),
@@ -323,6 +350,7 @@ impl ConditionValue {
             Self::Lists(_) => Field::Lists,
             Self::Tags { .. } => Field::Tags,
             Self::Date(_) => Field::Date,
+            Self::Deadline(_) => Field::Deadline,
             Self::Priority(_) => Field::Priority,
             Self::Include(_) => Field::Include,
             Self::Type(_) => Field::Type,
@@ -337,6 +365,7 @@ impl ConditionValue {
                 untagged: false,
             },
             Field::Date => Self::Date(vec![]),
+            Field::Deadline => Self::Deadline(vec![]),
             Field::Priority => Self::Priority(vec![]),
             Field::Include => Self::Include(String::new()),
             Field::Type => Self::Type(None),
@@ -347,7 +376,7 @@ impl ConditionValue {
         match self {
             Self::Lists(v) => v.is_empty(),
             Self::Tags { names, untagged } => names.is_empty() && !untagged,
-            Self::Date(v) => v.is_empty() || v.contains(&DateRule::All),
+            Self::Date(v) | Self::Deadline(v) => v.is_empty() || v.contains(&DateRule::All),
             Self::Priority(v) => v.is_empty(),
             Self::Include(s) => s.trim().is_empty(),
             Self::Type(k) => k.is_none(),
@@ -355,7 +384,7 @@ impl ConditionValue {
         }
     }
     fn validate(&self) -> Result<()> {
-        if let Self::Date(dates) = self {
+        if let Self::Date(dates) | Self::Deadline(dates) = self {
             let mut has_range = false;
             for date in dates {
                 date.validate()?;
@@ -397,9 +426,14 @@ impl Condition {
         today: NaiveDate,
         week_start: Weekday,
         has_note_type: bool,
+        list_tree: Option<&crate::list_tree::ListTree<'_>>,
     ) -> bool {
         let met = match &self.value {
-            ConditionValue::Lists(v) => v.is_empty() || v.contains(&task.list_id),
+            ConditionValue::Lists(v) => {
+                v.is_empty()
+                    || v.contains(&task.list_id)
+                    || list_tree.is_some_and(|tree| tree.expand_list_ids(v).contains(&task.list_id))
+            }
             ConditionValue::Tags { names, untagged } => {
                 (names.is_empty() && !untagged)
                     || (*untagged && task.tags.is_empty())
@@ -419,6 +453,9 @@ impl Condition {
                         }
                         d.matches(task, today, week_start, has_note_type, self.not)
                     })
+            }
+            ConditionValue::Deadline(v) => {
+                v.is_empty() || v.iter().any(|d| d.matches_deadline(task, today, week_start))
             }
             ConditionValue::Priority(v) => v.is_empty() || v.contains(&task.priority),
             ConditionValue::Include(s) => {
@@ -541,6 +578,15 @@ impl SmartFilter {
         }
     }
     pub fn matches(&self, task: &Task, today: NaiveDate, week_start: Weekday) -> bool {
+        self.matches_with_lists(task, today, week_start, None)
+    }
+    pub fn matches_with_lists(
+        &self,
+        task: &Task,
+        today: NaiveDate,
+        week_start: Weekday,
+        list_tree: Option<&crate::list_tree::ListTree<'_>>,
+    ) -> bool {
         if task.is_deleted() || task.is_closed() {
             return false;
         }
@@ -556,7 +602,7 @@ impl SmartFilter {
                 any |= group;
                 group = true;
             }
-            group &= c.matches(task, today, week_start, has_note_type);
+            group &= c.matches(task, today, week_start, has_note_type, list_tree);
         }
         any || group
     }
@@ -566,9 +612,18 @@ impl SmartFilter {
         today: NaiveDate,
         week_start: Weekday,
     ) -> Vec<&'a Task> {
+        self.preview_with_lists(tasks, today, week_start, None)
+    }
+    pub fn preview_with_lists<'a>(
+        &self,
+        tasks: &'a [Task],
+        today: NaiveDate,
+        week_start: Weekday,
+        list_tree: Option<&crate::list_tree::ListTree<'_>>,
+    ) -> Vec<&'a Task> {
         tasks
             .iter()
-            .filter(|t| self.matches(t, today, week_start))
+            .filter(|t| self.matches_with_lists(t, today, week_start, list_tree))
             .collect()
     }
 }

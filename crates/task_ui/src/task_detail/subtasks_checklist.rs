@@ -23,17 +23,13 @@ impl TaskDetail {
             .unwrap_or(0);
     }
 
-    fn task_depth(&self) -> usize {
-        self.session.task_depth
-    }
-
     pub(super) fn can_add_subtask(&self) -> bool {
         !self.is_read_only()
             && self
                 .session
                 .task
                 .as_ref()
-                .is_some_and(|task| task.kind != Kind::Note && !task.is_deleted() && self.task_depth() < fern_core::MAX_SUBTASK_DEPTH)
+                .is_some_and(|task| task.kind != Kind::Note && !task.is_deleted())
     }
 
     pub(super) fn can_link_parent(&self) -> bool {
@@ -405,9 +401,18 @@ impl TaskDetail {
                 let id = subtask.id;
                 let done = subtask.is_completed();
                 let group_name = SharedString::from(format!("subtask-row-{id}"));
-                let due = subtask
-                    .due_date
-                    .map(|date| task_rows::row_due_label(date, subtask.due_time, today, strings, countdown_dates, cx));
+                let deadline_badge = task_rows::deadline_badge_with(subtask, today, countdown_dates, done, strings);
+                let merge_same_day = subtask.due_date.is_some()
+                    && subtask.due_date == subtask.deadline
+                    && subtask.due_time.is_none();
+                let due = (!merge_same_day)
+                    .then(|| {
+                        subtask
+                            .due_date
+                            .map(|date| task_rows::row_due_label(date, subtask.due_time, today, strings, countdown_dates, cx))
+                    })
+                    .flatten();
+                let due_tone = task_rows::overdue_due_tone(subtask, today);
                 let checkbox_id = SharedString::from(format!("subtask-checkbox-{id}"));
                 let checkbox = if let Some(t) = sticky {
                     sticky_checkbox(
@@ -473,10 +478,31 @@ impl TaskDetail {
                                         Label::new(label)
                                             .size(LabelSize::XSmall)
                                             .color(if overdue && !done {
-                                                sticky.map_or(Color::Error, |t| Color::Custom(t.error))
+                                                match due_tone {
+                                                    task_rows::DeadlineTone::Warning => {
+                                                        sticky.map_or(Color::Warning, |t| Color::Custom(t.accent))
+                                                    }
+                                                    _ => sticky.map_or(Color::Error, |t| Color::Custom(t.error)),
+                                                }
                                             } else {
                                                 sticky.map_or(Color::Muted, |t| Color::Custom(t.muted))
                                             }),
+                                    )
+                                })
+                                .when_some(deadline_badge, |el, (label, tone, _warning)| {
+                                    let color = match tone {
+                                        task_rows::DeadlineTone::Error => sticky.map_or(Color::Error, |t| Color::Custom(t.error)),
+                                        task_rows::DeadlineTone::Warning => {
+                                            sticky.map_or(Color::Warning, |t| Color::Custom(t.accent))
+                                        }
+                                        task_rows::DeadlineTone::Muted => sticky.map_or(Color::Muted, |t| Color::Custom(t.muted)),
+                                    };
+                                    el.child(
+                                        h_flex()
+                                            .gap_0p5()
+                                            .items_center()
+                                            .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(color))
+                                            .child(Label::new(label).size(LabelSize::XSmall).color(color)),
                                     )
                                 })
                                 .when(can_edit, |el| {

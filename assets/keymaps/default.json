@@ -64,7 +64,10 @@
       "tab 1": "task_list::SetToday",
       "tab 2": "task_list::SetTomorrow",
       "tab 3": "task_list::SetNextWeek",
-      "tab e": "task_list::ToggleAllSubtasks"
+      "tab e": "task_list::ToggleAllSubtasks",
+      "secondary-right": "task_list::IndentProject",
+      "secondary-left": "task_list::OutdentProject",
+      "alt-shift-n": "task_list::NewSubproject"
     }
   },
   {

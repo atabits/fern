@@ -82,11 +82,17 @@ impl TodoView {
         // Matched by name: the overdue group is the one header of a date view with this title.
         let overdue = drop.is_none() && label == strings.group_overdue;
         let section = match drop {
-            Some(DropTarget::Section(Some(id))) => Some(*id),
+            Some(DropTarget::Section { section: Some(id), .. }) => Some(*id),
             _ => None,
         };
         let sec_title = section
-            .and_then(|id| self.sections.iter().find(|s| s.id == id).map(|s| s.name.clone()))
+            .and_then(|id| {
+                self.all_sections
+                    .values()
+                    .flatten()
+                    .find(|s| s.id == id)
+                    .map(|s| s.name.clone())
+            })
             .unwrap_or_else(|| label.clone());
         let renaming = section.and_then(|id| self.section_rename.as_ref().filter(|(s, _)| *s == id)).map(|(_, input)| input.clone());
         let group: SharedString = match section {
@@ -132,7 +138,7 @@ impl TodoView {
                             el.child(PopoverAttachment::new(
                                 Placement::BelowRight,
                                 popover(cx)
-                                    .min_w(px(200.))
+                                    .min_w(px(210.))
                                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                                         this.overlays.section_menu = None;
                                         cx.notify();
@@ -142,6 +148,20 @@ impl TodoView {
                                             .start_slot(Icon::new(IconName::Pencil).color(Color::Muted))
                                             .child(Label::new(strings.rename_section))
                                             .on_click(cx.listener(move |this, _, window, cx| this.start_rename_section(id, window, cx))),
+                                    )
+                                    .child(
+                                        ListItem::new("convert-section-to-project")
+                                            .start_slot(Icon::new(IconName::Folder).color(Color::Muted))
+                                            .child(Label::new(strings.convert_to_project))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.overlays.section_menu = None;
+                                                let result = this.store.convert_section_to_project(id);
+                                                if this.check(result).is_some() {
+                                                    crate::data_version::data_changed(cx.entity_id(), cx);
+                                                    this.reload(cx);
+                                                }
+                                            })),
                                     )
                                     .child(
                                         div()
@@ -207,13 +227,18 @@ impl TodoView {
     }
 
     /// Moves every overdue task in view to `day` (keeping its time), or clears their due dates when `None`.
+    /// Never alters the task's hard external `deadline`.
     pub(super) fn postpone_overdue(&mut self, day: Option<NaiveDate>, cx: &mut Context<Self>) {
         self.overlays.postpone_menu = false;
         let today = Self::today();
         let overdue: Vec<_> = self
             .tasks
             .iter()
-            .filter(|t| !t.is_closed() && t.due_date.is_some_and(|d| d < today))
+            .filter(|t| {
+                !t.is_closed()
+                    && (t.due_date.is_some_and(|d| d < today)
+                        || (t.due_date.is_none() && t.deadline.is_some_and(|d| d < today)))
+            })
             .map(|t| (t.id, t.due_time))
             .collect();
         for (id, time) in overdue {
@@ -229,7 +254,13 @@ impl TodoView {
         self.overlays.section_menu = None;
         self.kanban.column_menu = None;
         let strings = i18n::t(cx);
-        let name = self.sections.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default();
+        let name = self
+            .all_sections
+            .values()
+            .flatten()
+            .find(|s| s.id == id)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
         let input = cx.new(|cx| {
             let mut input = TextInput::new(Mode::SingleLine, strings.section_name, cx);
             input.set_text(name, cx);
@@ -355,11 +386,6 @@ impl TodoView {
         {
             return true;
         }
-        if self.view == View::Horizons
-            && self.horizons.update(cx, |horizons, cx| horizons.dismiss_transient(window, cx))
-        {
-            return true;
-        }
         if self.overlays.sort_menu.is_some() {
             self.close_sort_menu(window, cx);
             return true;
@@ -447,6 +473,11 @@ impl TodoView {
 
         if self.title_edit.is_some() {
             self.finish_title_edit(false, cx);
+            window.focus(&self.list_focus, cx);
+            return true;
+        }
+        if self.project_notes_edit.is_some() {
+            self.finish_project_notes_edit(false, cx);
             window.focus(&self.list_focus, cx);
             return true;
         }
@@ -606,7 +637,7 @@ impl TodoView {
     }
 
     pub(super) fn render_empty_state(&self, strings: &'static Strings, _theme: &theme::Theme, _px_fallback: Pixels) -> AnyElement {
-        let can_add = !self.is_read_only_view() && !matches!(self.view, View::Day(_) | View::Summary | View::Horizons);
+        let can_add = !self.is_read_only_view() && !matches!(self.view, View::Day(_) | View::Summary);
         let input = self.quick_add.input.clone();
         let with_cta = |state: EmptyState| -> EmptyState {
             if can_add && (!self.kanban.enabled || self.timeline.enabled) {
@@ -687,13 +718,45 @@ impl TodoView {
         cx.notify();
     }
 
+    pub(super) fn request_delete_list(&mut self, id: Id, cx: &mut Context<Self>) {
+        let name = self
+            .lists
+            .iter()
+            .find(|l| l.id == id)
+            .map(|l| l.name.clone())
+            .unwrap_or_default();
+        let child_count = fern_core::ListTree::build(&self.lists).descendants(id).len();
+        self.overlays.confirm_delete = Some(if child_count > 0 {
+            ConfirmDeleteTarget::ListWithChildren(id, name, child_count)
+        } else {
+            ConfirmDeleteTarget::List(id, name)
+        });
+        self.overlays.header_menu_open = false;
+        cx.notify();
+    }
+
+    pub(super) fn execute_delete_list_promoting(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.overlays.confirm_delete = None;
+        let result = self.store.delete_list_promoting_children(id, None);
+        self.check(result);
+        if self.view == View::List(id) {
+            crate::data_version::data_changed(cx.entity_id(), cx);
+            self.set_view(View::Inbox, cx);
+            return;
+        }
+        crate::data_version::data_changed(cx.entity_id(), cx);
+        self.reload(cx);
+    }
+
     pub(super) fn execute_confirmed_delete(&mut self, target: ConfirmDeleteTarget, cx: &mut Context<Self>) {
         self.overlays.confirm_delete = None;
         match target {
-            ConfirmDeleteTarget::List(id, _) => {
+            ConfirmDeleteTarget::List(id, _)
+            | ConfirmDeleteTarget::ListWithChildren(id, _, _) => {
+                let deleted_subtree = fern_core::ListTree::build(&self.lists).subtree_ids(id);
                 let result = self.store.delete_list(id);
                 self.check(result);
-                if self.view == View::List(id) {
+                if matches!(self.view, View::List(cur) if deleted_subtree.contains(&cur)) {
                     crate::data_version::data_changed(cx.entity_id(), cx);
                     self.set_view(View::Inbox, cx);
                     return;
@@ -917,8 +980,77 @@ impl TodoView {
         strings: &'static Strings,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let ConfirmDeleteTarget::ListWithChildren(id, name, child_count) = target {
+            let title = format!("{} \"{name}\"?", strings.delete);
+            let count_hint = strings.subprojects_count.replace("{n}", &child_count.to_string());
+            let hint = format!("{} ({count_hint})", strings.confirm_delete_list_hint);
+            return div()
+                .absolute()
+                .inset_0()
+                .when(cfg!(test), |el| {
+                    el.debug_selector(|| "confirm-delete-modal".to_owned())
+                })
+                .child(
+                    Modal::new("confirm-delete")
+                        .width(px(400.))
+                        .padding(px(18.))
+                        .gap(px(12.))
+                        .on_dismiss(cx.listener(|this, _, _, cx| {
+                            this.overlays.confirm_delete = None;
+                            cx.notify();
+                        }))
+                        .child(Label::new(title).size(LabelSize::Large).weight(FontWeight::SEMIBOLD))
+                        .child(Label::new(hint).size(LabelSize::Small).color(Color::Muted))
+                        .child(
+                            v_flex()
+                                .pt_1()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .when(cfg!(test), |el| el.debug_selector(|| "delete-promote-subprojects".to_owned()))
+                                        .child(
+                                            Button::new("delete-promote-subprojects", strings.delete_promote_subprojects)
+                                                .variant(ButtonVariant::Secondary)
+                                                .full_width()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.execute_delete_list_promoting(id, cx);
+                                                })),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .justify_end()
+                                        .child(
+                                            Button::new("confirm-delete-cancel", strings.cancel)
+                                                .variant(ButtonVariant::Secondary)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.overlays.confirm_delete = None;
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .when(cfg!(test), |el| el.debug_selector(|| "delete-with-subprojects".to_owned()))
+                                                .child(
+                                                    Button::new("delete-with-subprojects", strings.delete_with_subprojects)
+                                                        .variant(ButtonVariant::Destructive)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.execute_confirmed_delete(
+                                                                ConfirmDeleteTarget::ListWithChildren(id, name.clone(), child_count),
+                                                                cx,
+                                                            );
+                                                        })),
+                                                ),
+                                        ),
+                                ),
+                        ),
+                )
+                .into_any_element();
+        }
         let (title, hint): (SharedString, SharedString) = match &target {
-            ConfirmDeleteTarget::List(_, name) => (
+            ConfirmDeleteTarget::List(_, name)
+            | ConfirmDeleteTarget::ListWithChildren(_, name, _) => (
                 format!("{} \"{name}\"?", strings.delete).into(),
                 strings.confirm_delete_list_hint.into(),
             ),

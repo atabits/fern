@@ -130,7 +130,7 @@ impl TodoView {
     }
 
     pub(super) fn select_all_visible(&mut self, _: &SelectAllTasks, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.view, View::Summary | View::Horizons) || self.is_current_view_archived_list() {
+        if matches!(self.view, View::Summary) || self.is_current_view_archived_list() {
             return;
         }
         window.focus(&self.list_focus, cx);
@@ -440,6 +440,45 @@ impl TodoView {
                                 ),
                         ),
                 )
+                // Deadlines.
+                .when(!all_notes, |el| {
+                    el.child(
+                        v_flex()
+                            .gap_1p5()
+                            .child(Label::new(strings.deadline).size(LabelSize::XSmall).color(Color::Muted))
+                            .child(
+                                h_flex()
+                                    .flex_wrap()
+                                    .gap_2()
+                                    .child(
+                                        action_chip("batch-dl-today", IconName::Target, strings.today, false, Some(Color::Warning))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.run_batch(false, cx, move |store, ids| store.batch_set_deadline(ids, Some(today)));
+                                            })),
+                                    )
+                                    .child(
+                                        action_chip("batch-dl-tomorrow", IconName::Target, strings.tomorrow, false, None)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let date = today + Duration::days(1);
+                                                this.run_batch(false, cx, move |store, ids| store.batch_set_deadline(ids, Some(date)));
+                                            })),
+                                    )
+                                    .child(
+                                        action_chip("batch-dl-week", IconName::Target, strings.next_week, false, None)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let date = today + Duration::days(7);
+                                                this.run_batch(false, cx, move |store, ids| store.batch_set_deadline(ids, Some(date)));
+                                            })),
+                                    )
+                                    .child(
+                                        action_chip("batch-dl-clear", IconName::X, strings.clear, false, None)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.run_batch(false, cx, |store, ids| store.batch_set_deadline(ids, None));
+                                            })),
+                                    ),
+                            ),
+                    )
+                })
                 // Priorities.
                 .child(
                     v_flex()
@@ -528,13 +567,12 @@ impl TodoView {
                                                 this.run_batch(false, cx, |store, ids| store.batch_set_list(ids, None));
                                             })),
                                     )
-                                    .children(self.active_lists().into_iter().map(|list| {
-                                        let list_id = list.id;
+                                    .children(crate::project_picker::active_project_options(&self.lists, None).into_iter().map(|opt| {
+                                        let list_id = opt.id;
                                         let all_here = !selected_tasks.is_empty() && selected_tasks.iter().all(|t| t.list_id == Some(list_id));
                                         ListItem::new(SharedString::from(format!("batch-list-{list_id}")))
                                             .height(px(28.))
-                                            .start_slot(Icon::new(IconName::List).size(IconSize::XSmall).color(Color::Muted))
-                                            .child(Label::new(list.name).size(LabelSize::Small).truncate())
+                                            .child(crate::project_picker::project_option_label(&opt, all_here, false, cx))
                                             .when(all_here, |item| item.end_slot(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Accent)))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.run_batch(false, cx, move |store, ids| store.batch_set_list(ids, Some(list_id)));

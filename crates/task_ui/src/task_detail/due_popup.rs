@@ -471,15 +471,98 @@ impl TaskDetail {
                         .into_any_element(),
                 )
             }
+            Some(DueMenu::Deadline) => {
+                let dl_month = draft.deadline_month;
+                let mut dl_grid = desktop_common::month_calendar::MonthGridConfig::single("dl", dl_month, today);
+                dl_grid.selected = draft.deadline;
+                dl_grid.other_endpoint = draft.date;
+                dl_grid.debug_prefix = Some("due-deadline");
+                dl_grid.cell_size = px(26.);
+                let ent_pick = cx.entity();
+                let dl_weeks = desktop_common::month_calendar::render_month_grid(&dl_grid, cx, move |date, _, cx| {
+                    ent_pick.update(cx, |this, cx| {
+                        this.update_draft(cx, |d| d.pick_deadline(Some(date), Local::now().date_naive()));
+                    });
+                });
+                let ent_shift = cx.entity();
+                let dl_hdr = desktop_common::month_calendar::MonthHeaderConfig::surface(
+                    dl_month,
+                    strings,
+                    "due-dl-prev",
+                    "due-dl-next",
+                );
+                let dl_quick = |id: &'static str, icon: IconName, tip: &'static str, date: NaiveDate, cx: &mut Context<Self>| {
+                    div()
+                        .id(id)
+                        .flex_1()
+                        .h(px(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.colors().element_hover))
+                        .tooltip(Tooltip::text(tip))
+                        .child(Icon::new(icon).size(IconSize::Large))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.update_draft(cx, |d| d.pick_deadline(Some(date), Local::now().date_naive()));
+                        }))
+                };
+                Some(
+                    v_flex()
+                        .gap_1p5()
+                        .pt_1()
+                        .child(
+                            h_flex()
+                                .child(dl_quick("due-dl-today", IconName::Sun, strings.today, d_today, cx))
+                                .child(dl_quick("due-dl-tomorrow", IconName::Sunrise, strings.tomorrow, d_tomorrow, cx))
+                                .child(dl_quick("due-dl-week", IconName::CalendarPlus, strings.next_week, d_week, cx))
+                                .child(dl_quick("due-dl-month", IconName::Moon, strings.next_month, d_month, cx)),
+                        )
+                        .child(div().px_1().child(desktop_common::month_calendar::render_month_header(
+                            dl_hdr,
+                            cx,
+                            move |delta, _, cx| {
+                                ent_shift.update(cx, |this, cx| {
+                                    this.update_draft(cx, |d| d.deadline_month = calendar::add_months(d.deadline_month, delta));
+                                });
+                            },
+                            None,
+                        )))
+                        .child(desktop_common::month_calendar::render_weekday_row(
+                            strings,
+                            desktop_common::month_calendar::WeekdayStyle::Narrow,
+                            false,
+                            cx,
+                        ))
+                        .child(v_flex().gap_0p5().children(dl_weeks))
+                        .when(draft.deadline.is_some(), |el| {
+                            el.child(
+                                ListItem::new("due-dl-clear")
+                                    .height(px(26.))
+                                    .child(Label::new(strings.clear_deadline).size(LabelSize::Small).color(Color::Muted))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.update_draft(cx, |d| d.pick_deadline(None, Local::now().date_naive()));
+                                    })),
+                            )
+                        })
+                        .into_any_element(),
+                )
+            }
             None => None,
         };
-        let (time_menu, tz_menu, reminder_menu, repeat_menu) = match &draft.menu {
-            Some(DueMenu::Time) => (menu, None, None, None),
-            Some(DueMenu::TimeZone) => (None, menu, None, None),
-            Some(DueMenu::Reminder | DueMenu::CustomReminder(_)) => (None, None, menu, None),
-            Some(DueMenu::Repeat | DueMenu::Custom(_)) => (None, None, None, menu),
-            None => (None, None, None, None),
+        let (time_menu, tz_menu, reminder_menu, repeat_menu, deadline_menu) = match &draft.menu {
+            Some(DueMenu::Time) => (menu, None, None, None, None),
+            Some(DueMenu::TimeZone) => (None, menu, None, None, None),
+            Some(DueMenu::Reminder | DueMenu::CustomReminder(_)) => (None, None, menu, None, None),
+            Some(DueMenu::Repeat | DueMenu::Custom(_)) => (None, None, None, menu, None),
+            Some(DueMenu::Deadline) => (None, None, None, None, menu),
+            None => (None, None, None, None, None),
         };
+        let deadline_label: SharedString = draft.deadline.map_or(strings.deadline.into(), |d| {
+            task_rows::due_label_with(d, None, today, strings, false).0.into()
+        });
+        let is_note = self.session.task.as_ref().is_some_and(|t| self.kind_preview(t) == fern_core::Kind::Note);
         let tz_label: SharedString = due_picker::short_timezone_label(draft.timezone.as_deref(), draft.is_floating, strings)
             .unwrap_or_else(|| strings.timezone_local.to_owned())
             .into();
@@ -650,7 +733,37 @@ impl TaskDetail {
             ))
             .children(reminder_menu)
             .child(row("due-repeat-row", IconName::Repeat, repeat_label, draft.repeat.is_some(), DueMenu::Repeat, cx))
-            .children(repeat_menu);
+            .children(repeat_menu)
+            .when(!is_note, |el| {
+                let conflict_msg = draft.is_after_deadline().then(|| {
+                    if draft.date.is_some() {
+                        strings.deadline_after_warning
+                    } else {
+                        strings.deadline_horizon_conflict
+                    }
+                });
+                el.child(row(
+                    "due-deadline-row",
+                    IconName::Target,
+                    deadline_label,
+                    draft.deadline.is_some(),
+                    DueMenu::Deadline,
+                    cx,
+                ))
+                .when_some(conflict_msg, |el, msg| {
+                    el.child(
+                        h_flex()
+                            .px_2()
+                            .py_1()
+                            .gap_1p5()
+                            .rounded(px(5.))
+                            .bg(theme.status().warning.opacity(0.14))
+                            .child(Icon::new(IconName::CircleAlert).size(IconSize::XSmall).color(Color::Warning))
+                            .child(Label::new(msg).size(LabelSize::XSmall).color(Color::Warning)),
+                    )
+                })
+                .children(deadline_menu)
+            });
         popover(cx)
             .w(px(260.).min(available.width.max(px(0.))))
             .max_h(available.height.max(px(0.)))
@@ -675,6 +788,177 @@ impl TaskDetail {
                     .child(button("due-clear", strings.clear, false).on_click(cx.listener(|this, _, window, cx| this.clear_due(window, cx))))
                     .child(button("due-ok", strings.ok, true).debug_selector(|| "due-popup-ok".into())
                         .on_click(cx.listener(|this, _, window, cx| this.apply_due(window, cx)))),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_deadline_popup(&self, strings: &'static Strings, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        self.render_deadline_popup_in(window.viewport_size() - gpui::size(px(16.), px(16.)), strings, cx)
+    }
+
+    pub(super) fn render_deadline_popup_in(&self, available: gpui::Size<Pixels>, strings: &'static Strings, cx: &mut Context<Self>) -> AnyElement {
+        let Some((picked, month)) = self.session.deadline_draft else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme().clone();
+        let today = Local::now().date_naive();
+        let [d_today, d_tomorrow, d_week, d_month] = due_picker::quick_dates(today, cx);
+        let task_due = self.session.task.as_ref().and_then(|t| {
+            if self.session.draft.is_some() {
+                self.due_preview(t, today).date
+            } else {
+                t.due_date
+            }
+        });
+        let task_end = self.session.task.as_ref().and_then(|t| t.end_date);
+        let task_horizon = self.session.task.as_ref().and_then(|t| {
+            if self.session.draft.is_some() {
+                self.due_preview(t, today).horizon
+            } else {
+                t.horizon
+            }
+        });
+        let conflict_warning = picked.and_then(|dl| {
+            if task_due.is_some_and(|d| d > dl) || task_end.is_some_and(|e| e > dl) {
+                Some(strings.deadline_before_due_warning)
+            } else if task_due.is_none() && task_horizon.is_some_and(|h| h.conflicts_with_deadline(dl)) {
+                Some(strings.deadline_horizon_conflict)
+            } else {
+                None
+            }
+        });
+
+        let quick = |id: &'static str, icon: IconName, tip: &'static str, date: NaiveDate, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .flex_1()
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.colors().element_hover))
+                .tooltip(Tooltip::text(tip))
+                .child(Icon::new(icon).size(IconSize::XLarge))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.session.deadline_draft = Some((Some(date), calendar::month_start(date)));
+                    cx.notify();
+                }))
+        };
+        let mut grid_cfg = desktop_common::month_calendar::MonthGridConfig::single("deadline", month, today);
+        grid_cfg.selected = picked;
+        grid_cfg.other_endpoint = task_due;
+        grid_cfg.debug_prefix = Some("deadline");
+        grid_cfg.cell_size = px(28.);
+        let entity_pick = cx.entity();
+        let weeks = desktop_common::month_calendar::render_month_grid(&grid_cfg, cx, move |date, _, cx| {
+            entity_pick.update(cx, |this, cx| {
+                this.session.deadline_draft = Some((Some(date), calendar::month_start(date)));
+                cx.notify();
+            });
+        });
+        let entity_shift = cx.entity();
+        let entity_today = cx.entity();
+        let mut header_cfg =
+            desktop_common::month_calendar::MonthHeaderConfig::surface(month, strings, "deadline-prev-month", "deadline-next-month");
+        header_cfg.today_id = Some("deadline-this-month");
+        header_cfg.today_tooltip = Some(strings.this_month);
+
+        let button = |id: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .when(primary, |el| el.bg(theme.colors().accent).hover(|s| s.opacity(0.9)))
+                .when(!primary, |el| el.border_1().border_color(theme.colors().border).hover(|s| s.bg(theme.colors().element_hover)))
+                .child(Label::new(label).size(LabelSize::Small).when(primary, |label| label.color(Color::OnAccent)))
+        };
+
+        popover(cx)
+            .debug_selector(|| "task-detail-deadline-popover".to_owned())
+            .w(px(260.).min(available.width.max(px(0.))))
+            .max_h(available.height.max(px(0.)))
+            .p_2()
+            .gap_2()
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                this.dismiss_popup(window, cx);
+            }))
+            .child(
+                h_flex()
+                    .px_1()
+                    .gap_1p5()
+                    .child(Icon::new(IconName::Target).size(IconSize::Small).color(Color::Accent))
+                    .child(Label::new(strings.deadline).size(LabelSize::Small).weight(gpui::FontWeight::MEDIUM)),
+            )
+            .child(
+                h_flex()
+                    .child(quick("deadline-quick-today", IconName::Sun, strings.today, d_today, cx))
+                    .child(quick("deadline-quick-tomorrow", IconName::Sunrise, strings.tomorrow, d_tomorrow, cx))
+                    .child(quick("deadline-quick-week", IconName::CalendarPlus, strings.next_week, d_week, cx))
+                    .child(quick("deadline-quick-month", IconName::Moon, strings.next_month, d_month, cx)),
+            )
+            .child(div().px_1().child(desktop_common::month_calendar::render_month_header(
+                header_cfg,
+                cx,
+                move |delta, _, cx| {
+                    entity_shift.update(cx, |this, cx| {
+                        if let Some((cur, m)) = this.session.deadline_draft {
+                            this.session.deadline_draft = Some((cur, calendar::add_months(m, delta)));
+                            cx.notify();
+                        }
+                    });
+                },
+                Some(Box::new(move |_, cx| {
+                    entity_today.update(cx, |this, cx| {
+                        let today = Local::now().date_naive();
+                        if let Some((cur, _)) = this.session.deadline_draft {
+                            this.session.deadline_draft = Some((cur, calendar::month_start(today)));
+                            cx.notify();
+                        }
+                    });
+                })),
+            )))
+            .child(desktop_common::month_calendar::render_weekday_row(
+                strings,
+                desktop_common::month_calendar::WeekdayStyle::Narrow,
+                false,
+                cx,
+            ))
+            .child(v_flex().gap_0p5().children(weeks))
+            .when_some(conflict_warning, |el, msg| {
+                el.child(
+                    h_flex()
+                        .px_2()
+                        .py_1()
+                        .gap_1p5()
+                        .rounded(px(5.))
+                        .bg(theme.status().warning.opacity(0.14))
+                        .child(Icon::new(IconName::CircleAlert).size(IconSize::XSmall).color(Color::Warning))
+                        .child(Label::new(msg).size(LabelSize::XSmall).color(Color::Warning)),
+                )
+            })
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .pt_1()
+                    .child(
+                        button("deadline-clear", strings.clear, false)
+                            .debug_selector(|| "deadline-popup-clear".into())
+                            .on_click(cx.listener(|this, _, window, cx| this.apply_deadline(None, window, cx))),
+                    )
+                    .child(
+                        button("deadline-ok", strings.ok, true)
+                            .debug_selector(|| "deadline-popup-ok".into())
+                            .on_click(cx.listener(move |this, _, window, cx| this.apply_deadline(picked, window, cx))),
+                    ),
             )
             .into_any_element()
     }

@@ -18,7 +18,7 @@ use crate::task_rows;
 use crate::text_input::{Cancelled, Changed, Mode, MultiLinePasted, Submitted, TextInput};
 
 const WIDTH: f32 = 560.;
-const HEIGHT: f32 = 112.;
+const HEIGHT: f32 = 138.;
 
 /// The open Quick Add window, which the shortcut brings back rather than opening another.
 struct OpenQuickAdd(AnyWindowHandle);
@@ -65,6 +65,7 @@ pub struct QuickAddWindow {
     picked_date: Option<NaiveDate>,
     date_picked_by_user: bool,
     parsed_due: Option<(NaiveDate, Option<NaiveTime>)>,
+    parsed_deadline: Option<NaiveDate>,
     parsed_horizon: Option<fern_core::Horizon>,
     parsed_repeat: bool,
     parsed_tags: Vec<String>,
@@ -139,6 +140,7 @@ impl QuickAddWindow {
             picked_date,
             date_picked_by_user: false,
             parsed_due: None,
+            parsed_deadline: None,
             parsed_horizon: None,
             parsed_repeat: false,
             parsed_tags: Vec::new(),
@@ -157,7 +159,7 @@ impl QuickAddWindow {
     fn update_parsed_due(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).text().to_owned();
         let today = Local::now().date_naive();
-        let list_names: Vec<String> = self.lists.iter().map(|l| l.name.clone()).collect();
+        let list_names = fern_core::quick_add::list_match_candidates(&self.lists);
         let recognize_horizons =
             self.preferences.features.horizons && crate::calendar::horizons_enabled(cx);
         let parsed = fern_core::parse_quick_add_with_horizons(
@@ -168,25 +170,19 @@ impl QuickAddWindow {
             recognize_horizons,
         );
         self.parsed_due = parsed.due_date.map(|d| (d, parsed.due_time));
+        self.parsed_deadline = parsed.deadline;
         self.parsed_horizon = parsed.horizon;
         self.parsed_repeat = parsed.repeat.is_some();
         self.parsed_tags = parsed.tags;
         self.parsed_priority = parsed.priority.filter(|p| *p != Priority::None);
         self.parsed_list = parsed
             .list
-            .and_then(|name| self.lists.iter().find(|l| l.name == name))
-            .map(|l| l.id);
+            .as_deref()
+            .and_then(|tok| fern_core::quick_add::resolve_list_id(tok, &self.lists));
         self.input.update(cx, |input, cx| input.set_highlights(parsed.spans, cx));
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let date = if !self.date_picked_by_user && self.parsed_horizon.is_some() {
-            None
-        } else {
-            self.picked_date
-        };
-        let priority = (self.priority != Priority::None).then_some(self.priority);
-        let list = Some(self.list_id);
         let lines: Vec<String> = if !self.batch_lines.is_empty() {
             std::mem::take(&mut self.batch_lines)
                 .into_iter()
@@ -205,6 +201,13 @@ impl QuickAddWindow {
             self.focus_input(window, cx);
             return;
         }
+        let date = if !self.date_picked_by_user && self.parsed_horizon.is_some() {
+            None
+        } else {
+            self.picked_date
+        };
+        let priority = (self.priority != Priority::None).then_some(self.priority);
+        let list = Some(self.list_id);
         if desktop_common::plugin_bus::PluginHooksGlobal::global(cx)
             .is_some_and(|hooks| hooks.is_active())
         {
@@ -373,94 +376,117 @@ impl Render for QuickAddWindow {
                     .overflow_hidden()
                     .debug_selector(|| "qa-badges".to_owned())
                     .when_some(shown_due, |el, (date, time)| {
-                        let (label, _) = task_rows::due_label(date, time, today, strings, cx);
-                        el.child(
-                            h_flex()
-                                .flex_none()
-                                .gap_1()
-                                .px_2()
-                                .h(px(22.))
-                                .rounded(px(5.))
-                                .bg(theme.colors().accent.opacity(0.12))
-                                .child(Icon::new(IconName::CalendarDays).size(IconSize::XSmall).color(Color::Accent))
-                                .when(self.parsed_repeat, |el| {
-                                    el.child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Accent))
-                                })
-                                .child(Label::new(label).size(LabelSize::XSmall).color(Color::Accent)),
-                        )
-                    })
-                    .when_some(shown_horizon, |el, horizon| {
-                        let label = crate::calendar::format_horizon_badge(horizon, strings);
-                        el.child(
-                            h_flex()
-                                .flex_none()
-                                .gap_1()
-                                .px_2()
-                                .h(px(22.))
-                                .rounded(px(5.))
-                                .bg(theme.colors().accent.opacity(0.12))
-                                .child(Icon::new(IconName::FernHorizons).size(IconSize::XSmall).color(Color::Accent))
-                                .when(self.parsed_repeat, |el| {
-                                    el.child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Accent))
-                                })
-                                .child(Label::new(label).size(LabelSize::XSmall).color(Color::Accent)),
-                        )
-                    })
-                    .children(self.parsed_tags.iter().take(3).map(|tag| {
-                        h_flex()
-                            .flex_none()
-                            .max_w(px(130.))
-                            .px_1p5()
-                            .h(px(22.))
-                            .rounded(px(5.))
-                            .bg(theme.colors().element_hover)
-                            .child(
-                                Label::new(format!("#{tag}"))
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted)
-                                    .truncate(),
+                            let (label, _) = task_rows::due_label(date, time, today, strings, cx);
+                            el.child(
+                                h_flex()
+                                    .flex_none()
+                                    .gap_1()
+                                    .px_2()
+                                    .h(px(22.))
+                                    .rounded(px(5.))
+                                    .bg(theme.colors().accent.opacity(0.12))
+                                    .child(Icon::new(IconName::CalendarDays).size(IconSize::XSmall).color(Color::Accent))
+                                    .when(self.parsed_repeat, |el| {
+                                        el.child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Accent))
+                                    })
+                                    .child(Label::new(label).size(LabelSize::XSmall).color(Color::Accent)),
                             )
-                    }))
-                    .when(batch_count > 0, |el| {
-                        el.child(
+                        })
+                        .when_some(shown_horizon, |el, horizon| {
+                            let label = crate::calendar::format_horizon_badge(horizon, strings);
+                            el.child(
+                                h_flex()
+                                    .flex_none()
+                                    .gap_1()
+                                    .px_2()
+                                    .h(px(22.))
+                                    .rounded(px(5.))
+                                    .bg(theme.colors().accent.opacity(0.12))
+                                    .child(Icon::new(IconName::FernHorizons).size(IconSize::XSmall).color(Color::Accent))
+                                    .when(self.parsed_repeat, |el| {
+                                        el.child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Accent))
+                                    })
+                                    .child(Label::new(label).size(LabelSize::XSmall).color(Color::Accent)),
+                            )
+                        })
+                        .when_some(self.parsed_deadline, |el, dl| {
+                            let (label, overdue) = task_rows::due_label(dl, None, today, strings, cx);
+                            let conflict = shown_due.is_some_and(|(d, _)| d > dl)
+                                || shown_horizon.is_some_and(|h| h.conflicts_with_deadline(dl));
+                            let (fg, bg) = if overdue {
+                                (Color::Error, theme.status().error.opacity(0.14))
+                            } else if conflict {
+                                (Color::Warning, theme.status().warning.opacity(0.14))
+                            } else {
+                                (Color::Muted, theme.colors().element_hover)
+                            };
+                            el.child(
+                                h_flex()
+                                    .flex_none()
+                                    .gap_1()
+                                    .px_2()
+                                    .h(px(22.))
+                                    .rounded(px(5.))
+                                    .bg(bg)
+                                    .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(fg))
+                                    .child(Label::new(label).size(LabelSize::XSmall).color(fg)),
+                            )
+                        })
+                        .children(self.parsed_tags.iter().take(3).map(|tag| {
                             h_flex()
-                                .id("qa-batch-pill")
                                 .flex_none()
-                                .h(px(22.))
+                                .max_w(px(130.))
                                 .px_1p5()
-                                .gap_1()
-                                .rounded(px(4.))
-                                .bg(theme.colors().accent.opacity(0.14))
+                                .h(px(22.))
+                                .rounded(px(5.))
+                                .bg(theme.colors().element_hover)
                                 .child(
-                                    Label::new(strings.batch_selected.replace("{n}", &batch_count.to_string()))
+                                    Label::new(format!("#{tag}"))
                                         .size(LabelSize::XSmall)
-                                        .color(Color::Accent),
+                                        .color(Color::Muted)
+                                        .truncate(),
                                 )
-                                .child(
-                                    IconButton::new("qa-batch-clear", IconName::X)
-                                        .size(px(16.))
-                                        .icon_size(IconSize::XSmall)
-                                        .icon_color(Color::Accent)
-                                        .tooltip(Tooltip::text(strings.clear))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.batch_lines.clear();
-                                            this.focus_input(window, cx);
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                    })
-                    .when(show_repeat_only, |el| {
-                        el.child(
-                            h_flex()
-                                .flex_none()
-                                .h(px(22.))
-                                .px_1p5()
-                                .rounded(px(4.))
-                                .bg(theme.colors().accent.opacity(0.12))
-                                .child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Accent)),
-                        )
-                    }),
+                        }))
+                        .when(batch_count > 0, |el| {
+                            el.child(
+                                h_flex()
+                                    .id("qa-batch-pill")
+                                    .flex_none()
+                                    .h(px(22.))
+                                    .px_1p5()
+                                    .gap_1()
+                                    .rounded(px(4.))
+                                    .bg(theme.colors().accent.opacity(0.14))
+                                    .child(
+                                        Label::new(strings.batch_selected.replace("{n}", &batch_count.to_string()))
+                                            .size(LabelSize::XSmall)
+                                            .color(Color::Accent),
+                                    )
+                                    .child(
+                                        IconButton::new("qa-batch-clear", IconName::X)
+                                            .size(px(16.))
+                                            .icon_size(IconSize::XSmall)
+                                            .icon_color(Color::Accent)
+                                            .tooltip(Tooltip::text(strings.clear))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.batch_lines.clear();
+                                                this.focus_input(window, cx);
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                        })
+                        .when(show_repeat_only, |el| {
+                            el.child(
+                                h_flex()
+                                    .flex_none()
+                                    .h(px(22.))
+                                    .px_1p5()
+                                    .rounded(px(4.))
+                                    .bg(theme.colors().accent.opacity(0.12))
+                                    .child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Accent)),
+                            )
+                        }),
             )
             .child(
                 h_flex()

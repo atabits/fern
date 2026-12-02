@@ -70,8 +70,11 @@ impl MatrixView {
             .copied()
             .filter(|id| !known_list_ids.contains(id))
             .map(|id| (Some(id), strings.matrix_unavailable_list.to_owned()));
+        let list_tree = fern_core::ListTree::build(&self.lists);
         let list_choices = std::iter::once((None, strings.inbox.to_owned()))
-            .chain(self.lists.iter().filter(|l| !l.archived).map(|list| (Some(list.id), list.name.clone())))
+            .chain(list_tree.flatten_active_with_depth(|_| true).into_iter().map(|(list, _)| {
+                (Some(list.id), list_tree.path_label(list.id, " / "))
+            }))
             .chain(unavailable_lists);
         for (id, name) in list_choices {
             list_chips.push(chip(

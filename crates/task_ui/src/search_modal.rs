@@ -260,8 +260,9 @@ impl SearchModal {
                 .unwrap_or_default();
             if self.filter == Filter::Tasks {
                 let week_start = crate::calendar::week_start(cx);
+                let list_tree = fern_core::ListTree::build(&self.all_lists);
                 self.tasks
-                    .retain(|task| self.task_filter.matches(task, today, week_start));
+                    .retain(|task| self.task_filter.matches_with_lists(task, today, week_start, Some(&list_tree)));
             }
             let matches = |name: &str| !task_rows::match_ranges(name, &query).is_empty();
             self.habits = self
@@ -514,11 +515,24 @@ impl SearchModal {
                         }))
                         .into_any_element(),
                 );
-                let lists = std::iter::once((None, SharedString::new_static(strings.inbox), IconName::Inbox))
-                    .chain(self.all_lists.iter().filter(|l| !l.archived).map(|l| (Some(l.id), l.name.clone().into(), IconName::List)));
-                for (list, name, icon) in lists {
+                items.push(
+                    row("search-list-inbox".into(), Some(Icon::new(IconName::Inbox)), strings.inbox.into(), draft.lists.contains(&None))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            toggle(&mut this.draft.lists, None);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+                for opt in crate::project_picker::active_project_options(&self.all_lists, None) {
+                    let list = Some(opt.id);
+                    let selected = draft.lists.contains(&list);
                     items.push(
-                        row(SharedString::from(format!("search-list-{list:?}")), Some(Icon::new(icon)), name, draft.lists.contains(&list))
+                        ListItem::new(SharedString::from(format!("search-list-{}", opt.id)))
+                            .height(px(34.))
+                            .child(crate::project_picker::project_option_label(&opt, selected, false, cx))
+                            .when(selected, |item| {
+                                item.end_slot(Icon::new(IconName::Check).size(IconSize::Small).color(Color::Accent))
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 toggle(&mut this.draft.lists, list);
                                 cx.notify();
@@ -760,7 +774,9 @@ impl SearchModal {
 
     fn is_task_read_only(&self, task: &Task) -> bool {
         task.is_deleted()
-            || task.list_id.is_some_and(|id| self.all_lists.iter().any(|l| l.id == id && l.archived))
+            || task.list_id.is_some_and(|id| {
+                fern_core::ListTree::build(&self.all_lists).is_effectively_archived(id)
+            })
     }
 
     fn finish_complete_task(
@@ -886,6 +902,7 @@ impl SearchModal {
                     .and_then(|id| list_names.get(&id).copied())
                     .map_or(SharedString::new_static(strings.inbox), |name| SharedString::from(name.to_owned()));
                 let due = task.due_date.map(|date| task_rows::due_label(date, task.due_time, today, strings, cx));
+                let deadline = task_rows::deadline_badge_with(task, today, false, task.is_closed(), strings);
                 let horizon = crate::calendar::horizons_enabled(cx)
                     .then(|| task_rows::horizon_badge(task, today, strings))
                     .flatten();
@@ -967,6 +984,20 @@ impl SearchModal {
                                                 .size(LabelSize::XSmall)
                                                 .color(Color::Custom(fg)),
                                         ),
+                                )
+                            })
+                            .when_some(deadline, |el, (label, tone, _)| {
+                                let color = match tone {
+                                    task_rows::DeadlineTone::Error => Color::Error,
+                                    task_rows::DeadlineTone::Warning => Color::Warning,
+                                    task_rows::DeadlineTone::Muted => Color::Muted,
+                                };
+                                el.child(
+                                    h_flex()
+                                        .flex_none()
+                                        .gap_0p5()
+                                        .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(color))
+                                        .child(Label::new(label).size(LabelSize::XSmall).color(color)),
                                 )
                             })
                             .child(Label::new(list_label).size(LabelSize::XSmall).color(Color::Muted)),

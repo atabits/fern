@@ -16,6 +16,7 @@ pub mod ical;
 pub mod import;
 pub mod life_clock;
 pub mod link;
+pub mod list_tree;
 pub mod lunar;
 pub mod markdown;
 pub mod matrix;
@@ -54,4 +55,5 @@ pub use store::{
     BackupEntry, FolderDropTarget, MAX_SUBTASK_DEPTH, SCHEMA_VERSION, Store, TableCounts,
     is_safe_attachment_name, list_backups,
 };
+pub use list_tree::ListTree;
 pub use task_tree::TaskTree;

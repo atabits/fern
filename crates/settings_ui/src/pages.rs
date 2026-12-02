@@ -474,7 +474,6 @@ impl SettingsWindow {
             tomorrow,
             next7,
             inbox,
-            horizons,
             summary,
             tags,
             filters,
@@ -482,13 +481,11 @@ impl SettingsWindow {
             wont_do,
             trash,
         ] = SmartList::ALL;
-        let mut top_lists = vec![all, today, tomorrow, next7, inbox];
-        if self.preferences.features.horizons {
-            top_lists.push(horizons);
-        }
-        top_lists.push(summary);
         body.child(page_title(strings.settings_pages[0]))
-            .child(page_group(surface).children(top_lists.into_iter().map(|l| row(self, l, cx))))
+            .child(
+                page_group(surface)
+                    .children([all, today, tomorrow, next7, inbox, summary].map(|l| row(self, l, cx))),
+            )
             .child(page_group(surface).children([tags, filters].map(|l| row(self, l, cx))))
             .child(
                 page_group(surface)
@@ -624,23 +621,25 @@ impl SettingsWindow {
             })
             .collect();
         let lists = &self.cached_lists;
+        let list_tree = fern_core::ListTree::build(lists);
         let default_list = self.preferences.default_list;
         let list_name = default_list
-            .and_then(|id| lists.iter().find(|l| l.id == id))
-            .map(|l| SharedString::from(l.name.clone()))
+            .filter(|id| list_tree.contains(*id))
+            .map(|id| SharedString::from(list_tree.path_label(id, " / ")))
             .unwrap_or(strings.inbox.into());
         let mut list_options: Vec<SelectOption> = vec![(
             strings.inbox.into(),
             default_list.is_none(),
             Box::new(|this, window, cx| this.update(window, cx, |p| p.default_list = None)),
         )];
-        list_options.extend(lists.iter().filter(|l| !l.archived).map(|list| {
+        list_options.extend(list_tree.flatten_active_with_depth(|_| true).into_iter().map(|(list, depth)| {
             let id = list.id;
             let pick: SelectPick = Box::new(move |this, window, cx| {
                 this.update(window, cx, |p| p.default_list = Some(id))
             });
+            let prefix = "  ".repeat(depth.min(6));
             (
-                SharedString::from(list.name.clone()),
+                SharedString::from(format!("{prefix}{}", list.name)),
                 default_list == Some(id),
                 pick,
             )
@@ -828,19 +827,34 @@ impl SettingsWindow {
         })
         .child({
             let on = self.preferences.mini_calendar;
+            let subprojects_on = self.preferences.show_subprojects_in_list;
             v_flex().child(page_title(strings.mini_calendar)).child(
-                page_group(colors.surface_background).child(
-                    h_flex()
-                        .id("mini-calendar")
-                        .h(px(ROW_HEIGHT))
-                        .px_4()
-                        .cursor_pointer()
-                        .child(div().flex_1().child(Label::new(strings.show_mini_calendar)))
-                        .child(Switch::new().toggle_state(on))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.update(window, cx, |p| p.mini_calendar = !on)
-                        })),
-                ),
+                page_group(colors.surface_background)
+                    .child(
+                        h_flex()
+                            .id("mini-calendar")
+                            .h(px(ROW_HEIGHT))
+                            .px_4()
+                            .cursor_pointer()
+                            .child(div().flex_1().child(Label::new(strings.show_mini_calendar)))
+                            .child(Switch::new().toggle_state(on))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.update(window, cx, |p| p.mini_calendar = !on)
+                            })),
+                    )
+                    .child(Divider::horizontal())
+                    .child(
+                        h_flex()
+                            .id("show-subprojects-in-list")
+                            .h(px(ROW_HEIGHT))
+                            .px_4()
+                            .cursor_pointer()
+                            .child(div().flex_1().child(Label::new(strings.show_subprojects_in_list)))
+                            .child(Switch::new().toggle_state(subprojects_on))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.update(window, cx, |p| p.show_subprojects_in_list = !subprojects_on)
+                            })),
+                    ),
             )
         })
         .into_any_element()
@@ -1317,7 +1331,6 @@ fn smart_list_label(list: SmartList, strings: &i18n::Strings) -> (IconName, &'st
         SmartList::Tomorrow => (IconName::Sunrise, strings.tomorrow),
         SmartList::Next7Days => (IconName::CalendarRange, strings.next_7_days_short),
         SmartList::Inbox => (IconName::Inbox, strings.inbox),
-        SmartList::Horizons => (IconName::FernHorizons, strings.section_horizons),
         SmartList::Summary => (IconName::FileText, strings.summary),
         SmartList::Tags => (IconName::Tag, strings.tags),
         SmartList::Filters => (IconName::Funnel, strings.filters),

@@ -308,6 +308,10 @@ impl CalendarView {
         this
     }
 
+    pub fn open_date(&mut self, day: NaiveDate, cx: &mut Context<Self>) {
+        self.select_day(day, cx);
+    }
+
     fn dismiss_transient(&mut self, _: &DismissTransient, window: &mut Window, cx: &mut Context<Self>) {
         if !self.try_dismiss_transient(window, cx) {
             cx.propagate();
@@ -507,7 +511,7 @@ impl CalendarView {
         cx.notify();
     }
 
-    /// Moves a dropped task to `date`, keeping its time of day.
+    /// Moves a dropped task to `date`, keeping its time of day. Never alters `deadline`.
     fn drop_on_day(&mut self, id: Id, date: NaiveDate, cx: &mut Context<Self>) {
         if self.is_task_read_only(id) {
             return;
@@ -523,6 +527,26 @@ impl CalendarView {
             crate::data_version::DataScope::TASKS,
             cx,
         );
+        }
+        self.reload(cx);
+    }
+
+    /// Moves a dropped deadline marker to `date` without altering `due_date`.
+    fn drop_deadline_on_day(&mut self, id: Id, date: NaiveDate, cx: &mut Context<Self>) {
+        if self.is_task_read_only(id) {
+            return;
+        }
+        if let Err(err) = self.store.set_deadline(id, Some(date)) {
+            desktop_common::logging::log_error(
+                "calendar_ui",
+                format!("failed to move the task deadline: {err:#}"),
+            );
+        } else {
+            crate::data_version::data_changed_scoped(
+                cx.entity_id(),
+                crate::data_version::DataScope::TASKS,
+                cx,
+            );
         }
         self.reload(cx);
     }

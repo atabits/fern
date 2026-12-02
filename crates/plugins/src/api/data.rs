@@ -73,7 +73,19 @@ pub(super) fn install_tasks<'js>(
                 st.require_perm(&ctx, &Permission::TasksWrite)?;
                 let json_in = js_to_json(&ctx, input).map_err(|e| throw_scrubbed(&ctx, &st, e))?;
                 let (draft, top) = parse_task_draft(&json_in).map_err(|e| throw_scrubbed(&ctx, &st, e))?;
-                let created = st.run_write(&ctx, || st.store.create_task(draft, top))?;
+                let parent_id = match json_in.get("parentId") {
+                    Some(JsonValue::String(s)) if !s.trim().is_empty() => {
+                        Some(parse_uuid(s).map_err(|e| throw_scrubbed(&ctx, &st, e))?)
+                    }
+                    Some(JsonValue::Null) | None => None,
+                    Some(JsonValue::String(_)) => None,
+                    Some(_) => {
+                        return Err(throw_scrubbed(&ctx, &st, anyhow::anyhow!("invalid parentId")));
+                    }
+                };
+                let created = st.run_write(&ctx, || {
+                    st.store.create_task_with_parent(draft, top, parent_id)
+                })?;
                 json_to_js(&ctx, &task_to_json(&created))
             })?,
         )?;
@@ -206,6 +218,53 @@ pub(super) fn install_tasks<'js>(
                     })
                     .collect();
                 json_to_js(&ctx, &JsonValue::Array(arr))
+            })?,
+        )?;
+    }
+
+    // checklists(ids) -> { [taskId]: ChecklistItem[] }
+    {
+        let st = Rc::clone(&state);
+        obj.set(
+            "checklists",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, ids_val: Value<'js>| -> rquickjs::Result<Value<'js>> {
+                st.require_perm(&ctx, &Permission::TasksRead)?;
+                let ids_json = js_to_json(&ctx, ids_val).map_err(|e| throw_scrubbed(&ctx, &st, e))?;
+                let raw_arr = ids_json
+                    .as_array()
+                    .ok_or_else(|| throw_scrubbed(&ctx, &st, anyhow::anyhow!("checklists(ids) expects an array of task IDs")))?;
+                let mut ids = Vec::with_capacity(raw_arr.len());
+                for item in raw_arr {
+                    let s = item
+                        .as_str()
+                        .ok_or_else(|| throw_scrubbed(&ctx, &st, anyhow::anyhow!("task id must be a string")))?;
+                    ids.push(parse_uuid(s).map_err(|e| throw_scrubbed(&ctx, &st, e))?);
+                }
+                let by_task = st
+                    .store
+                    .checklists_for_tasks(&ids)
+                    .map_err(|e| throw_scrubbed(&ctx, &st, e))?;
+                let mut out = Map::new();
+                for id in ids {
+                    let arr: Vec<JsonValue> = by_task
+                        .get(&id)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .map(|item| {
+                                    json!({
+                                        "id": item.id.to_string(),
+                                        "taskId": item.task_id.to_string(),
+                                        "title": item.title,
+                                        "completed": item.completed,
+                                    })
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    out.insert(id.to_string(), JsonValue::Array(arr));
+                }
+                json_to_js(&ctx, &JsonValue::Object(out))
             })?,
         )?;
     }

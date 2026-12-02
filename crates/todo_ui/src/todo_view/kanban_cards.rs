@@ -93,16 +93,31 @@ impl TodoView {
             .then(|| task.notes.lines().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_owned()))
             .flatten();
         let has_note_icon = details_line.is_none() && !task.notes.trim().is_empty();
-        let due = task.due_date.map(|date| {
-            task_rows::row_due_label(
-                date,
-                task.due_time,
-                today,
-                strings,
-                self.preferences.countdown_dates,
-                cx,
-            )
-        });
+        let deadline_badge = task_rows::deadline_badge_with(
+            task,
+            today,
+            self.preferences.countdown_dates,
+            done || task.is_wont_do(),
+            strings,
+        );
+        let merge_same_day = task.due_date.is_some()
+            && task.due_date == task.deadline
+            && task.due_time.is_none();
+        let due = (!merge_same_day)
+            .then(|| {
+                task.due_date.map(|date| {
+                    task_rows::row_due_label(
+                        date,
+                        task.due_time,
+                        today,
+                        strings,
+                        self.preferences.countdown_dates,
+                        cx,
+                    )
+                })
+            })
+            .flatten();
+        let due_tone = task_rows::overdue_due_tone(task, today);
         let horizon_badge = task_rows::horizon_badge(task, today, strings);
         let has_reminders = !task.reminders.is_empty() && !settled_done;
         let has_location = task.location.as_deref().is_some_and(|l| !l.trim().is_empty());
@@ -116,6 +131,7 @@ impl TodoView {
         });
         let has_badges_row = !task.tags.is_empty() || horizon_badge.is_some();
         let has_tips_row = due.is_some()
+            || deadline_badge.is_some()
             || has_note_icon
             || has_location
             || task.repeat.is_some()
@@ -352,7 +368,10 @@ impl TodoView {
                                         let color = if done {
                                             Color::Muted
                                         } else if overdue {
-                                            Color::Error
+                                            match due_tone {
+                                                task_rows::DeadlineTone::Warning => Color::Warning,
+                                                _ => Color::Error,
+                                            }
                                         } else {
                                             Color::Accent
                                         };
@@ -369,6 +388,32 @@ impl TodoView {
                                                     cx.stop_propagation();
                                                     this.save_preferences(|p| p.countdown_dates = !p.countdown_dates, cx);
                                                 })),
+                                        )
+                                    })
+                                    .when_some(deadline_badge, |el, (label, tone, warning)| {
+                                        let color = match tone {
+                                            task_rows::DeadlineTone::Error => Color::Error,
+                                            task_rows::DeadlineTone::Warning => Color::Warning,
+                                            task_rows::DeadlineTone::Muted => Color::Muted,
+                                        };
+                                        let dl_tip = match (warning, task.deadline) {
+                                            (Some(warn), Some(dl)) => {
+                                                format!("{}: {} · {warn}", strings.deadline, crate::calendar::format_date(dl, strings, cx))
+                                            }
+                                            (Some(warn), None) => warn.to_owned(),
+                                            (None, Some(dl)) => {
+                                                format!("{}: {}", strings.deadline, crate::calendar::format_date(dl, strings, cx))
+                                            }
+                                            (None, None) => strings.deadline.to_owned(),
+                                        };
+                                        el.child(
+                                            h_flex()
+                                                .id(SharedString::from(format!("kanban-dl-{id}")))
+                                                .gap_0p5()
+                                                .items_center()
+                                                .tooltip(Tooltip::text(dl_tip))
+                                                .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(color))
+                                                .child(Label::new(label).size(LabelSize::XSmall).color(color)),
                                         )
                                     })
                                     .when(has_note_icon, |el| {

@@ -341,18 +341,98 @@ fn local_date(ms: i64) -> Option<NaiveDate> {
     Local.timestamp_millis_opt(ms).single().map(|t| t.date_naive())
 }
 
-/// The day a task belongs to in a summary: when it was closed, or when it is due.
+/// The day a task belongs to in a summary: when it was closed, when it is scheduled, or its deadline.
 fn report_date(task: &Task) -> Option<NaiveDate> {
-    task.completed_at.or(task.wont_do_at).and_then(local_date).or(task.due_date)
+    task.completed_at
+        .or(task.wont_do_at)
+        .and_then(local_date)
+        .or(task.due_date)
+        .or(task.deadline)
+}
+
+/// Reflection counts for tasks with deadlines inside a Summary period.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeadlineStats {
+    pub total: usize,
+    pub on_time: usize,
+    pub late: usize,
+    pub open_overdue: usize,
+}
+
+/// Computes on-time vs late deadline completion stats for tasks falling inside `options.period`.
+pub fn deadline_stats(
+    tasks: &[Task],
+    options: &SummaryOptions,
+    today: NaiveDate,
+    week_start: Weekday,
+) -> DeadlineStats {
+    deadline_stats_with_lists(tasks, options, today, week_start, None)
+}
+
+/// Subtree-aware variant of [`deadline_stats`]: selecting a parent project includes its subprojects.
+pub fn deadline_stats_with_lists(
+    tasks: &[Task],
+    options: &SummaryOptions,
+    today: NaiveDate,
+    week_start: Weekday,
+    list_tree: Option<&crate::list_tree::ListTree<'_>>,
+) -> DeadlineStats {
+    let (first, last) = options.period.range(today, week_start);
+    let expanded_lists = options
+        .lists
+        .as_ref()
+        .map(|lists| match list_tree {
+            Some(tree) => tree.expand_list_ids(lists),
+            None => lists.iter().copied().collect::<HashSet<_>>(),
+        });
+    let mut stats = DeadlineStats::default();
+    for task in tasks
+        .iter()
+        .filter(|t| !t.is_deleted() && !t.is_wont_do())
+        .filter(|t| expanded_lists.as_ref().is_none_or(|lists| lists.contains(&t.list_id)))
+        .filter(|t| options.passes_more(t))
+        .filter(|t| report_date(t).is_some_and(|d| d >= first && d <= last))
+    {
+        let Some(dl) = task.deadline else { continue };
+        stats.total += 1;
+        if let Some(done_day) = task.completed_at.and_then(local_date) {
+            if done_day <= dl {
+                stats.on_time += 1;
+            } else {
+                stats.late += 1;
+            }
+        } else if dl < today {
+            stats.open_overdue += 1;
+        }
+    }
+    stats
 }
 
 /// The period's tasks, filtered and grouped.
 pub fn summarize(tasks: &[Task], options: &SummaryOptions, today: NaiveDate, week_start: Weekday) -> Vec<SummaryGroup> {
+    summarize_with_lists(tasks, options, today, week_start, None)
+}
+
+/// Subtree-aware variant of [`summarize`]: selecting a parent project includes its subprojects.
+pub fn summarize_with_lists(
+    tasks: &[Task],
+    options: &SummaryOptions,
+    today: NaiveDate,
+    week_start: Weekday,
+    list_tree: Option<&crate::list_tree::ListTree<'_>>,
+) -> Vec<SummaryGroup> {
     let (first, last) = options.period.range(today, week_start);
+    let expanded_lists = options
+        .lists
+        .as_ref()
+        .map(|lists| match list_tree {
+            Some(tree) => tree.expand_list_ids(lists),
+            None => lists.iter().copied().collect::<HashSet<_>>(),
+        });
     let mut picked: Vec<&Task> = tasks
         .iter()
         .filter(|t| !t.is_deleted())
-        .filter(|t| options.lists.as_ref().is_none_or(|lists| lists.contains(&t.list_id)))
+        .filter(|t| expanded_lists.as_ref().is_none_or(|lists| lists.contains(&t.list_id)))
         .filter(|t| options.passes_more(t))
         .filter(|t| report_date(t).is_some_and(|d| d >= first && d <= last))
         .filter(|t| match options.status {
@@ -403,12 +483,15 @@ pub fn summarize(tasks: &[Task], options: &SummaryOptions, today: NaiveDate, wee
         let mut next: Vec<Task> = tasks
             .iter()
             .filter(|t| !t.is_deleted() && !t.is_closed())
-            .filter(|t| options.lists.as_ref().is_none_or(|lists| lists.contains(&t.list_id)))
+            .filter(|t| expanded_lists.as_ref().is_none_or(|lists| lists.contains(&t.list_id)))
             .filter(|t| options.passes_more(t))
-            .filter(|t| t.due_date.is_some_and(|d| d >= first && d <= last))
+            .filter(|t| {
+                t.due_date.is_some_and(|d| d >= first && d <= last)
+                    || t.deadline.is_some_and(|d| d >= first && d <= last)
+            })
             .cloned()
             .collect();
-        next.sort_by_key(|t| (t.due_date, t.due_time));
+        next.sort_by_key(|t| (t.effective_schedule_date(), t.due_time));
         if !next.is_empty() {
             groups.push(SummaryGroup { key: GroupKey::NextPeriod, tasks: next });
         }
@@ -589,5 +672,38 @@ mod tests {
             groups.iter().map(|g| g.key.clone()).collect::<Vec<_>>(),
             [GroupKey::Tag(Some("home".into())), GroupKey::Tag(Some("work".into())), GroupKey::Tag(None)]
         );
+    }
+
+    #[test]
+    fn deadline_stats_counts_on_time_late_and_open_overdue() {
+        let store = Store::open_in_memory().unwrap();
+        let today = Local::now().date_naive();
+        let yesterday = today - Duration::days(1);
+        let tomorrow = today + Duration::days(1);
+
+        let on_time = store.add_task("Done on time").unwrap();
+        store.set_deadline(on_time.id, Some(today)).unwrap();
+        store.set_completed(on_time.id, true).unwrap();
+
+        let late = store.add_task("Done late").unwrap();
+        store.set_deadline(late.id, Some(yesterday)).unwrap();
+        store.set_completed(late.id, true).unwrap();
+
+        let missed = store.add_task("Open overdue").unwrap();
+        store.set_deadline(missed.id, Some(yesterday)).unwrap();
+
+        let upcoming = store.add_task("Open upcoming").unwrap();
+        store.set_deadline(upcoming.id, Some(tomorrow)).unwrap();
+
+        let tasks = store.tasks().unwrap();
+        let week_opts = SummaryOptions {
+            period: Period::Custom(yesterday, tomorrow),
+            ..Default::default()
+        };
+        let stats = deadline_stats(&tasks, &week_opts, today, Weekday::Mon);
+        assert_eq!(stats.total, 4);
+        assert_eq!(stats.on_time, 1);
+        assert_eq!(stats.late, 1);
+        assert_eq!(stats.open_overdue, 1);
     }
 }

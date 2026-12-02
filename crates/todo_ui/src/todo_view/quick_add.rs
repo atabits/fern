@@ -21,6 +21,8 @@ pub(super) struct AddDraft {
     pub(super) end: Option<(NaiveDate, Option<chrono::NaiveTime>)>,
     /// Horizon bucket chosen from the quick-add date picker (mutually exclusive with `date`).
     pub(super) horizon: Option<fern_core::Horizon>,
+    /// Hard external deadline chosen from the quick-add date picker (orthogonal to `date` and `horizon`).
+    pub(super) deadline: Option<NaiveDate>,
 }
 
 
@@ -37,7 +39,10 @@ impl TodoView {
             match &self.view {
                 View::Today | View::Next7Days => self.store.set_due(task.id, Some(today), None)?,
                 View::Tomorrow => self.store.set_due(task.id, Some(today + Duration::days(1)), None)?,
-                View::List(list) => self.store.set_list(task.id, Some(*list))?,
+                View::List(list) => {
+                    let target = self.active_inline_project.unwrap_or(*list);
+                    self.store.set_list(task.id, Some(target))?;
+                }
                 View::Tag(tag) if !task.tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase()) => {
                     let mut tags = task.tags.clone();
                     tags.push(tag.clone());
@@ -184,16 +189,18 @@ impl TodoView {
 
     /// Computes the structured [`fern_core::TaskDraft`] and `top` flag corresponding to `input`
     /// typed in `view` with `draft`'s picker selections (used by `beforeTaskCreate` plugin hooks).
+    #[allow(clippy::too_many_arguments)]
     fn build_hook_task_draft(
         input: &str,
         view: &View,
+        active_inline_project: Option<Id>,
         draft: &AddDraft,
         lists: &[fern_core::List],
         preferences: &fern_core::Preferences,
         today: NaiveDate,
         horizons_enabled: bool,
     ) -> (fern_core::TaskDraft, bool) {
-        let list_names: Vec<String> = lists.iter().map(|l| l.name.clone()).collect();
+        let list_names = fern_core::quick_add::list_match_candidates(lists);
         let parsed = fern_core::parse_quick_add_with_horizons(
             input,
             today,
@@ -232,7 +239,8 @@ impl TodoView {
         } else {
             (None, None)
         };
-        let reminders = if due_date.is_some() {
+        let deadline = parsed.deadline.or(draft.deadline);
+        let reminders = if due_date.is_some() || deadline.is_some() {
             match draft.reminders.as_ref().filter(|_| from_picker) {
                 Some(reminders) => reminders.clone(),
                 None => {
@@ -274,10 +282,10 @@ impl TodoView {
             .unwrap_or(fern_core::Priority::None);
         let parsed_list = parsed
             .list
-            .and_then(|name| lists.iter().find(|l| l.name == name))
-            .map(|l| l.id);
+            .as_deref()
+            .and_then(|name| fern_core::quick_add::resolve_list_id(name, lists));
         let view_list = match view {
-            View::List(id) => Some(*id),
+            View::List(id) => Some(active_inline_project.unwrap_or(*id)),
             _ => None,
         };
         let default_list = match view {
@@ -305,6 +313,7 @@ impl TodoView {
                 priority,
                 due_date,
                 due_time,
+                deadline,
                 end_date,
                 end_time,
                 repeat,
@@ -330,7 +339,7 @@ impl TodoView {
         horizons_enabled: bool,
     ) -> anyhow::Result<Task> {
         let today = Self::today();
-        let list_names: Vec<String> = self.lists.iter().map(|l| l.name.clone()).collect();
+        let list_names = fern_core::quick_add::list_match_candidates(&self.lists);
         let parsed = fern_core::parse_quick_add_with_horizons(
             input,
             today,
@@ -382,6 +391,14 @@ impl TodoView {
         } else if let Some(horizon) = chosen_horizon {
             self.store.set_horizon(task.id, Some(horizon))?;
         }
+        if let Some(deadline) = parsed.deadline.or(draft.deadline) {
+            self.store.set_deadline(task.id, Some(deadline))?;
+            if resolved_due.is_none()
+                && let Some(offset) = defaults.all_day_reminder
+            {
+                self.store.set_reminders(task.id, &[offset])?;
+            }
+        }
 
         let mut tags = parsed.tags;
         if let Some(tag) = &defaults.tag
@@ -414,10 +431,12 @@ impl TodoView {
             self.store.set_priority(task.id, priority)?;
         }
 
-        let parsed_list =
-            parsed.list.and_then(|name| self.lists.iter().find(|l| l.name == name)).map(|l| l.id);
+        let parsed_list = parsed
+            .list
+            .as_deref()
+            .and_then(|name| fern_core::quick_add::resolve_list_id(name, &self.lists));
         let view_list = match view {
-            View::List(id) => Some(*id),
+            View::List(id) => Some(self.active_inline_project.unwrap_or(*id)),
             _ => None,
         };
         // Outside the Inbox and lists, new tasks go to the default list from the Settings.
@@ -441,7 +460,7 @@ impl TodoView {
     /// Highlights what quick add recognizes in the field and shows the recognized date or horizon.
     pub(super) fn update_quick_add_hint(&mut self, cx: &mut Context<Self>) {
         let text = self.quick_add.input.read(cx).text().to_owned();
-        let list_names: Vec<String> = self.lists.iter().map(|l| l.name.clone()).collect();
+        let list_names = fern_core::quick_add::list_match_candidates(&self.lists);
         let parsed = fern_core::parse_quick_add_with_horizons(
             &text,
             Self::today(),
@@ -452,6 +471,7 @@ impl TodoView {
         let spans = parsed.spans.clone();
         self.quick_add.input.update(cx, |input, cx| input.set_highlights(spans, cx));
         self.quick_add.due = parsed.due_date.map(|date| (date, parsed.due_time));
+        self.quick_add.deadline = parsed.deadline;
         self.quick_add.horizon = if parsed.due_date.is_some() { None } else { parsed.horizon };
         self.quick_add.repeat = parsed.repeat.is_some();
         cx.notify();
@@ -467,6 +487,11 @@ impl TodoView {
         } else if let View::Tag(tag) = &self.view {
             // As the original: the tag the new task gets, "#work".
             format!("#{tag}").into()
+        } else if matches!(self.view, View::List(_))
+            && let Some(sub_id) = self.active_inline_project
+            && let Some(sub) = self.lists.iter().find(|l| l.id == sub_id)
+        {
+            strings.add_task_to.replace("{list}", &sub.name).into()
         } else if smart {
             let list = self.preferences.default_list.and_then(|id| self.lists.iter().find(|l| l.id == id)).map_or(strings.inbox.to_owned(), |l| l.name.clone());
             strings.add_task_to.replace("{list}", &list).into()
@@ -490,6 +515,7 @@ impl TodoView {
             self.quick_add.submitting_task = true;
             let raw_text = text.to_owned();
             let view = self.view.clone();
+            let active_inline_project = self.active_inline_project;
             let draft_snapshot = self.quick_add.draft.clone();
             let lists = self.lists.clone();
             let preferences = self.preferences.clone();
@@ -531,6 +557,7 @@ impl TodoView {
                 let (task_draft, default_top) = Self::build_hook_task_draft(
                     &transformed,
                     &view,
+                    active_inline_project,
                     &draft_snapshot,
                     &lists,
                     &preferences,
@@ -583,6 +610,7 @@ impl TodoView {
                                 let files = std::mem::take(&mut this.quick_add.draft.files);
                                 this.attach_draft_files(task.id, files, cx);
                                 this.quick_add.due = None;
+                                this.quick_add.deadline = None;
                                 this.quick_add.horizon = None;
                                 this.quick_add.draft = AddDraft::default();
                                 input_to_clear = Some(this.quick_add.input.clone());
@@ -609,6 +637,7 @@ impl TodoView {
                                 let files = std::mem::take(&mut this.quick_add.draft.files);
                                 this.attach_draft_files(task.id, files, cx);
                                 this.quick_add.due = None;
+                                this.quick_add.deadline = None;
                                 this.quick_add.horizon = None;
                                 this.quick_add.draft = AddDraft::default();
                                 input_to_clear = Some(this.quick_add.input.clone());
@@ -639,6 +668,7 @@ impl TodoView {
                                 let files = std::mem::take(&mut this.quick_add.draft.files);
                                 this.attach_draft_files(task.id, files, cx);
                                 this.quick_add.due = None;
+                                this.quick_add.deadline = None;
                                 this.quick_add.horizon = None;
                                 this.quick_add.draft = AddDraft::default();
                                 input_to_clear = Some(this.quick_add.input.clone());
@@ -659,6 +689,7 @@ impl TodoView {
         if self.add_task(text, cx).is_some() {
             self.quick_add.input.update(cx, |input, cx| input.clear(window, cx));
             self.quick_add.due = None;
+            self.quick_add.deadline = None;
             self.quick_add.horizon = None;
             self.quick_add.draft = AddDraft::default();
             self.reload(cx);
@@ -688,6 +719,11 @@ impl TodoView {
         self.quick_add.due.or(self.quick_add.draft.date.map(|date| (date, self.quick_add.draft.time)))
     }
 
+    /// The hard external deadline the field shows: the typed one, or the one picked in the popover.
+    pub(super) fn shown_add_deadline(&self) -> Option<NaiveDate> {
+        self.quick_add.deadline.or(self.quick_add.draft.deadline)
+    }
+
     /// The horizon the field shows when no concrete date is set.
     pub(super) fn shown_add_horizon(&self, cx: &App) -> Option<fern_core::Horizon> {
         if !crate::calendar::horizons_enabled(cx) || self.shown_add_due().is_some() {
@@ -699,7 +735,9 @@ impl TodoView {
     /// The field's calendar button, as in the original: it opens a date picker for the next task,
     /// placed under the button.
     pub(super) fn add_date_button(&self, placement: Placement, strings: &'static Strings, cx: &mut Context<Self>) -> Div {
-        let picked = self.quick_add.draft.date.is_some() || self.quick_add.draft.horizon.is_some();
+        let picked = self.quick_add.draft.date.is_some()
+            || self.quick_add.draft.horizon.is_some()
+            || self.quick_add.draft.deadline.is_some();
         let button = IconButton::new("add-date", IconName::CalendarDays)
             .size(px(24.))
             .icon_size(IconSize::Small)

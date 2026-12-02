@@ -5,14 +5,15 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{Datelike, Local, NaiveDate};
 use fern_core::{
-    Id, List, ListFolder, Preferences, SidebarSection, SmartList, Tag, View, ViewCounts,
+    Id, List, ListFolder, ListTree, Preferences, SidebarSection, SmartList, Tag, View, ViewCounts,
 };
+use fern_core::things::ProjectProgress;
 use gpui::{ClickEvent, MouseButton, Pixels, Point, ScrollHandle};
 use ui::prelude::*;
 
 use crate::calendar;
 use crate::drag::{
-    DraggedFilter, DraggedFolder, DraggedList, DraggedParentTag, DraggedSidebarSection,
+    DraggedFilter, DraggedList, DraggedParentTag, DraggedSidebarSection,
     DraggedSmartList, DraggedTag, DraggedTask,
 };
 use crate::i18n::Strings;
@@ -43,7 +44,6 @@ pub fn title(view: &View, lists: &[List], filters: &[fern_core::SmartFilter], st
         View::Tag(name) => name.clone().into(),
         View::Search(_) => strings.section_search.into(),
         View::Filter(id) => filters.iter().find(|f| f.id == *id).map(|f| f.name.clone()).unwrap_or_default().into(),
-        View::Horizons => strings.section_horizons.into(),
         View::Summary => strings.summary.into(),
         View::Day(day) => calendar::format_date(*day, strings, cx).into(),
     }
@@ -81,9 +81,13 @@ pub enum PanelChild {
     Separator,
     SectionHeading(SidebarSection),
     Hint(SidebarSection),
-    TopList(Id),
-    FolderHeader { id: Id, collapsed: bool, empty: bool },
-    SubList { id: Id, folder: Id },
+    Project {
+        id: Id,
+        parent_id: Option<Id>,
+        depth: usize,
+        has_children: bool,
+        collapsed: bool,
+    },
     ArchivedHeader,
     ArchivedList(Id),
     TopTag { name: String, is_parent: bool, collapsed: bool, pinned: bool },
@@ -97,9 +101,8 @@ pub enum PanelChild {
 #[derive(Default)]
 pub struct ListsPanelIndex {
     archived_list_ids: HashSet<Id>,
-    folder_by_id: HashMap<Id, usize>,
-    lists_by_folder: HashMap<Id, Vec<usize>>,
-    active_list_indices: Vec<usize>,
+    subtree_open_counts: HashMap<Id, usize>,
+    active_has_children: HashSet<Id>,
     archived_list_indices: Vec<usize>,
     tag_children: HashMap<String, Vec<usize>>,
     tag_family_counts: HashMap<String, usize>,
@@ -107,24 +110,22 @@ pub struct ListsPanelIndex {
 }
 
 impl ListsPanelIndex {
-    pub fn build(lists: &[List], folders: &[ListFolder], tags: &[Tag]) -> Self {
-        let mut archived_list_ids = HashSet::new();
-        let mut lists_by_folder: HashMap<Id, Vec<usize>> = HashMap::new();
-        let mut active_list_indices = Vec::with_capacity(lists.len());
+    pub fn build(lists: &[List], _folders: &[ListFolder], tags: &[Tag]) -> Self {
+        let tree = ListTree::build(lists);
+        let archived_list_ids = tree.effectively_archived_ids();
+        let mut subtree_open_counts = HashMap::with_capacity(lists.len());
+        let mut active_has_children = HashSet::new();
         let mut archived_list_indices = Vec::new();
         for (idx, list) in lists.iter().enumerate() {
             if list.archived {
-                archived_list_ids.insert(list.id);
                 archived_list_indices.push(idx);
-            } else {
-                if let Some(fid) = list.folder {
-                    lists_by_folder.entry(fid).or_default().push(idx);
+            } else if !archived_list_ids.contains(&list.id) {
+                subtree_open_counts.insert(list.id, tree.subtree_open_count(list.id));
+                if tree.has_active_children(list.id) {
+                    active_has_children.insert(list.id);
                 }
-                active_list_indices.push(idx);
             }
         }
-        let folder_by_id: HashMap<Id, usize> =
-            folders.iter().enumerate().map(|(idx, f)| (f.id, idx)).collect();
 
         let tag_names: HashSet<&str> = tags.iter().map(|t| t.name.as_str()).collect();
         let mut tag_children: HashMap<String, Vec<usize>> = HashMap::new();
@@ -153,9 +154,8 @@ impl ListsPanelIndex {
 
         Self {
             archived_list_ids,
-            folder_by_id,
-            lists_by_folder,
-            active_list_indices,
+            subtree_open_counts,
+            active_has_children,
             archived_list_indices,
             tag_children,
             tag_family_counts,
@@ -170,9 +170,12 @@ pub struct Props<'a> {
     pub lists: &'a [List],
     pub tags: &'a [Tag],
     pub strings: &'static Strings,
-    /// The folders of lists, and the ones folded up.
+    /// Legacy folders slice (kept for API compatibility; UI renders recursive `lists.parent_id` projects).
     pub folders: &'a [ListFolder],
     pub index: &'a ListsPanelIndex,
+    /// Aggregated subtree progress `(completed, total)` per project for `ProjectRing`.
+    pub project_progress: &'a HashMap<Id, ProjectProgress>,
+    /// Collapsed project IDs in the sidebar tree (persisted under `collapsed_folders`).
     pub collapsed_folders: &'a HashSet<Id>,
     /// Whether "Archived Lists" is unfolded.
     pub archived_open: bool,
@@ -251,8 +254,9 @@ pub fn render(
         lists,
         tags,
         strings,
-        folders,
+        folders: _folders,
         index,
+        project_progress,
         collapsed_folders,
         archived_open,
         collapsed_tags,
@@ -268,7 +272,6 @@ pub fn render(
     } = props;
     let shows = |list: SmartList, count: usize| preferences.visibility(list).shows(count);
     let colors = cx.theme().colors();
-    let accent = colors.accent;
     let active_drag = active_drag.filter(|_| cx.has_active_drag());
     let highlight_target = highlight_target.filter(|_| active_drag.is_some());
     let row_hover = if active_drag.is_some() {
@@ -343,7 +346,7 @@ pub fn render(
             )
             .on_click(move |_, window, cx| on_select(view.clone(), window, cx));
         let selector_id = id.clone();
-        let accepts_task_drop = !matches!(drop_view, View::All | View::Horizons | View::Summary | View::Filter(_) | View::Search(_))
+        let accepts_task_drop = !matches!(drop_view, View::All | View::Summary | View::Filter(_) | View::Search(_))
             && !matches!(drop_view, View::List(list_id) if index.archived_list_ids.contains(&list_id));
         div()
             .id(SharedString::from(format!("drop-{id}")))
@@ -396,7 +399,6 @@ pub fn render(
             View::Today => Some(SmartList::Today),
             View::Tomorrow => Some(SmartList::Tomorrow),
             View::Next7Days => Some(SmartList::Next7Days),
-            View::Horizons => Some(SmartList::Horizons),
             View::Summary => Some(SmartList::Summary),
             _ => None,
         };
@@ -455,34 +457,116 @@ pub fn render(
             .child(button)
     };
 
-    // The lists in their order; a folder sits where its first list is (empty ones last), its
-    // lists indented under it unless it is folded up, as in the original.
-    let list_entry = |list: &List, indent: bool, muted: bool| -> AnyElement {
+    // Recursive SingularityApp-style project tree: every item is a project with a colored
+    // progress ring (or emoji), clamped indentation (max 6 * 12px = 72px) + subtle vertical guide
+    // lines and compact depth badge (`·7`, `·8`) for ultra-deep branches.
+    const MAX_TREE_INDENT_DEPTH: usize = 6;
+    const TREE_INDENT_STEP: f32 = 12.0;
+    const CHEVRON_SLOT_W: f32 = 16.0;
+    const CHEVRON_RING_GAP: f32 = 4.0;
+    let any_nested = !index.active_has_children.is_empty();
+    let project_entry = |list: &List, depth: usize, has_children: bool, collapsed: bool, muted: bool| -> AnyElement {
         let id = list.id;
+        let visual_depth = depth.min(MAX_TREE_INDENT_DEPTH);
+        let indent_px = visual_depth as f32 * TREE_INDENT_STEP;
         if !muted && active_drag == Some(&ActiveDragItem::List(id)) {
-            return vacant_slot(38., indent, format!("lists-item-list-{id}"), cx);
+            return div()
+                .relative()
+                .w_full()
+                .h(px(38.))
+                .pl(px(indent_px))
+                .debug_selector(move || format!("lists-item-list-{id}"))
+                .py(px(2.))
+                .child(
+                    div()
+                        .size_full()
+                        .rounded(px(6.))
+                        .bg(colors.list_hover)
+                        .border_1()
+                        .border_color(colors.accent.opacity(0.55)),
+                )
+                .into_any_element();
         }
         let highlighted = !muted && highlight_target == Some(&HighlightTarget::List(id));
         let list_color = parse_color(list.color.as_deref());
+        let ring_color = list_color.unwrap_or(colors.accent);
+        let prog = project_progress.get(&id).copied().unwrap_or_default();
+        let display_count = if !muted && collapsed && has_children {
+            index.subtree_open_counts.get(&id).copied().unwrap_or(list.open_count)
+        } else {
+            list.open_count
+        };
+        let label_text: SharedString = if depth > MAX_TREE_INDENT_DEPTH {
+            format!("·{depth} {}", list.name).into()
+        } else {
+            list.name.clone().into()
+        };
+        let on_menu = on_panel.clone();
+        let on_start = on_panel.clone();
+        let on_toggle = on_panel.clone();
+        let fold_group = SharedString::from(format!("project-fold-{id}"));
+        let show_chevron_gutter = !muted && any_nested;
+        let ring = div()
+            .flex_none()
+            .debug_selector(move || format!("project-ring-{id}"))
+            .child(
+                ui::ProjectRing::new(ring_color)
+                    .icon(list.icon.clone())
+                    .progress(prog.completed, prog.total)
+                    .completed(list.completed_at.is_some())
+                    .size(px(15.)),
+            );
+        let leading = h_flex()
+            .flex_none()
+            .pl(px(indent_px))
+            .items_center()
+            .when(show_chevron_gutter, |el| {
+                el.gap(px(CHEVRON_RING_GAP)).child(if has_children {
+                    div()
+                        .id(fold_group.clone())
+                        .debug_selector(move || format!("project-fold-{id}"))
+                        .group(fold_group.clone())
+                        .flex_none()
+                        .size(px(CHEVRON_SLOT_W))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(colors.list_hover))
+                        .child(
+                            Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
+                                .size(IconSize::XSmall)
+                                .color(colors.list_text_muted)
+                                .group_hover_color(fold_group, colors.list_text),
+                        )
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_toggle(PanelEvent::ToggleFolder(id), window, cx);
+                        })
+                        .into_any_element()
+                } else {
+                    div().flex_none().size(px(CHEVRON_SLOT_W)).into_any_element()
+                })
+            })
+            .child(ring)
+            .into_any_element();
+
         let entry = item(
             format!("list-{id}"),
             View::List(id),
-            list.name.clone().into(),
-            match &list.icon {
-                Some(icon) => div().w(px(16.)).flex().justify_center().text_size(px(14.)).child(icon.clone()).into_any_element(),
-                None => Icon::new(IconName::List).color(colors.list_text).into_any_element(),
-            },
-            Some(list.open_count),
-            list_color,
+            label_text,
+            leading,
+            Some(display_count),
+            None,
             None,
             highlighted,
         );
-        let on_menu = on_panel.clone();
-        let on_start = on_panel.clone();
         let dragged = DraggedList { id, name: list.name.clone().into(), icon: list.icon.clone(), color: list_color };
         div()
             .id(SharedString::from(format!("list-entry-{id}")))
-            .when(indent, |el| el.pl(px(14.)))
+            .relative()
             .when(muted, |el| el.opacity(0.6))
             .when(!muted, |el| {
                 el.on_drag(dragged, move |dragged, cursor_offset, window, cx| {
@@ -504,88 +588,27 @@ pub fn render(
             .child(entry)
             .into_any_element()
     };
-    let folder_entry = |folder: &ListFolder, inside_indices: &[usize]| -> AnyElement {
-        let id = folder.id;
-        if active_drag == Some(&ActiveDragItem::Folder(id)) {
-            return vacant_slot(36., false, format!("lists-folder-{id}"), cx);
-        }
-        let highlighted = highlight_target == Some(&HighlightTarget::Folder(id));
-        let collapsed = collapsed_folders.contains(&id);
-        let inside_empty = inside_indices.is_empty();
-        let count: usize = inside_indices.iter().map(|&idx| lists[idx].open_count).sum();
-        let on_toggle = on_panel.clone();
-        let on_menu = on_panel.clone();
-        let on_start = on_panel.clone();
-        let dragged = DraggedFolder { id, name: folder.name.clone().into(), has_lists: !inside_empty };
-        div()
-            .id(SharedString::from(format!("folder-{id}")))
-            .debug_selector(move || format!("lists-folder-{id}"))
-            .relative()
-            .rounded(px(6.))
-            .when(highlighted, |el| el.bg(accent.opacity(0.18)).border_1().border_color(accent))
-            .on_drag(dragged, move |dragged, cursor_offset, window, cx| {
-                on_start(
-                    PanelEvent::StartDrag {
-                        item: ActiveDragItem::Folder(id),
-                        grab_offset_y: f32::from(cursor_offset.y).clamp(0., 36.),
-                    },
-                    window,
-                    cx,
-                );
-                cx.new(|_| dragged.clone())
-            })
-            .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                cx.stop_propagation();
-                on_menu(PanelEvent::FolderMenu(id, event.position), window, cx)
-            })
-            .child(
-                ListItem::new(SharedString::from(format!("folder-item-{id}")))
-                    .height(px(36.))
-                    .hover_color(row_hover)
-                    .selected_color(if highlighted { gpui::transparent_black() } else { colors.list_selected })
-                    .start_slot(Icon::new(if collapsed { IconName::Folder } else { IconName::FolderOpen }).color(colors.list_text))
-                    .child(Label::new(folder.name.clone()).color(colors.list_text).truncate())
-                    .end_slot(
-                        h_flex()
-                            .gap_1()
-                            .when(collapsed && count > 0, |el| el.child(Label::new(count.to_string()).size(LabelSize::Small).color(colors.list_count)))
-                            .child(Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).size(IconSize::XSmall).color(colors.list_text_muted)),
-                    )
-                    .on_click(move |_, window, cx| on_toggle(PanelEvent::ToggleFolder(id), window, cx)),
-            )
-            .into_any_element()
+
+    let list_tree = ListTree::build(lists);
+    let dragged_list_id = match active_drag {
+        Some(ActiveDragItem::List(id)) => Some(*id),
+        _ => None,
     };
     let mut list_entries: Vec<(PanelChild, AnyElement)> = Vec::new();
-    let mut shown_folders: HashSet<Id> = HashSet::new();
-    for &list_idx in &index.active_list_indices {
-        let list = &lists[list_idx];
-        match list.folder.and_then(|f| index.folder_by_id.get(&f).copied()) {
-            None => list_entries.push((PanelChild::TopList(list.id), list_entry(list, false, false))),
-            Some(folder_idx) => {
-                let folder = &folders[folder_idx];
-                if shown_folders.insert(folder.id) {
-                    let inside = index.lists_by_folder.get(&folder.id).map(Vec::as_slice).unwrap_or(&[]);
-                    let collapsed = collapsed_folders.contains(&folder.id);
-                    let folder_dragged = active_drag == Some(&ActiveDragItem::Folder(folder.id));
-                    list_entries.push((
-                        PanelChild::FolderHeader { id: folder.id, collapsed: collapsed || folder_dragged, empty: false },
-                        folder_entry(folder, inside),
-                    ));
-                    if !collapsed && !folder_dragged {
-                        list_entries.extend(inside.iter().map(|&idx| {
-                            let l = &lists[idx];
-                            (PanelChild::SubList { id: l.id, folder: folder.id }, list_entry(l, true, false))
-                        }));
-                    }
-                }
-            }
-        }
-    }
-    for folder in folders.iter().filter(|f| !shown_folders.contains(&f.id)) {
-        let collapsed = collapsed_folders.contains(&folder.id);
+    for (list, depth) in list_tree.flatten_active_with_depth(|id| {
+        !collapsed_folders.contains(&id) && dragged_list_id != Some(id)
+    }) {
+        let has_children = index.active_has_children.contains(&list.id);
+        let collapsed = collapsed_folders.contains(&list.id) || dragged_list_id == Some(list.id);
         list_entries.push((
-            PanelChild::FolderHeader { id: folder.id, collapsed, empty: true },
-            folder_entry(folder, &[]),
+            PanelChild::Project {
+                id: list.id,
+                parent_id: list.parent_id,
+                depth,
+                has_children,
+                collapsed,
+            },
+            project_entry(list, depth, has_children, collapsed, false),
         ));
     }
     if !index.archived_list_indices.is_empty() {
@@ -605,7 +628,7 @@ pub fn render(
         if archived_open {
             list_entries.extend(index.archived_list_indices.iter().map(|&idx| {
                 let l = &lists[idx];
-                (PanelChild::ArchivedList(l.id), list_entry(l, true, true))
+                (PanelChild::ArchivedList(l.id), project_entry(l, 1, false, false, true))
             }));
         }
     }
@@ -1009,13 +1032,6 @@ pub fn render(
                 strings.next_7_days_short,
                 IconName::CalendarRange,
                 Some(counts.next_7_days),
-            )),
-            SmartList::Horizons if crate::calendar::horizons_enabled(cx) && shows(SmartList::Horizons, 1) => Some(draggable_smart(
-                SmartList::Horizons,
-                View::Horizons,
-                strings.section_horizons,
-                IconName::FernHorizons,
-                None,
             )),
             SmartList::Summary if shows(SmartList::Summary, 1) => Some(draggable_smart(
                 SmartList::Summary,

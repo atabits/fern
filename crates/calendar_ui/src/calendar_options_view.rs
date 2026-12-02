@@ -250,7 +250,8 @@ impl CalendarOptionsDialog {
             .child(
                 group()
                     .child(switch("calendar-completed", strings.show_completed, o.show_completed, |o| o.show_completed = !o.show_completed, cx))
-                    .child(switch("calendar-repeats", strings.show_all_repeats, o.show_repeats, |o| o.show_repeats = !o.show_repeats, cx)),
+                    .child(switch("calendar-repeats", strings.show_all_repeats, o.show_repeats, |o| o.show_repeats = !o.show_repeats, cx))
+                    .child(switch("calendar-deadlines", strings.calendar_show_deadlines, o.show_deadlines, |o| o.show_deadlines = !o.show_deadlines, cx)),
             )
             .child(
                 group()

@@ -31,8 +31,33 @@ fn day_item_slots(height: Pixels) -> usize {
     (available / (DAY_ITEM_HEIGHT + DAY_ITEM_GAP)).floor().max(0.) as usize
 }
 
+/// Drag payload for moving a task's hard external `deadline` on the calendar without touching `due_date`.
+#[derive(Clone)]
+pub(super) struct DraggedDeadline {
+    pub(super) id: fern_core::Id,
+    pub(super) title: SharedString,
+}
+
+impl Render for DraggedDeadline {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        h_flex()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(theme.status().warning)
+            .bg(theme.colors().elevated_surface_background)
+            .shadow_md()
+            .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(Color::Warning))
+            .child(Label::new(self.title.clone()).size(LabelSize::XSmall))
+    }
+}
+
 pub(super) struct DayBuckets<'a> {
     pub(super) tasks: HashMap<NaiveDate, Vec<&'a Task>>,
+    pub(super) deadlines: HashMap<NaiveDate, Vec<&'a Task>>,
     pub(super) events: HashMap<NaiveDate, Vec<EventBar>>,
     pub(super) habits: HashMap<NaiveDate, Vec<(&'a fern_core::Habit, Option<&'a fern_core::Checkin>)>>,
     pub(super) focus: HashMap<NaiveDate, Vec<&'a fern_core::FocusSession>>,
@@ -78,9 +103,17 @@ impl CalendarView {
         cx: &App,
     ) -> DayBuckets<'a> {
         let mut tasks: HashMap<NaiveDate, Vec<&'a Task>> = HashMap::new();
+        let mut deadlines: HashMap<NaiveDate, Vec<&'a Task>> = HashMap::new();
         for task in &self.tasks {
             if task.is_deleted() || (!self.options.show_completed && task.is_completed()) {
                 continue;
+            }
+            if let Some(dl) = task.deadline
+                && self.options.shows_deadline(task, dl)
+                && (first..=last).contains(&dl)
+                && task.due_date != Some(dl)
+            {
+                deadlines.entry(dl).or_default().push(task);
             }
             let Some(due) = task.due_date else { continue };
             let end = task.end_date.unwrap_or(due).max(due);
@@ -209,6 +242,7 @@ impl CalendarView {
 
         DayBuckets {
             tasks,
+            deadlines,
             events,
             habits,
             focus,
@@ -427,17 +461,19 @@ impl CalendarView {
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
         let tasks = buckets.tasks.get(&date).map(Vec::as_slice).unwrap_or(&[]);
+        let deadlines = buckets.deadlines.get(&date).map(Vec::as_slice).unwrap_or(&[]);
         let extras = self.day_extras_from_buckets(buckets, date, today, cx);
         let events = buckets.events.get(&date).map(Vec::as_slice).unwrap_or(&[]);
-        let total = tasks.len() + events.len() + extras.len();
+        let total = tasks.len() + deadlines.len() + events.len() + extras.len();
         let visible = if total > slots.min(TASKS_PER_DAY) {
             slots.saturating_sub(1).min(TASKS_PER_DAY)
         } else {
             total
         };
         let hidden = total - visible;
-        // The subscribed calendars' events after the tasks, then the habits and the rest.
-        let event_room = visible.saturating_sub(tasks.len());
+        // Tasks, then deadline markers, then subscribed calendar events, then habits/focus/countdowns.
+        let deadline_room = visible.saturating_sub(tasks.len());
+        let event_room = deadline_room.saturating_sub(deadlines.len());
         let room = event_room.saturating_sub(events.len());
         // The first day of a month carries the month name, as in the original: "Oct 1".
         let number = if date.day() == 1 {
@@ -447,6 +483,7 @@ impl CalendarView {
         };
 
         let accent = theme.colors().accent;
+        let warning = theme.status().warning;
         let editor = self.task_editor.as_ref().filter(|editor| editor.day == Some(date));
         v_flex()
             .id(SharedString::from(format!("calendar-day-{date}")))
@@ -458,6 +495,8 @@ impl CalendarView {
             .overflow_hidden()
             .drag_over::<DraggedTask>(move |style, _, _, _| style.bg(accent.opacity(0.12)))
             .on_drop(cx.listener(move |this, dragged: &DraggedTask, _, cx| this.drop_on_day(dragged.id, date, cx)))
+            .drag_over::<DraggedDeadline>(move |style, _, _, _| style.bg(warning.opacity(0.14)))
+            .on_drop(cx.listener(move |this, dl: &DraggedDeadline, _, cx| this.drop_deadline_on_day(dl.id, date, cx)))
             .drag_over::<ResizedTask>(move |style, _, _, _| style.bg(accent.opacity(0.14)))
             .on_drop(cx.listener(move |this, resized: &ResizedTask, _, cx| this.resize_task_to_day(resized, date, cx)))
             .drag_over::<DraggedEvent>(move |style, _, _, _| style.bg(accent.opacity(0.12)))
@@ -471,44 +510,49 @@ impl CalendarView {
             .when(editor.is_some(), |el| el.bg(theme.colors().element_selected))
             .on_click(cx.listener(move |this, _, window, cx| this.open_day_task_editor(date, window, cx)))
             .child(
-                h_flex().h(px(DAY_HEADER_HEIGHT)).flex_none().px_1().child(
-                    div()
-                        .id(SharedString::from(format!("calendar-select-day-{date}")))
-                        .debug_selector(|| format!("calendar-select-day-{date}"))
-                        .min_w(px(22.))
-                        .h(px(22.))
-                        .px_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .cursor_pointer()
-                        .when(date == today, |el| el.bg(theme.colors().accent))
-                        .when(date != today && self.selected_day == Some(date), |el| {
-                            el.bg(theme.colors().element_selected)
-                        })
-                        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                            cx.stop_propagation();
-                            if event.click_count() >= 2 {
-                                this.anchor = date;
-                                this.month = calendar::month_start(date);
-                                this.selected_day = Some(date);
-                                this.set_mode(CalendarMode::Day, cx);
-                            } else {
-                                this.select_day(date, cx);
-                            }
-                        }))
-                        // As in the original, the days of the months around are muted.
-                        .child(Label::new(number).centered().weight(FontWeight::SEMIBOLD).color(
-                            if date == today {
-                                Color::OnAccent
-                            } else if self.mode == CalendarMode::Month && date.month() != self.month.month() {
-                                Color::Muted
-                            } else {
-                                Color::Default
-                            },
-                        )),
-                ),
+                h_flex()
+                    .h(px(DAY_HEADER_HEIGHT))
+                    .flex_none()
+                    .px_1()
+                    .justify_between()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("calendar-select-day-{date}")))
+                            .debug_selector(|| format!("calendar-select-day-{date}"))
+                            .min_w(px(22.))
+                            .h(px(22.))
+                            .px_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .when(date == today, |el| el.bg(theme.colors().accent))
+                            .when(date != today && self.selected_day == Some(date), |el| {
+                                el.bg(theme.colors().element_selected)
+                            })
+                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                if event.click_count() >= 2 {
+                                    this.anchor = date;
+                                    this.month = calendar::month_start(date);
+                                    this.selected_day = Some(date);
+                                    this.set_mode(CalendarMode::Day, cx);
+                                } else {
+                                    this.select_day(date, cx);
+                                }
+                            }))
+                            // As in the original, the days of the months around are muted.
+                            .child(Label::new(number).centered().weight(FontWeight::SEMIBOLD).color(
+                                if date == today {
+                                    Color::OnAccent
+                                } else if self.mode == CalendarMode::Month && date.month() != self.month.month() {
+                                    Color::Muted
+                                } else {
+                                    Color::Default
+                                },
+                            )),
+                    ),
             )
             .child(
                 v_flex()
@@ -519,6 +563,7 @@ impl CalendarView {
                     // space creates a task, including for non-task items and the more row.
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .children(tasks.iter().take(visible).map(|task| self.task_bar_with_resize(task, Some(date), true, cx)))
+                    .children(deadlines.iter().take(deadline_room).map(|task| self.deadline_bar(task, date, today, cx)))
                     .children(events.iter().take(event_room).cloned().map(|event| self.event_bar(event, date, cx)))
                     .children(extras.into_iter().take(room))
                     .when(hidden > 0 && slots > 0, |el| {
@@ -549,6 +594,80 @@ impl CalendarView {
                 el.child(PopoverAttachment::new(placement, editor.view.clone()))
             })
             .into_any_element()
+    }
+
+    /// A distinct deadline marker bar on `date`: dragging it moves only `deadline`, never `due_date`.
+    pub(super) fn deadline_bar(
+        &self,
+        task: &Task,
+        date: NaiveDate,
+        today: NaiveDate,
+        cx: &mut Context<Self>,
+    ) -> Stateful<ui::HorizontalStack> {
+        let theme = cx.theme().clone();
+        let strings = i18n::t(cx);
+        let id = task.id;
+        let done = task.is_closed();
+        let title = if task.title.trim().is_empty() {
+            strings.untitled.to_owned()
+        } else {
+            task.title.clone()
+        };
+        let (accent_color, fg) = if done {
+            (theme.colors().border, Color::Muted)
+        } else if date < today {
+            (theme.status().error, Color::Error)
+        } else if date == today || task.is_scheduled_after_deadline() {
+            (theme.status().warning, Color::Warning)
+        } else {
+            (theme.colors().text_muted, Color::Muted)
+        };
+        let tip: SharedString = format!("{}: {title}", strings.deadline).into();
+        let dragged = DraggedDeadline {
+            id,
+            title: title.clone().into(),
+        };
+        h_flex()
+            .id(SharedString::from(format!("calendar-deadline-{id}-{date}")))
+            .debug_selector(move || format!("calendar-deadline-{id}"))
+            .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
+            .h(px(18.))
+            .flex_none()
+            .gap_1()
+            .px_1()
+            .rounded(px(3.))
+            .cursor_pointer()
+            .border_1()
+            .border_color(accent_color.opacity(0.65))
+            .bg(accent_color.opacity(0.08))
+            .hover(move |s| s.bg(accent_color.opacity(0.18)))
+            .tooltip(ui::Tooltip::text(tip))
+            .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(fg))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(done, |el| el.line_through())
+                    .child(
+                        Label::new(title)
+                            .size(LabelSize::XSmall)
+                            .color(if done { Color::Muted } else { fg })
+                            .truncate(),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.open_card(id, date, cx)))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    this.open_context(id, event.position, cx);
+                    window.focus(&this.focus_handle, cx);
+                }),
+            )
+            .when(self.card == Some((id, date)), |el| {
+                let column = calendar::week_of(date, cx).iter().position(|d| *d == date).unwrap_or(0);
+                let placement = if column < 3 { Placement::RightOf } else { Placement::LeftOf };
+                el.relative().child(PopoverAttachment::new(placement, self.render_card(cx)))
+            })
     }
 
     /// A task's bar on `day`; `None` in the Year view's day card, where a click opens the task in
@@ -647,6 +766,19 @@ impl CalendarView {
                 el.on_drag(dragged.clone(), |d, _, _, cx| cx.new(|_| d.clone()))
             })
             .child(marker)
+            .when(self.options.show_deadlines && day.is_some() && task.deadline == day, |el| {
+                let today = Local::now().date_naive();
+                let dl_color = if done {
+                    Color::Muted
+                } else if day.is_some_and(|d| d < today) {
+                    Color::Error
+                } else if day == Some(today) {
+                    Color::Warning
+                } else {
+                    Color::Muted
+                };
+                el.child(Icon::new(IconName::Target).size(IconSize::XSmall).color(dl_color))
+            })
             .child(
                 div()
                     .flex_1()

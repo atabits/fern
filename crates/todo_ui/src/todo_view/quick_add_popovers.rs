@@ -112,6 +112,51 @@ impl TodoView {
                     })),
             );
         }
+        let today = Self::today();
+        let deadline_label = draft.deadline.map_or_else(
+            || strings.deadline.to_owned(),
+            |dl| task_rows::due_label(dl, None, today, strings, cx).0,
+        );
+        rows = rows.child(row(3, IconName::Target, deadline_label, draft.deadline.is_some()));
+        if open == Some(3) {
+            let [d_today, d_tomorrow, d_week, d_month] = crate::due_picker::quick_dates(today, cx);
+            rows = rows.child(
+                v_flex()
+                    .child(
+                        choice(
+                            "add-deadline-none".into(),
+                            strings.none_option.to_owned(),
+                            draft.deadline.is_none(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.quick_add.draft.deadline = None;
+                            this.quick_add.date_row = None;
+                            cx.notify();
+                        })),
+                    )
+                    .children(
+                        [
+                            ("today", strings.today, d_today),
+                            ("tomorrow", strings.tomorrow, d_tomorrow),
+                            ("week", strings.next_week, d_week),
+                            ("month", strings.next_month, d_month),
+                        ]
+                        .into_iter()
+                        .map(|(key, label, target)| {
+                            choice(
+                                SharedString::from(format!("add-deadline-{key}")),
+                                format!("{label} ({})", crate::calendar::format_day_month(target, strings, cx)),
+                                draft.deadline == Some(target),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.quick_add.draft.deadline = Some(target);
+                                this.quick_add.date_row = None;
+                                cx.notify();
+                            }))
+                        }),
+                    ),
+            );
+        }
         rows.into_any_element()
     }
 
@@ -666,6 +711,25 @@ impl TodoView {
                         .size(LabelSize::Small)
                         .color(Color::Accent)
                 }),
+            ).children(
+                self.shown_add_deadline().map(|dl| {
+                    let today = Self::today();
+                    let (label, overdue) = task_rows::due_label(dl, None, today, strings, cx);
+                    let conflict = self.shown_add_due().is_some_and(|(d, _)| d > dl)
+                        || self.shown_add_horizon(cx).is_some_and(|h| h.conflicts_with_deadline(dl));
+                    let color = if overdue {
+                        Color::Error
+                    } else if conflict {
+                        Color::Warning
+                    } else {
+                        Color::Muted
+                    };
+                    h_flex()
+                        .flex_none()
+                        .gap_1()
+                        .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(color))
+                        .child(Label::new(label).size(LabelSize::Small).color(color))
+                }),
             ))
             .child(
                 h_flex()
@@ -746,19 +810,32 @@ impl TodoView {
             Some(Some(id)) => self.lists.iter().find(|l| l.id == id).map_or(strings.inbox.to_owned(), |l| l.name.clone()),
             _ => strings.inbox.to_owned(),
         };
-        let list_items = std::iter::once((None, strings.inbox.to_owned()))
-            .chain(self.lists.iter().filter(|l| !l.archived).map(|l| (Some(l.id), l.name.clone())))
-            .map(|(id, name)| {
-                let selected = draft.list.unwrap_or(None) == id && (draft.list.is_some() || id.is_none());
-                ListItem::new(SharedString::from(format!("add-list-{}", id.map_or("inbox".to_owned(), |i| i.to_string()))))
-                    .child(Label::new(name).color(if selected { Color::Accent } else { Color::Default }).truncate())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.quick_add.draft.list = Some(id);
-                        this.quick_add.menu_open = false;
-                        cx.notify();
-                    }))
-            })
-            .collect::<Vec<_>>();
+        let inbox_selected = draft.list.unwrap_or(None).is_none();
+        let mut list_items = vec![
+            ListItem::new("add-list-inbox")
+                .start_slot(Icon::new(IconName::Inbox).size(IconSize::XSmall).color(if inbox_selected { Color::Accent } else { Color::Muted }))
+                .child(Label::new(strings.inbox).color(if inbox_selected { Color::Accent } else { Color::Default }).truncate())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.quick_add.draft.list = Some(None);
+                    this.quick_add.menu_open = false;
+                    cx.notify();
+                })),
+        ];
+        list_items.extend(
+            crate::project_picker::active_project_options(&self.lists, None)
+                .into_iter()
+                .map(|opt| {
+                    let id = opt.id;
+                    let selected = draft.list == Some(Some(id));
+                    ListItem::new(SharedString::from(format!("add-list-{id}")))
+                        .child(crate::project_picker::project_option_label(&opt, selected, false, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.quick_add.draft.list = Some(Some(id));
+                            this.quick_add.menu_open = false;
+                            cx.notify();
+                        }))
+                }),
+        );
         // As the original's: 181 px wide (wider when a label needs it), a row every 34 px, no line under the flags.
         let list_bounds = std::rc::Rc::new(std::cell::Cell::new(None::<gpui::Bounds<Pixels>>));
         let list_bounds_out = list_bounds.clone();

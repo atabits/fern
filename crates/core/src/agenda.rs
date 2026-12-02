@@ -17,6 +17,8 @@ pub struct AgendaItem {
     pub repeats: bool,
     /// A countdown rather than a task; `task` is then the countdown's id.
     pub countdown: bool,
+    /// A deadline marker entry for a task whose hard deadline falls on this day.
+    pub is_deadline: bool,
     /// A countdown's own color, a hex color.
     pub color: Option<String>,
     /// A countdown's icon (an emoji) and kind, which the agenda shows in its round badge.
@@ -47,6 +49,27 @@ pub fn agenda_with_holidays(
 ) -> Vec<(NaiveDate, Vec<AgendaItem>)> {
     let mut entries: Vec<(NaiveDate, AgendaItem)> = Vec::new();
     for task in tasks.iter().filter(|t| !t.is_closed() && !t.is_deleted()) {
+        if let Some(dl) = task.deadline
+            && dl >= from
+            && dl <= until
+            && task.due_date != Some(dl)
+        {
+            entries.push((
+                dl,
+                AgendaItem {
+                    task: task.id,
+                    title: task.title.clone(),
+                    time: None,
+                    priority: task.priority,
+                    repeats: false,
+                    countdown: false,
+                    is_deadline: true,
+                    color: None,
+                    icon: None,
+                    kind: None,
+                },
+            ));
+        }
         let Some(mut date) = task.due_date else { continue };
         let item = AgendaItem {
             task: task.id,
@@ -55,6 +78,7 @@ pub fn agenda_with_holidays(
             priority: task.priority,
             repeats: task.repeat.is_some(),
             countdown: false,
+            is_deadline: false,
             color: None,
             icon: None,
             kind: None,
@@ -89,6 +113,7 @@ pub fn agenda_with_holidays(
             priority: Priority::None,
             repeats: false,
             countdown: true,
+            is_deadline: false,
             color: countdown.color.clone(),
             icon: countdown.icon.clone(),
             kind: Some(countdown.kind),
@@ -185,5 +210,32 @@ mod tests {
         assert_eq!(rent.iter().map(|(date, _)| *date).collect::<Vec<_>>(), [d(11, 13), d(12, 13)]);
         assert_eq!(days[0].1[0].color.as_deref(), Some("#ff6b6b"));
         assert_eq!(days[1].1[0].kind, Some(CountdownKind::Holiday), "the badge knows the kind");
+    }
+
+    #[test]
+    fn deadline_markers_appear_when_distinct_from_due_date() -> anyhow::Result<()> {
+        let store = Store::open_in_memory()?;
+        let split = store.add_task("Split task")?;
+        store.set_due(split.id, Some(d(10, 20)), None)?;
+        store.set_deadline(split.id, Some(d(10, 24)))?;
+
+        let same_day = store.add_task("Same day")?;
+        store.set_due(same_day.id, Some(d(10, 21)), None)?;
+        store.set_deadline(same_day.id, Some(d(10, 21)))?;
+
+        let dl_only = store.add_task("Deadline only")?;
+        store.set_deadline(dl_only.id, Some(d(10, 22)))?;
+
+        let days = agenda(&store.tasks()?, &[], d(10, 18), d(10, 30));
+        let by_day: std::collections::BTreeMap<NaiveDate, Vec<(String, bool)>> = days
+            .into_iter()
+            .map(|(date, items)| (date, items.into_iter().map(|i| (i.title, i.is_deadline)).collect()))
+            .collect();
+
+        assert_eq!(by_day[&d(10, 20)], [("Split task".to_owned(), false)]);
+        assert_eq!(by_day[&d(10, 21)], [("Same day".to_owned(), false)], "same-day due & deadline is not duplicated");
+        assert_eq!(by_day[&d(10, 22)], [("Deadline only".to_owned(), true)]);
+        assert_eq!(by_day[&d(10, 24)], [("Split task".to_owned(), true)]);
+        Ok(())
     }
 }

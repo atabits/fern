@@ -40,6 +40,7 @@ declare module "fern" {
     title: string;
     notes?: string;
     listId?: string | null;
+    parentId?: string | null;
     sectionId?: string | null;
     kind?: TaskKind;
     priority?: Priority;
@@ -76,6 +77,7 @@ declare module "fern" {
     tag?: string;
     completed?: boolean;
     includeDeleted?: boolean;
+    modifiedAfter?: number;
     search?: string;
   }
 
@@ -86,6 +88,7 @@ declare module "fern" {
     openCount: number;
     icon: string | null;
     folderId: string | null;
+    parentId: string | null;
     kind: TaskKind;
     inSmartLists: boolean;
     archived: boolean;
@@ -99,6 +102,7 @@ declare module "fern" {
     color?: string | null;
     icon?: string | null;
     folderId?: string | null;
+    parentId?: string | null;
     kind?: TaskKind;
     inSmartLists?: boolean;
     notes?: string;
@@ -170,6 +174,7 @@ declare module "fern" {
     subtasks(id: string): Task[];
     addSubtask(parentId: string, title: string): Task;
     checklist(id: string): Array<{ id: string; taskId: string; title: string; completed: boolean }>;
+    checklists(ids: string[]): Record<string, Array<{ id: string; taskId: string; title: string; completed: boolean }>>;
   };
 
   export const lists: {

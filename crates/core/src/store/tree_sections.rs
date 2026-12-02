@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use anyhow::{Context as _, Result};
 use rusqlite::{OptionalExtension, params};
@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::model::{Id, Kind, Priority, ScheduleBucket, Task};
 
-use super::{MAX_SUBTASK_DEPTH, SortTable, Store, now_ms, parse_uuid, task_from_row};
+use super::{SortTable, Store, now_ms, parse_uuid, task_from_row};
 
 const SELECT_SUBTASKS_SQL: &str = concat!(
     "SELECT ",
@@ -97,7 +97,6 @@ impl Store {
             let parent_task = self.task(parent)?.ok_or_else(|| anyhow::anyhow!("parent task not found"))?;
             anyhow::ensure!(!parent_task.is_deleted(), "trashed tasks cannot have subtasks");
             anyhow::ensure!(parent_task.kind != Kind::Note, "notes cannot have subtasks");
-            anyhow::ensure!(self.task_depth(parent)? < MAX_SUBTASK_DEPTH, "maximum subtask nesting depth reached");
             let task = Task {
                 id: Uuid::now_v7(),
                 list_id: parent_task.list_id,
@@ -130,6 +129,7 @@ impl Store {
                 start_date: None,
                 schedule_bucket: ScheduleBucket::None,
                 horizon: None,
+                deadline: None,
                 created_at: now_ms(),
             };
             self.conn.execute(
@@ -316,7 +316,7 @@ impl Store {
                  FROM tasks p
                  JOIN anc ON p.id = anc.id
                  WHERE p.parent_id IS NOT NULL
-                   AND anc.depth < 64
+                   AND anc.depth < 1024
                    AND instr(anc.path, ',' || p.parent_id || ',') = 0
              )
              SELECT id FROM anc ORDER BY depth",
@@ -330,7 +330,7 @@ impl Store {
         Ok(ids)
     }
 
-    /// Nesting depth of `id` (`0` for a top-level task, up to `MAX_SUBTASK_DEPTH`).
+    /// Nesting depth of `id` (`0` for a top-level task, unlimited depth).
     pub fn task_depth(&self, id: Id) -> Result<usize> {
         Ok(self.ancestors(id)?.len())
     }
@@ -340,13 +340,11 @@ impl Store {
         self.set_parent(id, None)
     }
 
-    /// "Link Parent Task": makes a task a subtask of `parent`, moving it (and its descendants,
-    /// including any flattened onto `parent` at `MAX_SUBTASK_DEPTH`) to the parent's list and
-    /// section and clamping any descendants that exceed `MAX_SUBTASK_DEPTH`.
+    /// "Link Parent Task": makes a task a subtask of `parent`, moving it and all of its
+    /// descendants to the parent's list and section and inheriting closed state if closed.
     pub fn link_parent(&self, id: Id, parent: Id) -> Result<()> {
         self.in_tx(|| {
             let parent_task = self.task(parent)?.context("parent task not found")?;
-            // Capture the full subtree BEFORE `set_parent` flattens deep descendants onto `parent`.
             let subtree: Vec<Id> = std::iter::once(id).chain(self.descendants(id)?).collect();
             self.set_parent(id, Some(parent))?;
             let list = parent_task.list_id.map(|l| l.to_string());
@@ -379,8 +377,7 @@ impl Store {
     }
 
     /// Makes the task a subtask of `parent`, or a top-level task for `None`.
-    /// Notes cannot be nested or hold subtasks, and descendants beyond `MAX_SUBTASK_DEPTH`
-    /// are flattened onto level `MAX_SUBTASK_DEPTH`.
+    /// Notes cannot be nested or hold subtasks; subtask nesting depth is unlimited.
     pub fn set_parent(&self, id: Id, parent: Option<Id>) -> Result<()> {
         self.in_tx(|| {
             if let Some(parent) = parent {
@@ -393,70 +390,11 @@ impl Store {
                     parent != id && !ancestors.contains(&id),
                     "a task cannot be nested inside itself"
                 );
-                let parent_depth = ancestors.len();
-                anyhow::ensure!(parent_depth < MAX_SUBTASK_DEPTH, "maximum subtask nesting depth reached");
                 self.update(id, "parent_id", Some(parent.to_string()))?;
-                self.flatten_subtask_depth(id, parent_depth + 1, parent)?;
                 return Ok(());
             }
             self.update(id, "parent_id", None::<String>)
         })
-    }
-
-    /// Flattens any descendants of `root` (currently at `root_depth`, child of `root_parent`)
-    /// whose depth would exceed `MAX_SUBTASK_DEPTH` onto `MAX_SUBTASK_DEPTH`.
-    fn flatten_subtask_depth(&self, root: Id, root_depth: usize, root_parent: Id) -> Result<()> {
-        let mut stack: Vec<(Id, usize, Option<Id>)> = vec![(
-            root,
-            root_depth,
-            if root_depth == MAX_SUBTASK_DEPTH {
-                Some(root_parent)
-            } else if root_depth == MAX_SUBTASK_DEPTH - 1 {
-                Some(root)
-            } else {
-                None
-            },
-        )];
-        let mut reparents: Vec<(Id, Id)> = Vec::new();
-        let mut seen = HashSet::from([root]);
-        while let Some((node, depth, cap_parent)) = stack.pop() {
-            let mut stmt = self.conn.prepare_cached("SELECT id FROM tasks WHERE parent_id = ?1")?;
-            let children: Vec<Id> = stmt
-                .query_map([node.to_string()], |row| {
-                    let raw: String = row.get(0)?;
-                    parse_uuid(&raw, 0)
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            for child in children {
-                if !seen.insert(child) {
-                    continue;
-                }
-                let child_depth = depth + 1;
-                if child_depth > MAX_SUBTASK_DEPTH {
-                    if let Some(target_parent) = cap_parent {
-                        reparents.push((child, target_parent));
-                    }
-                    stack.push((child, child_depth, cap_parent));
-                } else {
-                    let next_cap = if child_depth == MAX_SUBTASK_DEPTH - 1 {
-                        Some(child)
-                    } else {
-                        cap_parent
-                    };
-                    stack.push((child, child_depth, next_cap));
-                }
-            }
-        }
-        if !reparents.is_empty() {
-            self.in_tx(|| {
-                let mut stmt = self.conn.prepare_cached("UPDATE tasks SET parent_id = ?2 WHERE id = ?1")?;
-                for (child, target_parent) in reparents {
-                    stmt.execute(params![child.to_string(), target_parent.to_string()])?;
-                }
-                Ok(())
-            })?;
-        }
-        Ok(())
     }
 
     /// Moves `id` to `new_parent` (nesting or unnesting) and optionally positions it relative to

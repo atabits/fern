@@ -9,17 +9,18 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use uuid::Uuid;
 
 use crate::horizon::Horizon;
+use crate::list_tree::ListTree;
 use crate::model::{Id, Kind, Priority, ScheduleBucket, Task, View, ViewCounts};
 
-/// Maximum nesting depth for subtasks (`0..=4`, i.e. 5 levels total).
-pub const MAX_SUBTASK_DEPTH: usize = 4;
+/// Subtask nesting depth is unlimited (kept as `usize::MAX` for API compatibility).
+pub const MAX_SUBTASK_DEPTH: usize = usize::MAX;
 
 macro_rules! task_columns {
     () => {
         "id, parent_id, kind, title, notes, priority, due_date, due_time, \
          completed_at, created_at, list_id, deleted_at, repeat, wont_do_at, reminders, end_date, end_time, modified_at, \
          pinned_at, section_id, estimate, in_progress_at, location, timezone, is_floating, snoozed_until, constant_reminder, \
-         start_date, schedule_bucket, horizon"
+         start_date, schedule_bucket, horizon, deadline"
     };
 }
 
@@ -227,6 +228,51 @@ impl Store {
         Ok(tasks)
     }
 
+    /// SQL-filtered tasks query that only loads and hydrates matching rows from SQLite.
+    pub fn tasks_filtered(
+        &self,
+        include_deleted: bool,
+        completed: Option<bool>,
+        list_id: Option<Id>,
+        modified_after: Option<i64>,
+    ) -> Result<Vec<Task>> {
+        let mut sql = String::from(concat!("SELECT ", task_columns!(), " FROM tasks"));
+        let mut clauses: Vec<&'static str> = Vec::new();
+        let mut bound: Vec<rusqlite::types::Value> = Vec::new();
+
+        if !include_deleted {
+            clauses.push("deleted_at IS NULL");
+        }
+        if let Some(is_done) = completed {
+            clauses.push(if is_done {
+                "completed_at IS NOT NULL"
+            } else {
+                "completed_at IS NULL"
+            });
+        }
+        if let Some(lid) = list_id {
+            clauses.push("list_id = ?");
+            bound.push(rusqlite::types::Value::Text(lid.to_string()));
+        }
+        if let Some(ts) = modified_after {
+            clauses.push("COALESCE(modified_at, created_at) >= ?");
+            bound.push(rusqlite::types::Value::Integer(ts));
+        }
+
+        if !clauses.is_empty() {
+            sql.push_str(" WHERE ");
+            sql.push_str(&clauses.join(" AND "));
+        }
+        sql.push_str(" ORDER BY completed_at IS NOT NULL, completed_at DESC, sort_order, rowid DESC");
+
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut tasks: Vec<Task> = stmt
+            .query_map(rusqlite::params_from_iter(bound), task_from_row)?
+            .collect::<Result<_, _>>()?;
+        self.hydrate_tasks(&mut tasks)?;
+        Ok(tasks)
+    }
+
     /// Hydrates tags and checklist progress for a slice of tasks, querying only matched IDs.
     pub(super) fn hydrate_tasks(&self, tasks: &mut [Task]) -> Result<()> {
         match tasks {
@@ -299,13 +345,34 @@ impl Store {
         if let View::Filter(id) = view {
             let filter = self.filters()?.into_iter().find(|f| f.id == *id).context("filter not found")?;
             let week_start = self.preferences()?.week_start;
-            return Ok(tasks.into_iter().filter(|task| filter.matches(task, today, week_start)).collect());
+            let lists = self.lists()?;
+            let tree = ListTree::build(&lists);
+            return Ok(tasks
+                .into_iter()
+                .filter(|task| filter.matches_with_lists(task, today, week_start, Some(&tree)))
+                .collect());
         }
         if let View::Tag(tag) = view {
             let family = self.tag_family(tag)?;
             return Ok(tasks
                 .into_iter()
                 .filter(|task| matches_tag_family(task, &family))
+                .collect());
+        }
+        if let View::List(id) = view {
+            let include_subprojects = self.preferences()?.show_subprojects_in_list;
+            let allowed: HashSet<Id> = if include_subprojects {
+                self.active_list_subtree_ids(*id)?
+            } else {
+                HashSet::from([*id])
+            };
+            return Ok(tasks
+                .into_iter()
+                .filter(|task| {
+                    !task.is_deleted()
+                        && !task.is_wont_do()
+                        && task.list_id.is_some_and(|lid| allowed.contains(&lid))
+                })
                 .collect());
         }
         let hidden = if is_smart(view) { self.hidden_lists()? } else { HashSet::new() };
@@ -322,13 +389,18 @@ impl Store {
                         .is_some_and(|at| at.with_timezone(&chrono::Local).date_naive() == today);
                     match view {
                         View::Today => {
-                            return task.due_date == Some(today) || completed_today;
+                            return task.due_date == Some(today)
+                                || task.deadline == Some(today)
+                                || completed_today;
                         }
                         View::Tomorrow => {
-                            return task.due_date == Some(today + Duration::days(1));
+                            let tomorrow = today + Duration::days(1);
+                            return task.due_date == Some(tomorrow)
+                                || (task.due_date.is_none() && task.deadline == Some(tomorrow));
                         }
                         View::Next7Days => {
                             return task.due_date.is_some_and(|d| d >= today && d < today + Duration::days(7))
+                                || task.deadline.is_some_and(|d| d >= today && d < today + Duration::days(7))
                                 || task.horizon.is_some_and(|h| {
                                     matches!(h, Horizon::Week { .. }) && h == Horizon::current_week(today)
                                 })
@@ -365,22 +437,22 @@ impl Store {
                 continue;
             }
             counts.all += 1;
-            if let Some(due) = task.due_date {
-                if due < tomorrow {
-                    counts.today += 1;
-                }
-                if due == tomorrow {
-                    counts.tomorrow += 1;
-                }
-                if due < next_7_end {
-                    counts.next_7_days += 1;
-                    continue;
-                }
+            let in_today = task.due_date.is_some_and(|d| d < tomorrow)
+                || task.deadline.is_some_and(|d| d < tomorrow);
+            if in_today {
+                counts.today += 1;
             }
-            if task
-                .horizon
-                .is_some_and(|h| matches!(h, Horizon::Week { .. }) && h <= current_week)
-            {
+            let in_tomorrow = task.due_date == Some(tomorrow)
+                || (task.due_date.is_none() && task.deadline == Some(tomorrow));
+            if in_tomorrow {
+                counts.tomorrow += 1;
+            }
+            let in_next7 = task.due_date.is_some_and(|d| d < next_7_end)
+                || task.deadline.is_some_and(|d| d < next_7_end)
+                || task
+                    .horizon
+                    .is_some_and(|h| matches!(h, Horizon::Week { .. }) && h <= current_week);
+            if in_next7 {
                 counts.next_7_days += 1;
             }
         }
@@ -416,23 +488,54 @@ impl Store {
         Ok(tasks)
     }
 
-    /// "List Activities": what happened to the tasks of a list (`None` is the inbox), newest
-    /// first, with each task's id and title.
+    /// "List Activities": what happened to the tasks of a project and its subprojects (`None` is
+    /// the inbox), newest first, with each task's id and title.
     pub fn list_activity(&self, list: Option<Id>, limit: usize) -> Result<Vec<(crate::model::Activity, Id, String)>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT a.at, a.kind, t.id, t.title FROM task_activity a JOIN tasks t ON t.id = a.task_id
-             WHERE t.list_id IS ?1 ORDER BY a.at DESC, a.rowid DESC LIMIT ?2",
-        )?;
-        let rows = stmt
-            .query_map(params![list.map(|l| l.to_string()), limit as i64], |row| {
-                Ok((
-                    crate::model::Activity { at: row.get(0)?, kind: row.get(1)? },
-                    parse_uuid(&row.get::<_, String>(2)?, 2)?,
-                    row.get(3)?,
-                ))
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(rows)
+        match list {
+            None => {
+                let mut stmt = self.conn.prepare_cached(
+                    "SELECT a.at, a.kind, t.id, t.title FROM task_activity a JOIN tasks t ON t.id = a.task_id
+                     WHERE t.list_id IS NULL ORDER BY a.at DESC, a.rowid DESC LIMIT ?1",
+                )?;
+                let rows = stmt
+                    .query_map([limit as i64], |row| {
+                        Ok((
+                            crate::model::Activity { at: row.get(0)?, kind: row.get(1)? },
+                            parse_uuid(&row.get::<_, String>(2)?, 2)?,
+                            row.get(3)?,
+                        ))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                Ok(rows)
+            }
+            Some(root_id) => {
+                let ids: Vec<String> = self
+                    .list_subtree_ids(root_id)?
+                    .into_iter()
+                    .map(|id| id.to_string())
+                    .collect();
+                let placeholders: Vec<String> = (1..=ids.len()).map(|i| format!("?{i}")).collect();
+                let limit_param = ids.len() + 1;
+                let sql = format!(
+                    "SELECT a.at, a.kind, t.id, t.title FROM task_activity a JOIN tasks t ON t.id = a.task_id
+                     WHERE t.list_id IN ({}) ORDER BY a.at DESC, a.rowid DESC LIMIT ?{limit_param}",
+                    placeholders.join(", "),
+                );
+                let mut stmt = self.conn.prepare(&sql)?;
+                let mut bind: Vec<rusqlite::types::Value> = ids.into_iter().map(Into::into).collect();
+                bind.push((limit as i64).into());
+                let rows = stmt
+                    .query_map(rusqlite::params_from_iter(bind), |row| {
+                        Ok((
+                            crate::model::Activity { at: row.get(0)?, kind: row.get(1)? },
+                            parse_uuid(&row.get::<_, String>(2)?, 2)?,
+                            row.get(3)?,
+                        ))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                Ok(rows)
+            }
+        }
     }
 
     /// A task's activity, oldest first.
@@ -486,17 +589,22 @@ fn matches_view(task: &Task, view: &View, today: NaiveDate) -> bool {
         return false;
     }
     let due_before = |days: i64| task.due_date.is_some_and(|due| due < today + Duration::days(days));
+    let deadline_before = |days: i64| task.deadline.is_some_and(|dl| dl < today + Duration::days(days));
     match view {
         View::Inbox => task.list_id.is_none(),
         View::All => true,
         View::List(id) => task.list_id == Some(*id),
-        View::Today => !task.is_completed() && due_before(1),
+        View::Today => !task.is_completed() && (due_before(1) || deadline_before(1)),
         View::Tomorrow => {
-            !task.is_completed() && task.due_date == Some(today + Duration::days(1))
+            let tomorrow = today + Duration::days(1);
+            !task.is_completed()
+                && (task.due_date == Some(tomorrow)
+                    || (task.due_date.is_none() && task.deadline == Some(tomorrow)))
         }
         View::Next7Days => {
             !task.is_completed()
                 && (due_before(7)
+                    || deadline_before(7)
                     || task.horizon.is_some_and(|h| {
                         matches!(h, Horizon::Week { .. }) && h <= Horizon::current_week(today)
                     }))
@@ -506,8 +614,8 @@ fn matches_view(task: &Task, view: &View, today: NaiveDate) -> bool {
         View::Trash => true,
         View::Tag(tag) => task.tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase()),
         // Filters are matched in `Store::tasks_in`, which knows their conditions.
-        View::Filter(_) | View::Horizons | View::Summary => false,
-        View::Day(day) => task.due_date == Some(*day),
+        View::Filter(_) | View::Summary => false,
+        View::Day(day) => task.due_date == Some(*day) || task.deadline == Some(*day),
         View::Search(query) => {
             let query = query.trim().to_lowercase();
             !query.is_empty()
@@ -562,6 +670,7 @@ pub(super) fn task_from_row(row: &Row) -> rusqlite::Result<Task> {
         start_date: row.get::<_, Option<String>>(27)?.and_then(|d| NaiveDate::parse_from_str(&d, DATE_FORMAT).ok()),
         schedule_bucket: ScheduleBucket::parse(&row.get::<_, String>(28)?),
         horizon: row.get::<_, Option<String>>(29)?.and_then(|h| Horizon::parse(&h)),
+        deadline: row.get::<_, Option<String>>(30)?.and_then(|d| NaiveDate::parse_from_str(&d, DATE_FORMAT).ok()),
     })
 }
 

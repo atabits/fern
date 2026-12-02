@@ -70,7 +70,13 @@ impl FocusView {
             self.store.focus_timers(false).unwrap_or_default()
         };
         PickerCache {
-            lists: self.stats_data.lists.iter().filter(|l| !l.archived).cloned().collect(),
+            lists: {
+                let tree = fern_core::ListTree::build(&self.stats_data.lists);
+                tree.flatten_active_with_depth(|_| true)
+                    .into_iter()
+                    .map(|(l, _)| l.clone())
+                    .collect()
+            },
             tasks,
             timers,
             habits: self
@@ -173,7 +179,18 @@ impl FocusView {
             (View::Inbox, SharedString::new_static(strings.inbox)),
         ]
         .into_iter()
-        .chain(picker.cache.lists.iter().map(|l| (View::List(l.id), l.name.clone().into())))
+        .chain({
+            let tree = fern_core::ListTree::build(&picker.cache.lists);
+            tree.flatten_active_with_depth(|_| true)
+                .into_iter()
+                .map(move |(l, depth)| {
+                    (
+                        View::List(l.id),
+                        SharedString::from(format!("{}{}", "  ".repeat(depth.min(6)), l.name)),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
         .collect();
         let view_name = views.iter().find(|(v, _)| *v == self.picker_view).map_or(SharedString::new_static(strings.today), |(_, n)| n.clone());
         match self.picker_tab {

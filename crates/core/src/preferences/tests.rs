@@ -310,50 +310,40 @@ fn life_clock_feature_and_rail_section_roundtrip_and_compat() -> Result<()> {
 }
 
 #[test]
-fn horizons_feature_and_smart_list_roundtrip_and_compat() -> Result<()> {
+fn horizons_feature_and_rail_section_roundtrip_and_compat() -> Result<()> {
     let store = Store::open_in_memory()?;
 
-    // SmartList::Horizons sits right before SmartList::Summary in both ALL and TOP_DRAGGABLE.
-    let all_h = SmartList::ALL.iter().position(|s| *s == SmartList::Horizons);
-    let all_s = SmartList::ALL.iter().position(|s| *s == SmartList::Summary);
-    assert_eq!(all_s, all_h.map(|i| i + 1));
-    let top_h = SmartList::TOP_DRAGGABLE.iter().position(|s| *s == SmartList::Horizons);
-    let top_s = SmartList::TOP_DRAGGABLE.iter().position(|s| *s == SmartList::Summary);
-    assert_eq!(top_s, top_h.map(|i| i + 1));
-    assert_eq!(SmartList::Horizons.code(), "horizons");
-    assert_eq!(SmartList::from_code("horizons"), Some(SmartList::Horizons));
-    assert_eq!(SmartList::Horizons.options(), &[Visibility::Show, Visibility::Hide]);
-    // No duplicate RailSection::Horizons in the navigation rail.
-    assert_eq!(RailSection::from_code("horizons"), None);
+    // RailSection::Horizons sits right after RailSection::Calendar in ALL, and has no SmartList entry.
+    let cal_idx = RailSection::ALL.iter().position(|s| *s == RailSection::Calendar);
+    let hor_idx = RailSection::ALL.iter().position(|s| *s == RailSection::Horizons);
+    assert_eq!(hor_idx, cal_idx.map(|i| i + 1));
+    assert_eq!(RailSection::Horizons.code(), "horizons");
+    assert_eq!(RailSection::from_code("horizons"), Some(RailSection::Horizons));
+    assert_eq!(
+        RailItemId::from_code("horizons"),
+        Some(RailItemId::BuiltIn(RailSection::Horizons))
+    );
+    assert_eq!(SmartList::from_code("horizons"), None);
 
     // Legacy storage without `horizons` token defaults `features.horizons` to `true`,
-    // and legacy smart_list_order without `horizons` appends it during normalization.
+    // appends `RailSection::Horizons` during normalization, and ignores legacy `horizons` in `smart_list_order`.
     store.set_setting(FEATURES, "matrix,countdown")?;
-    store.set_setting(SMART_LIST_ORDER, "inbox,all,today,tomorrow,next_7_days,summary")?;
+    store.set_setting(RAIL_ORDER, "tasks,calendar,focus,habits,search,matrix,countdown,life_clock,things")?;
+    store.set_setting(SMART_LIST_ORDER, "inbox,all,today,tomorrow,next_7_days,horizons,summary")?;
     let legacy = store.preferences()?;
     assert!(legacy.features.horizons);
-    assert_eq!(legacy.visibility(SmartList::Horizons), Visibility::Show);
-    assert!(legacy.smart_list_order.contains(&SmartList::Horizons));
+    assert!(legacy.rail_order.contains(&RailSection::Horizons));
+    assert!(legacy.rail_items.contains(&RailItemId::BuiltIn(RailSection::Horizons)));
+    assert_eq!(legacy.smart_list_order, SmartList::TOP_DRAGGABLE);
 
-    // Disabling `features.horizons`, hiding `SmartList::Horizons`, and reordering persist cleanly.
+    // Disabling `features.horizons` and reordering `RailSection::Horizons` persist cleanly.
     store.update_preferences(|p| {
         p.features.horizons = false;
-        p.set_visibility(SmartList::Horizons, Visibility::Hide);
-        p.move_smart_list(SmartList::Horizons, SmartList::Inbox, false);
+        p.move_rail_section(RailSection::Horizons, RailSection::Tasks, false);
     })?;
     let disabled = store.preferences()?;
     assert!(!disabled.features.horizons);
-    assert_eq!(disabled.visibility(SmartList::Horizons), Visibility::Hide);
-    assert_eq!(disabled.smart_list_order[0], SmartList::Horizons);
-
-    // `IfNotEmpty` is ignored for SmartList::Horizons (only Show/Hide offered).
-    store.update_preferences(|p| {
-        p.features.horizons = true;
-        p.set_visibility(SmartList::Horizons, Visibility::Show);
-        p.set_visibility(SmartList::Horizons, Visibility::IfNotEmpty);
-    })?;
-    let reloaded = store.preferences()?;
-    assert!(reloaded.features.horizons);
-    assert_eq!(reloaded.visibility(SmartList::Horizons), Visibility::Show);
+    assert_eq!(disabled.rail_order[0], RailSection::Horizons);
+    assert_eq!(disabled.rail_items[0], RailItemId::BuiltIn(RailSection::Horizons));
     Ok(())
 }

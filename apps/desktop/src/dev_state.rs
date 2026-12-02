@@ -214,15 +214,14 @@ pub(crate) fn apply(this: &mut AppView, window: &mut Window, cx: &mut Context<Ap
         seed_horizons(&this.store);
         this.todo.update(cx, |view, cx| view.reload(cx));
         this.calendar.update(cx, |view, cx| view.reload(cx));
+        this.horizons.update(cx, |view, cx| view.reload(cx));
         this.matrix.update(cx, |view, cx| view.reload(cx));
     }
-    if state.split(';').any(|part| part == "view=horizons")
-        && this.select(Section::Tasks, window, cx)
-    {
-        this.todo.update(cx, |todo, cx| todo.select_view(fern_core::View::Horizons, window, cx));
+    if state.split(';').any(|part| matches!(part, "section=horizons" | "view=horizons")) {
+        this.select(Section::Horizons, window, cx);
     }
     if let Some(spec) = state.split(';').find_map(|part| part.strip_prefix("horizons-mode=")) {
-        this.todo.update(cx, |todo, cx| todo.dev_horizons_mode(spec, cx));
+        this.horizons.update(cx, |horizons, cx| horizons.dev_select_mode(spec, cx));
     }
     // `countdown-header=title|more`: the header's "Countdown ▾" or "…" menu.
     if let Some(menu) = state.split(';').find_map(|part| part.strip_prefix("countdown-header=")) {

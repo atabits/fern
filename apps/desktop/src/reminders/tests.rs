@@ -210,3 +210,39 @@ fn reg_sz_encodes_nul_terminated_utf16() {
         .collect();
     assert_eq!(units, [b'F' as u16, b'e' as u16, b'r' as u16, b'n' as u16, 0]);
 }
+
+#[test]
+fn reminders_ignore_tasks_in_transitively_archived_subprojects() {
+    let store = Store::open_in_memory().unwrap();
+    let root = store
+        .add_list(&fern_core::ListDraft { name: "Root".into(), ..Default::default() })
+        .unwrap();
+    let child = store
+        .add_list(&fern_core::ListDraft {
+            name: "Child".into(),
+            parent_id: Some(root.id),
+            ..Default::default()
+        })
+        .unwrap();
+    let day = NaiveDate::from_ymd_opt(2026, 10, 18).unwrap();
+    let task = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Deep reminder".into(),
+                list_id: Some(child.id),
+                due_date: Some(day),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    store.set_reminders(task.id, &[0]).unwrap();
+    let at = |h| day.and_hms_opt(h, 0, 0).unwrap();
+
+    assert_eq!(fired(&store, at(8), at(10)).len(), 1);
+    assert!(is_target_still_open(&store, Target::Task(task.id), day));
+
+    store.set_list_archived(root.id, true).unwrap();
+    assert!(fired(&store, at(8), at(10)).is_empty());
+    assert!(!is_target_still_open(&store, Target::Task(task.id), day));
+}

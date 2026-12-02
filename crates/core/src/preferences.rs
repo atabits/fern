@@ -57,7 +57,6 @@ pub enum SmartList {
     Tomorrow,
     Next7Days,
     Inbox,
-    Horizons,
     Summary,
     Tags,
     Filters,
@@ -68,13 +67,12 @@ pub enum SmartList {
 
 impl SmartList {
     /// In the order of the Settings page, grouped as there.
-    pub const ALL: [SmartList; 12] = [
+    pub const ALL: [SmartList; 11] = [
         SmartList::All,
         SmartList::Today,
         SmartList::Tomorrow,
         SmartList::Next7Days,
         SmartList::Inbox,
-        SmartList::Horizons,
         SmartList::Summary,
         SmartList::Tags,
         SmartList::Filters,
@@ -84,13 +82,12 @@ impl SmartList {
     ];
 
     /// The top smart lists in the lists column, in default display order; draggable to reorder.
-    pub const TOP_DRAGGABLE: [SmartList; 7] = [
+    pub const TOP_DRAGGABLE: [SmartList; 6] = [
         SmartList::Inbox,
         SmartList::All,
         SmartList::Today,
         SmartList::Tomorrow,
         SmartList::Next7Days,
-        SmartList::Horizons,
         SmartList::Summary,
     ];
 
@@ -101,7 +98,6 @@ impl SmartList {
             SmartList::Tomorrow => "tomorrow",
             SmartList::Next7Days => "next_7_days",
             SmartList::Inbox => "inbox",
-            SmartList::Horizons => "horizons",
             SmartList::Summary => "summary",
             SmartList::Tags => "tags",
             SmartList::Filters => "filters",
@@ -123,7 +119,6 @@ impl SmartList {
             | SmartList::WontDo
             | SmartList::Trash
             | SmartList::Filters
-            | SmartList::Horizons
             | SmartList::Summary => &[Visibility::Show, Visibility::Hide],
             SmartList::Tags => &[Visibility::Show, Visibility::IfNotEmpty, Visibility::Hide],
             _ => &[Visibility::IfNotEmpty, Visibility::Show, Visibility::Hide],
@@ -165,6 +160,7 @@ pub enum RailSection {
     Tasks,
     Things,
     Calendar,
+    Horizons,
     Pomodoro,
     Habits,
     Search,
@@ -174,9 +170,10 @@ pub enum RailSection {
 }
 
 impl RailSection {
-    pub const ALL: [RailSection; 9] = [
+    pub const ALL: [RailSection; 10] = [
         RailSection::Tasks,
         RailSection::Calendar,
+        RailSection::Horizons,
         RailSection::Pomodoro,
         RailSection::Habits,
         RailSection::Search,
@@ -191,6 +188,7 @@ impl RailSection {
             Self::Tasks => "tasks",
             Self::Things => "things",
             Self::Calendar => "calendar",
+            Self::Horizons => "horizons",
             Self::Pomodoro => "focus",
             Self::Habits => "habits",
             Self::Search => "search",
@@ -554,6 +552,8 @@ pub struct Preferences {
     /// than "Side peek".
     pub countdown_dates: bool,
     pub popup_details: bool,
+    /// Show nested subprojects and their tasks inline inside a parent project's list view.
+    pub show_subprojects_in_list: bool,
 }
 
 impl Preferences {
@@ -634,6 +634,7 @@ impl Default for Preferences {
             rail_items: default_rail_items(),
             countdown_dates: false,
             popup_details: false,
+            show_subprojects_in_list: true,
         }
     }
 }
@@ -649,6 +650,7 @@ const MINI_CALENDAR: &str = "mini_calendar";
 const INPUT_BOX: &str = "input_box";
 const SHOW_DATE_BY: &str = "show_date_by";
 const DETAIL_LAYOUT: &str = "detail_layout";
+const SHOW_SUBPROJECTS_IN_LIST: &str = "show_subprojects_in_list";
 const FEATURES: &str = "features";
 const DAILY_NOTIFICATION: &str = "daily_notification";
 const DESKTOP_REMINDERS: &str = "desktop_reminders";
@@ -817,6 +819,7 @@ impl Store {
         let detailed_input = get(INPUT_BOX) == Some("detailed");
         let countdown_dates = get(SHOW_DATE_BY) == Some("countdown");
         let popup_details = get(DETAIL_LAYOUT) == Some("popup");
+        let show_subprojects_in_list = get(SHOW_SUBPROJECTS_IN_LIST) != Some("0");
         let features = get(FEATURES).map(Features::from_storage).unwrap_or_default();
         let notifications = Notifications {
             daily: get(DAILY_NOTIFICATION).and_then(|t| chrono::NaiveTime::parse_from_str(t, "%H:%M").ok()),
@@ -877,6 +880,7 @@ impl Store {
             detailed_input,
             countdown_dates,
             popup_details,
+            show_subprojects_in_list,
             features,
             notifications,
             recognition,
@@ -933,6 +937,7 @@ impl Store {
             self.set_setting(INPUT_BOX, if preferences.detailed_input { "detailed" } else { "simple" })?;
             self.set_setting(SHOW_DATE_BY, if preferences.countdown_dates { "countdown" } else { "task_time" })?;
             self.set_setting(DETAIL_LAYOUT, if preferences.popup_details { "popup" } else { "side" })?;
+            self.set_setting(SHOW_SUBPROJECTS_IN_LIST, if preferences.show_subprojects_in_list { "1" } else { "0" })?;
             let t = &preferences.task_defaults;
             let offset = |o: Option<i64>| o.map_or("none".to_owned(), |o| o.to_string());
             self.set_setting(DEFAULT_DATE, t.date.map_or("", DefaultDate::code))?;

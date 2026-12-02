@@ -554,3 +554,46 @@ fn before_task_complete_hook_blocks_horizons_completion_and_toasts(cx: &mut Test
     });
     assert!(has_toast, "cancelled Horizons completion must push warning toast");
 }
+
+#[gpui::test]
+fn horizons_drag_preserves_deadline_across_buckets(cx: &mut TestAppContext) {
+    setup_app(cx);
+    let store = Rc::new(Store::open_in_memory().expect("in-memory store"));
+    let today = HorizonsView::today();
+    let dl = today + chrono::Duration::days(3);
+    let week = Horizon::current_week(today);
+    let next_year = Horizon::current_year(today).shift(1);
+
+    let task = store
+        .create_task(
+            TaskDraft {
+                title: "Deadline in horizon".into(),
+                horizon: Some(week),
+                deadline: Some(dl),
+                ..Default::default()
+            },
+            false,
+        )
+        .expect("task");
+
+    let (view, cx) = cx.add_window_view(|window, cx| HorizonsView::new(store.clone(), window, cx));
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.run_until_parked();
+
+    // Dragging to Today sets due_date, clears horizon, and keeps deadline intact.
+    view.update(cx, |this, cx| this.handle_drop_on_column(task.id, ColumnTarget::Day(today), cx));
+    let on_today = store.task(task.id).unwrap().unwrap();
+    assert_eq!(on_today.due_date, Some(today));
+    assert_eq!(on_today.horizon, None);
+    assert_eq!(on_today.deadline, Some(dl));
+
+    // Dragging to Next Year sets horizon (conflicting with deadline) and still preserves deadline.
+    view.update(cx, |this, cx| {
+        this.handle_drop_on_column(task.id, ColumnTarget::Horizon(next_year), cx)
+    });
+    let on_year = store.task(task.id).unwrap().unwrap();
+    assert_eq!(on_year.due_date, None);
+    assert_eq!(on_year.horizon, Some(next_year));
+    assert_eq!(on_year.deadline, Some(dl));
+    assert!(next_year.conflicts_with_deadline(dl));
+}

@@ -246,7 +246,7 @@ impl QuadrantRule {
             patch.priority = self.preferred_priority();
         }
 
-        if !self.dates.is_empty() && !self.dates.iter().any(|d| d.matches(task.due_date, today)) {
+        if !self.dates_match(task, today) {
             if self.dates.contains(&MatrixDate::NoDate) {
                 patch.due_date = Some(None);
             } else if self.dates.contains(&MatrixDate::Today) {
@@ -303,6 +303,16 @@ impl QuadrantRule {
         })
     }
 
+    fn dates_match(&self, task: &Task, today: NaiveDate) -> bool {
+        if self.dates.is_empty() {
+            return true;
+        }
+        self.dates.iter().any(|d| match d {
+            MatrixDate::NoDate => task.due_date.is_none() && task.deadline.is_none(),
+            _ => d.matches(task.due_date, today) || (task.deadline.is_some() && d.matches(task.deadline, today)),
+        })
+    }
+
     pub fn matches(&self, task: &Task, today: NaiveDate) -> bool {
         self.matches_with_tags(task, today, &HashMap::new())
     }
@@ -313,10 +323,23 @@ impl QuadrantRule {
         today: NaiveDate,
         tag_families: &HashMap<String, HashSet<String>>,
     ) -> bool {
+        self.matches_with_context(task, today, tag_families, None)
+    }
+
+    pub fn matches_with_context(
+        &self,
+        task: &Task,
+        today: NaiveDate,
+        tag_families: &HashMap<String, HashSet<String>>,
+        list_tree: Option<&crate::list_tree::ListTree<'_>>,
+    ) -> bool {
+        let list_ok = self.lists.is_empty()
+            || self.lists.contains(&task.list_id)
+            || list_tree.is_some_and(|tree| tree.expand_list_ids(&self.lists).contains(&task.list_id));
         self.kind.matches(task.kind)
-            && (self.lists.is_empty() || self.lists.contains(&task.list_id))
+            && list_ok
             && (self.tags.is_empty() || self.tags_match(task, tag_families))
-            && (self.dates.is_empty() || self.dates.iter().any(|d| d.matches(task.due_date, today)))
+            && self.dates_match(task, today)
             && (self.priorities.is_empty() || self.priorities.contains(&task.priority))
     }
 
@@ -1084,6 +1107,41 @@ mod tests {
         let (changes_a, _) = a.changes_since(0)?;
         b.apply_changes(&changes_a)?;
         assert_eq!(b.matrix_profiles()?.len(), 1, "deterministic default UUID prevents duplicate Default profiles");
+        Ok(())
+    }
+
+    #[test]
+    fn deadline_contributes_to_matrix_urgency_and_drop_preserves_deadline() -> anyhow::Result<()> {
+        let store = Store::open_in_memory()?;
+        let today = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+        let urgent_rule = QuadrantRule {
+            dates: vec![MatrixDate::Today, MatrixDate::Overdue],
+            ..QuadrantRule::default()
+        };
+
+        let task = store.add_task("File tax")?;
+        store.set_deadline(task.id, Some(today))?;
+        let loaded = store.task(task.id)?.unwrap();
+        assert!(
+            urgent_rule.matches(&loaded, today),
+            "urgent deadline must match Today date rule even without due_date"
+        );
+
+        // Moving to a Later quadrant drops onto due_date only, preserving deadline.
+        let later_rule = QuadrantRule {
+            dates: vec![MatrixDate::Tomorrow],
+            ..QuadrantRule::default()
+        };
+        let empty_tags = HashMap::new();
+        let DropOutcome::Apply(patch) = later_rule.drop_changes(&loaded, today, &[], &empty_tags) else {
+            panic!("expected Apply drop outcome");
+        };
+        if let Some(due) = patch.due_date {
+            store.set_due(task.id, due, None)?;
+        }
+        let after = store.task(task.id)?.unwrap();
+        assert_eq!(after.due_date, Some(today + chrono::Duration::days(1)));
+        assert_eq!(after.deadline, Some(today), "matrix drop must never clobber deadline");
         Ok(())
     }
 }

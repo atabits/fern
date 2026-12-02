@@ -203,7 +203,7 @@ impl TodoView {
                     let mut overdue = Vec::new();
                     let mut by_day: Vec<Vec<(Task, Vec<Task>)>> = (0..7).map(|_| Vec::new()).collect();
                     for card in all_cards {
-                        match card.0.due_date {
+                        match card.0.due_date.or(card.0.deadline) {
                             Some(d) if d < today => overdue.push(card),
                             Some(d) if (d - today).num_days() < 7 => by_day[(d - today).num_days().max(0) as usize].push(card),
                             _ => by_day[0].push(card),
@@ -222,19 +222,23 @@ impl TodoView {
                     cols
                 }
                 GroupBy::Custom if self.section_owner().is_some() => {
-                    if self.sections.is_empty() {
+                    let owner = self.section_owner().flatten();
+                    let (owner_cards, sub_cards): (Vec<BoardCard>, Vec<BoardCard>) = all_cards
+                        .into_iter()
+                        .partition(|card| card.0.list_id == owner);
+                    let mut cols = if self.sections.is_empty() {
                         vec![make_col(
                             "sec:none".into(),
                             strings.not_sectioned.to_owned(),
-                            Some(DropTarget::Section(None)),
-                            all_cards,
+                            Some(DropTarget::Section { list: owner, section: None }),
+                            owner_cards,
                         )]
                     } else {
                         let known: HashSet<Id> = self.sections.iter().map(|s| s.id).collect();
                         let first_id = self.sections[0].id;
                         let mut buckets: HashMap<Id, Vec<(Task, Vec<Task>)>> =
                             self.sections.iter().map(|s| (s.id, Vec::new())).collect();
-                        for card in all_cards {
+                        for card in owner_cards {
                             let target_sec = card.0.section_id.filter(|s| known.contains(s)).unwrap_or(first_id);
                             if let Some(bucket) = buckets.get_mut(&target_sec) {
                                 bucket.push(card);
@@ -244,10 +248,45 @@ impl TodoView {
                             .iter()
                             .map(|sec| {
                                 let cards = buckets.remove(&sec.id).unwrap_or_default();
-                                make_col(format!("sec:{}", sec.id), sec.name.clone(), Some(DropTarget::Section(Some(sec.id))), cards)
+                                make_col(
+                                    format!("sec:{}", sec.id),
+                                    sec.name.clone(),
+                                    Some(DropTarget::Section { list: owner, section: Some(sec.id) }),
+                                    cards,
+                                )
                             })
                             .collect()
+                    };
+                    if let Some(root_id) = owner
+                        && self.preferences.show_subprojects_in_list
+                        && !sub_cards.is_empty()
+                    {
+                        let mut by_sub: HashMap<Id, Vec<BoardCard>> = HashMap::new();
+                        for card in sub_cards {
+                            if let Some(lid) = card.0.list_id {
+                                by_sub.entry(lid).or_default().push(card);
+                            }
+                        }
+                        let tree = fern_core::ListTree::build(&self.lists);
+                        for (sub, depth) in tree.flatten_descendants_with_depth(root_id, |_| true, true) {
+                            if let Some(cards) = by_sub.remove(&sub.id)
+                                && !cards.is_empty()
+                            {
+                                let title = if depth > 1 {
+                                    tree.path_label(sub.id, " / ")
+                                } else {
+                                    sub.name.clone()
+                                };
+                                cols.push(make_col(
+                                    format!("sub:{}", sub.id),
+                                    title,
+                                    Some(DropTarget::List(Some(sub.id))),
+                                    cards,
+                                ));
+                            }
+                        }
                     }
+                    cols
                 }
                 GroupBy::Custom => {
                     let mut task_cards = Vec::new();
@@ -295,7 +334,7 @@ impl TodoView {
                     let overdue_last = self.preferences.task_defaults.overdue_last;
                     let mut buckets: [Vec<(Task, Vec<Task>)>; 6] = Default::default();
                     for card in all_cards {
-                        let slot = match card.0.due_date {
+                        let slot = match card.0.due_date.or(card.0.deadline) {
                             Some(d) if d < today => 0,
                             Some(d) if d == today => 1,
                             Some(d) if d == today + Duration::days(1) => 2,
@@ -312,6 +351,38 @@ impl TodoView {
                         (3, 3, "date:next7", strings.next_7_days, Some(DropTarget::Due(Some(today + Duration::days(7))))),
                         (4, 4, "date:later", strings.group_later, None),
                         (5, 5, "date:none", strings.group_no_date, Some(DropTarget::Due(None))),
+                    ];
+                    specs.sort_by_key(|(ord, _, _, _, _)| *ord);
+                    let mut cols = Vec::new();
+                    for (_, slot, key, label, drop) in specs {
+                        let cards = std::mem::take(&mut buckets[slot]);
+                        if !cards.is_empty() {
+                            cols.push(make_col(key.into(), label.to_owned(), drop, cards));
+                        }
+                    }
+                    cols
+                }
+                GroupBy::Deadline => {
+                    let overdue_last = self.preferences.task_defaults.overdue_last;
+                    let mut buckets: [Vec<(Task, Vec<Task>)>; 6] = Default::default();
+                    for card in all_cards {
+                        let slot = match card.0.deadline {
+                            Some(d) if d < today => 0,
+                            Some(d) if d == today => 1,
+                            Some(d) if d == today + Duration::days(1) => 2,
+                            Some(d) if d <= today + Duration::days(7) => 3,
+                            Some(_) => 4,
+                            None => 5,
+                        };
+                        buckets[slot].push(card);
+                    }
+                    let mut specs = vec![
+                        (if overdue_last { 6 } else { 0 }, 0usize, "deadline:overdue", strings.group_overdue, None),
+                        (1, 1, "deadline:today", strings.today, Some(DropTarget::Deadline(Some(today)))),
+                        (2, 2, "deadline:tomorrow", strings.tomorrow, Some(DropTarget::Deadline(Some(today + Duration::days(1))))),
+                        (3, 3, "deadline:next7", strings.next_7_days, Some(DropTarget::Deadline(Some(today + Duration::days(7))))),
+                        (4, 4, "deadline:later", strings.group_later, None),
+                        (5, 5, "deadline:none", strings.deadline_no_deadline, Some(DropTarget::Deadline(None))),
                     ];
                     specs.sort_by_key(|(ord, _, _, _, _)| *ord);
                     let mut cols = Vec::new();
@@ -474,12 +545,12 @@ impl TodoView {
             Some(DropTarget::Todo) => hex("#6387F7"),
             Some(DropTarget::InProgress) => hex("#FAAD14"),
             Some(DropTarget::Complete) => hex("#A5A5A5"),
-            Some(DropTarget::Section(Some(id))) => self
+            Some(DropTarget::Section { section: Some(id), .. }) => self
                 .kanban.section_colors
                 .get(id)
                 .and_then(|c| hex(c))
                 .or_else(|| hex(Self::KANBAN_COLUMN_COLORS[index % Self::KANBAN_COLUMN_COLORS.len()])),
-            Some(DropTarget::Section(None)) => hex(Self::KANBAN_COLUMN_COLORS[index % Self::KANBAN_COLUMN_COLORS.len()]),
+            Some(DropTarget::Section { section: None, .. }) => hex(Self::KANBAN_COLUMN_COLORS[index % Self::KANBAN_COLUMN_COLORS.len()]),
             Some(DropTarget::List(Some(id))) => self.list_colors.get(id).copied().or(Some(accent)),
             Some(DropTarget::List(None)) => Some(accent),
             Some(DropTarget::Priority(p)) => match p {
@@ -490,7 +561,7 @@ impl TodoView {
             },
             Some(DropTarget::Tag(Some(name))) => tag_colors.get(name).copied().or(Some(accent)),
             Some(DropTarget::Tag(None)) => hex("#8F8F8F"),
-            Some(DropTarget::Due(Some(date))) => {
+            Some(DropTarget::Due(Some(date))) | Some(DropTarget::Deadline(Some(date))) => {
                 let today = Self::today();
                 let days = (*date - today).num_days();
                 if days < 0 {
@@ -505,7 +576,7 @@ impl TodoView {
                     hex("#52C41A")
                 }
             }
-            Some(DropTarget::Due(None)) => hex("#8F8F8F"),
+            Some(DropTarget::Due(None)) | Some(DropTarget::Deadline(None)) => hex("#8F8F8F"),
             Some(DropTarget::Kind(_)) => hex("#A5A5A5"),
             None => {
                 if title == strings.group_overdue {
@@ -588,7 +659,7 @@ impl TodoView {
             let key_for_sub = key.clone();
             cx.subscribe(&input, |this, input, _: &Changed, cx| {
                 let text = input.read(cx).text().to_owned();
-                let list_names: Vec<String> = this.lists.iter().map(|l| l.name.clone()).collect();
+                let list_names = fern_core::quick_add::list_match_candidates(&this.lists);
                 let parsed = fern_core::parse_quick_add_with(&text, Self::today(), &list_names, this.preferences.recognition);
                 input.update(cx, |input, cx| input.set_highlights(parsed.spans, cx));
             })
@@ -631,7 +702,7 @@ impl TodoView {
         let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.add_task, cx));
         cx.subscribe(&input, |this, input, _: &Changed, cx| {
             let text = input.read(cx).text().to_owned();
-            let list_names: Vec<String> = this.lists.iter().map(|l| l.name.clone()).collect();
+            let list_names = fern_core::quick_add::list_match_candidates(&this.lists);
             let parsed = fern_core::parse_quick_add_with(&text, Self::today(), &list_names, this.preferences.recognition);
             input.update(cx, |input, cx| input.set_highlights(parsed.spans, cx));
         })
@@ -694,7 +765,7 @@ impl TodoView {
         let inline_new_col_pos: Option<usize> = self.new_section.as_ref().and(self.new_section_index).map(|sec_idx| {
             let mut seen_sections = 0usize;
             for (col_i, col) in columns.iter().enumerate() {
-                if matches!(col.drop, Some(DropTarget::Section(Some(_)))) {
+                if matches!(col.drop, Some(DropTarget::Section { section: Some(_), .. })) {
                     if seen_sections == sec_idx {
                         return col_i;
                     }
@@ -797,7 +868,7 @@ impl TodoView {
             let drop_for_header = col.drop.clone();
             let drop_for_cards = col.drop.clone();
             let section_id = match col.drop {
-                Some(DropTarget::Section(Some(id))) => Some(id),
+                Some(DropTarget::Section { section: Some(id), .. }) => Some(id),
                 _ => None,
             };
             let display_title = if col.title.is_empty() { strings.group_tasks.to_owned() } else { col.title.clone() };

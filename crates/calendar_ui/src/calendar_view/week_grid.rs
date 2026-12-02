@@ -207,6 +207,11 @@ impl CalendarView {
                     .and_then(|b| b.tasks.get(&date))
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
+                let day_deadlines = buckets
+                    .as_ref()
+                    .and_then(|b| b.deadlines.get(&date))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
                 let day_events = buckets
                     .as_ref()
                     .and_then(|b| b.events.get(&date))
@@ -222,6 +227,11 @@ impl CalendarView {
                     .map(|t| self.task_bar_with_resize(t, Some(date), true, cx).into_any_element())
                     .collect();
                 tasks.extend(
+                    day_deadlines
+                        .iter()
+                        .map(|t| self.deadline_bar(t, date, today, cx).into_any_element()),
+                );
+                tasks.extend(
                     day_events
                         .iter()
                         .filter(|e| e.start_time.is_none())
@@ -229,6 +239,7 @@ impl CalendarView {
                         .map(|e| self.event_bar(e, date, cx).into_any_element()),
                 );
                 tasks.extend(day_extras);
+                let warning = theme.status().warning;
                 v_flex()
                     .id(SharedString::from(format!("week-allday-{date}")))
                     .debug_selector(move || format!("week-allday-{date}"))
@@ -242,6 +253,10 @@ impl CalendarView {
                     .border_color(line)
                     .drag_over::<DraggedTask>(move |style, _, _, _| style.bg(accent.opacity(0.12)))
                     .on_drop(cx.listener(move |this, dragged: &DraggedTask, _, cx| this.drop_on_day(dragged.id, date, cx)))
+                    .drag_over::<super::month_grid::DraggedDeadline>(move |style, _, _, _| style.bg(warning.opacity(0.14)))
+                    .on_drop(cx.listener(move |this, dl: &super::month_grid::DraggedDeadline, _, cx| {
+                        this.drop_deadline_on_day(dl.id, date, cx);
+                    }))
                     .drag_over::<ResizedTask>(move |style, _, _, _| style.bg(accent.opacity(0.14)))
                     .on_drop(cx.listener(move |this, resized: &ResizedTask, _, cx| this.resize_task_to_day(resized, date, cx)))
                     .drag_over::<DraggedEvent>(move |style, _, _, _| style.bg(accent.opacity(0.12)))

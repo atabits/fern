@@ -7,6 +7,7 @@ use chrono::NaiveDate;
 use rusqlite::params;
 
 use crate::horizon::Horizon;
+use crate::list_tree::ListTree;
 use crate::model::{Id, List, ScheduleBucket, Task};
 use crate::store::{DATE_FORMAT, Store, parse_uuid};
 
@@ -52,11 +53,7 @@ impl ProjectProgress {
 }
 
 fn hidden_project_ids(lists: &[List]) -> HashSet<Id> {
-    lists
-        .iter()
-        .filter(|l| l.archived || l.completed_at.is_some() || !l.in_smart_lists)
-        .map(|l| l.id)
-        .collect()
+    ListTree::build(lists).effectively_hidden_ids()
 }
 
 fn matches_things_view(
@@ -221,8 +218,8 @@ impl Store {
     pub fn project_progress(&self, list_id: Id) -> Result<ProjectProgress> {
         let (total, completed): (i64, i64) = self.conn.prepare_cached(
             "SELECT COUNT(*),
-                    COALESCE(SUM(CASE WHEN completed_at IS NOT NULL OR wont_do_at IS NOT NULL THEN 1 ELSE 0 END), 0)
-             FROM tasks WHERE list_id = ?1 AND deleted_at IS NULL",
+                    COALESCE(SUM(CASE WHEN completed_at IS NOT NULL THEN 1 ELSE 0 END), 0)
+             FROM tasks WHERE list_id = ?1 AND deleted_at IS NULL AND wont_do_at IS NULL AND kind != 'note'",
         )?
         .query_row([list_id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(ProjectProgress {
@@ -236,9 +233,9 @@ impl Store {
         let mut stmt = self.conn.prepare_cached(
             "SELECT l.id,
                     COUNT(t.id),
-                    COALESCE(SUM(CASE WHEN t.id IS NOT NULL AND (t.completed_at IS NOT NULL OR t.wont_do_at IS NOT NULL) THEN 1 ELSE 0 END), 0)
+                    COALESCE(SUM(CASE WHEN t.id IS NOT NULL AND t.completed_at IS NOT NULL THEN 1 ELSE 0 END), 0)
              FROM lists l
-             LEFT JOIN tasks t ON t.list_id = l.id AND t.deleted_at IS NULL
+             LEFT JOIN tasks t ON t.list_id = l.id AND t.deleted_at IS NULL AND t.wont_do_at IS NULL AND t.kind != 'note'
              GROUP BY l.id",
         )?;
         let rows = stmt
@@ -257,6 +254,17 @@ impl Store {
             })?
             .collect::<Result<HashMap<_, _>, _>>()?;
         Ok(rows)
+    }
+
+    /// Aggregated progress for every project including all of its active descendant subprojects.
+    pub fn all_subtree_project_progress(&self) -> Result<HashMap<Id, ProjectProgress>> {
+        let lists = self.lists()?;
+        let per_list = self.all_project_progress()?;
+        let tree = ListTree::build(&lists);
+        Ok(lists
+            .iter()
+            .map(|l| (l.id, tree.subtree_progress(l.id, &per_list)))
+            .collect())
     }
 
     pub fn set_task_schedule(

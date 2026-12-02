@@ -509,7 +509,9 @@ impl StickyNote {
     fn refresh_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.detail.read(cx).task_id() else { return };
         let task = self.store.task(id).ok().flatten().filter(|task| !task.is_deleted());
+        let lists = self.store.lists().unwrap_or_default();
         self.detail.update(cx, |detail, cx| {
+            detail.set_lists(lists);
             detail.refresh(task, cx);
         });
         self.update_title(window, cx);

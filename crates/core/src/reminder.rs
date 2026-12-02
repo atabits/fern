@@ -75,6 +75,16 @@ mod tests {
         // All-day: from 09:00 on the day.
         assert_eq!(fire_times(&task(Some((20, None)), &[0, 24 * 60])), [at(19, 9, 0), at(20, 9, 0)]);
         assert!(fire_times(&task(None, &[0])).is_empty());
+
+        // Deadline-only task falls back to 09:00 on the deadline day.
+        let mut dl_only = task(None, &[0, 24 * 60]);
+        dl_only.deadline = NaiveDate::from_ymd_opt(2026, 10, 25);
+        assert_eq!(fire_times(&dl_only), [at(24, 9, 0), at(25, 9, 0)]);
+
+        // When both due_date and deadline are set, reminder anchors to due_date/due_time.
+        let mut both = task(Some((20, Some((14, 0)))), &[0]);
+        both.deadline = NaiveDate::from_ymd_opt(2026, 10, 25);
+        assert_eq!(fire_times(&both), [at(20, 14, 0)]);
     }
 
     #[test]

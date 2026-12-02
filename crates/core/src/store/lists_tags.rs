@@ -6,6 +6,7 @@ use chrono::NaiveDate;
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
+use crate::list_tree::ListTree;
 use crate::model::{Id, Kind, List, ListDraft, ListFolder, Tag};
 
 use super::{DATE_FORMAT, FolderDropTarget, SortTable, Store, now_ms, parse_uuid};
@@ -377,10 +378,10 @@ impl Store {
     pub fn lists(&self) -> Result<Vec<List>> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT l.id, l.name, l.color, COUNT(t.id), l.icon, l.folder_id, l.kind, l.in_smart_lists, l.archived_at,
-                    l.notes, l.deadline, l.completed_at
+                    l.notes, l.deadline, l.completed_at, l.parent_id
              FROM lists l
              LEFT JOIN tasks t ON t.list_id = l.id AND t.completed_at IS NULL
-                               AND t.deleted_at IS NULL
+                               AND t.wont_do_at IS NULL AND t.deleted_at IS NULL AND t.kind != 'note'
              GROUP BY l.id
              ORDER BY l.sort_order, l.created_at, l.rowid",
         )?;
@@ -393,6 +394,7 @@ impl Store {
                     open_count: row.get::<_, i64>(3)? as usize,
                     icon: row.get(4)?,
                     folder: row.get::<_, Option<String>>(5)?.and_then(|f| Uuid::parse_str(&f).ok()),
+                    parent_id: row.get::<_, Option<String>>(12)?.and_then(|p| Uuid::parse_str(&p).ok()),
                     kind: Kind::parse(&row.get::<_, String>(6)?),
                     in_smart_lists: row.get(7)?,
                     archived: row.get::<_, Option<i64>>(8)?.is_some(),
@@ -429,15 +431,22 @@ impl Store {
     pub fn update_list(&self, id: Id, draft: &ListDraft) -> Result<()> {
         let name = draft.name.trim();
         anyhow::ensure!(!name.is_empty(), "a list needs a name");
+        if let Some(parent_id) = draft.parent_id {
+            let lists = self.lists()?;
+            let tree = ListTree::build(&lists);
+            anyhow::ensure!(tree.contains(parent_id), "parent project not found");
+            anyhow::ensure!(!tree.would_cycle(id, Some(parent_id)), "a project cannot be nested inside itself");
+        }
         self.conn.execute(
-            "UPDATE lists SET name = ?2, icon = ?3, color = ?4, folder_id = ?5, kind = ?6, in_smart_lists = ?7,
-                              notes = ?8, deadline = ?9, completed_at = ?10 WHERE id = ?1",
+            "UPDATE lists SET name = ?2, icon = ?3, color = ?4, folder_id = ?5, parent_id = ?6, kind = ?7, in_smart_lists = ?8,
+                              notes = ?9, deadline = ?10, completed_at = ?11 WHERE id = ?1",
             params![
                 id.to_string(),
                 name,
                 draft.icon.as_deref().filter(|i| !i.is_empty()),
                 draft.color,
                 draft.folder.map(|f| f.to_string()),
+                draft.parent_id.map(|p| p.to_string()),
                 draft.kind.as_str(),
                 draft.in_smart_lists,
                 draft.notes,
@@ -457,131 +466,169 @@ impl Store {
         Ok(())
     }
 
-    /// Returns a list's display name and whether it is archived.
+    /// Returns a list's display name and whether it is archived (directly or via an archived ancestor).
     pub fn list_name_and_archived(&self, id: Id) -> Result<Option<(String, bool)>> {
-        self.conn
-            .prepare_cached("SELECT name, archived_at IS NOT NULL FROM lists WHERE id = ?1")?
-            .query_row([id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
-            .optional()
-            .map_err(Into::into)
+        let lists = self.lists()?;
+        let tree = ListTree::build(&lists);
+        Ok(tree.get(id).map(|l| (l.name.clone(), tree.is_effectively_archived(id))))
     }
 
-    /// Whether a list is archived (and therefore its tasks are read-only, as in the original).
+    /// Whether a list is archived (directly or via an archived ancestor, making its tasks read-only).
     pub fn is_list_archived(&self, id: Id) -> Result<bool> {
         Ok(self.list_name_and_archived(id)?.is_some_and(|(_, archived)| archived))
     }
 
-    /// Whether a task is read-only: either in the trash or inside an archived list.
+    /// Whether a task is read-only: either in the trash or inside an archived project/ancestor.
     pub fn is_task_read_only(&self, id: Id) -> Result<bool> {
-        let row: Option<(bool, bool)> = self
+        let row: Option<(bool, Option<String>)> = self
             .conn
-            .prepare_cached(
-                "SELECT t.deleted_at IS NOT NULL, COALESCE(l.archived_at IS NOT NULL, 0)
-                 FROM tasks t
-                 LEFT JOIN lists l ON l.id = t.list_id
-                 WHERE t.id = ?1",
-            )?
+            .prepare_cached("SELECT deleted_at IS NOT NULL, list_id FROM tasks WHERE id = ?1")?
             .query_row([id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?;
-        Ok(row.is_some_and(|(deleted, archived)| deleted || archived))
+        let Some((deleted, list_id)) = row else {
+            return Ok(false);
+        };
+        if deleted {
+            return Ok(true);
+        }
+        match list_id.and_then(|s| Uuid::parse_str(&s).ok()) {
+            Some(lid) => self.is_list_archived(lid),
+            None => Ok(false),
+        }
     }
 
-    /// The original's Duplicate: a copy of the list, " copy" after its name, with copies of its
-    /// open tasks (subtasks, tags and checklists included), right after it.
+    /// The original's Duplicate: a copy of the list, `suffix` after its name, with copies of its
+    /// open tasks (subtasks, tags, deadlines and checklists included), right after it.
     pub fn duplicate_list(&self, id: Id, suffix: &str) -> Result<List> {
+        self.duplicate_list_recursive(id, suffix, false)
+    }
+
+    /// Duplicates a project, optionally recursively cloning all active child subprojects too.
+    pub fn duplicate_list_recursive(&self, id: Id, suffix: &str, include_subprojects: bool) -> Result<List> {
         self.in_tx(|| {
-            let list = self.lists()?.into_iter().find(|l| l.id == id).context("list not found")?;
+            let lists = self.lists()?;
+            let tree = ListTree::build(&lists);
+            let list = tree.get(id).context("list not found")?.clone();
             let draft = ListDraft { name: format!("{}{suffix}", list.name), ..ListDraft::of(&list) };
             let copy = self.add_list(&draft)?;
-            self.place_list(copy.id, Some(id), list.folder)?;
-            let mut section_map: HashMap<String, String> = HashMap::new();
-            for section in self.list_sections(Some(id))? {
-                let copied_section = self.add_list_section(Some(copy.id), &section.name)?;
-                section_map.insert(section.id.to_string(), copied_section.id.to_string());
+            if list.parent_id.is_some() || list.folder.is_none() {
+                self.move_list_in_tree(copy.id, list.parent_id, Some((id, true)))?;
+            } else {
+                self.place_list(copy.id, Some(id), list.folder)?;
             }
-            // Fetch open tasks ordered parent-before-child so parent_id can be remapped cleanly.
-            let mut src_stmt = self.conn.prepare_cached(
-                "WITH RECURSIVE tree(id, parent_id, section_id, sort_order, created_at, depth) AS (
-                     SELECT id, NULL, section_id, sort_order, created_at, 0
-                     FROM tasks
-                     WHERE list_id = ?1 AND parent_id IS NULL AND completed_at IS NULL AND wont_do_at IS NULL AND deleted_at IS NULL
-                     UNION ALL
-                     SELECT t.id, t.parent_id, t.section_id, t.sort_order, t.created_at, tree.depth + 1
-                     FROM tasks t
-                     JOIN tree ON t.parent_id = tree.id
-                     WHERE t.list_id = ?1 AND t.completed_at IS NULL AND t.wont_do_at IS NULL AND t.deleted_at IS NULL AND tree.depth < 16
-                 )
-                 SELECT id, parent_id, section_id FROM tree ORDER BY depth, sort_order, created_at",
-            )?;
-            let source_tasks: Vec<(String, Option<String>, Option<String>)> = src_stmt
-                .query_map([id.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                .collect::<Result<_, _>>()?;
-            if !source_tasks.is_empty() {
-                let copy_list_id = copy.id.to_string();
-                let base_sort: i64 = self.conn.query_row(
-                    "SELECT COALESCE(MAX(sort_order), 0) + 1024 FROM tasks",
-                    [],
-                    |row| row.get(0),
-                )?;
-                let mut insert_task = self.conn.prepare_cached(
-                    "INSERT INTO tasks (
-                         id, parent_id, kind, title, notes, priority, due_date, due_time,
-                         list_id, section_id, repeat, reminders, end_date, end_time,
-                         estimate, location, timezone, is_floating, constant_reminder,
-                         start_date, schedule_bucket, horizon, created_at, sort_order
-                     )
-                     SELECT
-                         ?1, ?2, kind, title, notes, priority, due_date, due_time,
-                         ?4, ?5, repeat, reminders, end_date, end_time,
-                         estimate, location, timezone, is_floating, constant_reminder,
-                         start_date, schedule_bucket, horizon, ?6, ?7
-                     FROM tasks WHERE id = ?3",
-                )?;
-                let mut copy_tags = self.conn.prepare_cached(
-                    "INSERT INTO task_tags (task_id, tag) SELECT ?1, tag FROM task_tags WHERE task_id = ?2",
-                )?;
-                let mut read_checklist = self.conn.prepare_cached(
-                    "SELECT title, completed_at IS NOT NULL FROM checklist_items WHERE task_id = ?1 ORDER BY sort_order, rowid",
-                )?;
-                let mut insert_checklist = self.conn.prepare_cached(
-                    "INSERT INTO checklist_items (id, task_id, title, sort_order, completed_at, created_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                )?;
-                let now = now_ms();
-                let mut task_map: HashMap<String, String> = HashMap::with_capacity(source_tasks.len());
-                for (idx, (src_id, src_parent, src_section)) in source_tasks.into_iter().enumerate() {
-                    let dst_id = Uuid::now_v7().to_string();
-                    let dst_parent = src_parent.as_deref().and_then(|p| task_map.get(p)).cloned();
-                    let dst_section = src_section.as_deref().and_then(|s| section_map.get(s)).cloned();
-                    let sort_order = base_sort + (idx as i64) * 1024;
-                    insert_task.execute(params![
-                        &dst_id,
-                        dst_parent,
-                        &src_id,
-                        &copy_list_id,
-                        dst_section,
-                        now,
-                        sort_order,
-                    ])?;
-                    copy_tags.execute(params![&dst_id, &src_id])?;
-                    let items: Vec<(String, bool)> = read_checklist
-                        .query_map([&src_id], |row| Ok((row.get(0)?, row.get(1)?)))?
-                        .collect::<Result<_, _>>()?;
-                    for (pos, (title, completed)) in items.into_iter().enumerate() {
-                        insert_checklist.execute(params![
-                            Uuid::now_v7().to_string(),
-                            &dst_id,
-                            title,
-                            pos as i64,
-                            completed.then_some(now),
-                            now,
-                        ])?;
-                    }
-                    task_map.insert(src_id, dst_id);
-                }
+            self.copy_list_contents(id, copy.id)?;
+            if include_subprojects {
+                self.duplicate_child_projects(id, copy.id, &lists)?;
             }
             self.lists()?.into_iter().find(|l| l.id == copy.id).context("list not found")
         })
+    }
+
+    fn duplicate_child_projects(&self, src_parent: Id, dst_parent: Id, snapshot: &[List]) -> Result<()> {
+        let tree = ListTree::build(snapshot);
+        let children: Vec<List> = tree.active_children(src_parent).cloned().collect();
+        for child in children {
+            let draft = ListDraft {
+                parent_id: Some(dst_parent),
+                folder: None,
+                ..ListDraft::of(&child)
+            };
+            let copied = self.add_list(&draft)?;
+            self.copy_list_contents(child.id, copied.id)?;
+            self.duplicate_child_projects(child.id, copied.id, snapshot)?;
+        }
+        Ok(())
+    }
+
+    fn copy_list_contents(&self, src_list: Id, dst_list: Id) -> Result<()> {
+        let mut section_map: HashMap<String, String> = HashMap::new();
+        for section in self.list_sections(Some(src_list))? {
+            let copied_section = self.add_list_section(Some(dst_list), &section.name)?;
+            section_map.insert(section.id.to_string(), copied_section.id.to_string());
+        }
+        // Fetch open tasks ordered parent-before-child so parent_id can be remapped cleanly (no depth cap, cycle-safe).
+        let mut src_stmt = self.conn.prepare_cached(
+            "WITH RECURSIVE tree(id, parent_id, section_id, sort_order, created_at, depth, path) AS (
+                 SELECT id, NULL, section_id, sort_order, created_at, 0, ',' || id || ','
+                 FROM tasks
+                 WHERE list_id = ?1 AND parent_id IS NULL AND completed_at IS NULL AND wont_do_at IS NULL AND deleted_at IS NULL
+                 UNION ALL
+                 SELECT t.id, t.parent_id, t.section_id, t.sort_order, t.created_at, tree.depth + 1, tree.path || t.id || ','
+                 FROM tasks t
+                 JOIN tree ON t.parent_id = tree.id
+                 WHERE t.list_id = ?1 AND t.completed_at IS NULL AND t.wont_do_at IS NULL AND t.deleted_at IS NULL
+                   AND instr(tree.path, ',' || t.id || ',') = 0
+             )
+             SELECT id, parent_id, section_id FROM tree ORDER BY depth, sort_order, created_at",
+        )?;
+        let source_tasks: Vec<(String, Option<String>, Option<String>)> = src_stmt
+            .query_map([src_list.to_string()], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        if !source_tasks.is_empty() {
+            let copy_list_id = dst_list.to_string();
+            let base_sort: i64 = self.conn.query_row(
+                "SELECT COALESCE(MAX(sort_order), 0) + 1024 FROM tasks",
+                [],
+                |row| row.get(0),
+            )?;
+            let mut insert_task = self.conn.prepare_cached(
+                "INSERT INTO tasks (
+                     id, parent_id, kind, title, notes, priority, due_date, due_time,
+                     list_id, section_id, repeat, reminders, end_date, end_time,
+                     estimate, location, timezone, is_floating, constant_reminder,
+                     start_date, schedule_bucket, horizon, deadline, created_at, sort_order
+                 )
+                 SELECT
+                     ?1, ?2, kind, title, notes, priority, due_date, due_time,
+                     ?4, ?5, repeat, reminders, end_date, end_time,
+                     estimate, location, timezone, is_floating, constant_reminder,
+                     start_date, schedule_bucket, horizon, deadline, ?6, ?7
+                 FROM tasks WHERE id = ?3",
+            )?;
+            let mut copy_tags = self.conn.prepare_cached(
+                "INSERT INTO task_tags (task_id, tag) SELECT ?1, tag FROM task_tags WHERE task_id = ?2",
+            )?;
+            let mut read_checklist = self.conn.prepare_cached(
+                "SELECT title, completed_at IS NOT NULL FROM checklist_items WHERE task_id = ?1 ORDER BY sort_order, rowid",
+            )?;
+            let mut insert_checklist = self.conn.prepare_cached(
+                "INSERT INTO checklist_items (id, task_id, title, sort_order, completed_at, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            let now = now_ms();
+            let mut task_map: HashMap<String, String> = HashMap::with_capacity(source_tasks.len());
+            for (idx, (src_id, src_parent, src_section)) in source_tasks.into_iter().enumerate() {
+                let dst_id = Uuid::now_v7().to_string();
+                let dst_parent = src_parent.as_deref().and_then(|p| task_map.get(p)).cloned();
+                let dst_section = src_section.as_deref().and_then(|s| section_map.get(s)).cloned();
+                let sort_order = base_sort + (idx as i64) * 1024;
+                insert_task.execute(params![
+                    &dst_id,
+                    dst_parent,
+                    &src_id,
+                    &copy_list_id,
+                    dst_section,
+                    now,
+                    sort_order,
+                ])?;
+                copy_tags.execute(params![&dst_id, &src_id])?;
+                let items: Vec<(String, bool)> = read_checklist
+                    .query_map([&src_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<_, _>>()?;
+                for (pos, (title, completed)) in items.into_iter().enumerate() {
+                    insert_checklist.execute(params![
+                        Uuid::now_v7().to_string(),
+                        &dst_id,
+                        title,
+                        pos as i64,
+                        completed.then_some(now),
+                        now,
+                    ])?;
+                }
+                task_map.insert(src_id, dst_id);
+            }
+        }
+        Ok(())
     }
 
     /// Moves a list right after `after` (first when `None`) and into `folder`.
@@ -849,15 +896,329 @@ impl Store {
         })
     }
 
-    /// Lists whose tasks stay out of the smart lists: archived, completed projects, and those set not to show.
+    /// Lists whose tasks stay out of smart lists (directly or transitively via an ancestor):
+    /// archived, completed projects, and those set not to show in smart lists.
+    pub fn hidden_list_ids(&self) -> Result<HashSet<Id>> {
+        let lists = self.lists()?;
+        Ok(ListTree::build(&lists).effectively_hidden_ids())
+    }
+
+    /// Lists that are archived directly or transitively via an archived ancestor.
+    pub fn archived_list_ids(&self) -> Result<HashSet<Id>> {
+        let lists = self.lists()?;
+        Ok(ListTree::build(&lists).effectively_archived_ids())
+    }
+
+    /// All project IDs in `id`'s subtree (including `id`), cycle-safe.
+    pub fn list_subtree_ids(&self, id: Id) -> Result<HashSet<Id>> {
+        let lists = self.lists()?;
+        Ok(ListTree::build(&lists).subtree_ids(id))
+    }
+
+    /// `id` plus all descendant project IDs reachable without crossing an archived subproject.
+    pub fn active_list_subtree_ids(&self, id: Id) -> Result<HashSet<Id>> {
+        let lists = self.lists()?;
+        Ok(ListTree::build(&lists).active_subtree_ids(id))
+    }
+
     pub(super) fn hidden_lists(&self) -> Result<HashSet<Id>> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT id FROM lists WHERE archived_at IS NOT NULL OR completed_at IS NOT NULL OR in_smart_lists = 0",
+        self.hidden_list_ids()
+    }
+
+    /// Reparents project `id` under `parent_id` (`None` promotes to root), rejecting cycles.
+    pub fn set_list_parent(&self, id: Id, parent_id: Option<Id>) -> Result<()> {
+        self.in_tx(|| {
+            let lists = self.lists()?;
+            let tree = ListTree::build(&lists);
+            anyhow::ensure!(tree.contains(id), "project not found");
+            if let Some(pid) = parent_id {
+                anyhow::ensure!(tree.contains(pid), "parent project not found");
+                anyhow::ensure!(!tree.would_cycle(id, Some(pid)), "a project cannot be nested inside itself");
+            }
+            self.conn.execute(
+                "UPDATE lists SET parent_id = ?2 WHERE id = ?1 AND parent_id IS NOT ?2",
+                params![id.to_string(), parent_id.map(|p| p.to_string())],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Moves project `id` (along with its entire subtree) under `new_parent` and positions it
+    /// relative to `target_sibling` (`Some((sibling_id, after))`, or as last child when `None`).
+    pub fn move_list_in_tree(
+        &self,
+        id: Id,
+        new_parent: Option<Id>,
+        target_sibling: Option<(Id, bool)>,
+    ) -> Result<()> {
+        self.in_tx(|| {
+            let lists = self.lists()?;
+            let tree = ListTree::build(&lists);
+            if !tree.contains(id) {
+                return Ok(());
+            }
+            if let Some(pid) = new_parent {
+                anyhow::ensure!(tree.contains(pid), "parent project not found");
+                anyhow::ensure!(!tree.would_cycle(id, Some(pid)), "a project cannot be nested inside itself");
+            }
+
+            // Build updated parent map and sibling order.
+            let mut updated: Vec<List> = lists.clone();
+            if let Some(item) = updated.iter_mut().find(|l| l.id == id) {
+                item.parent_id = new_parent;
+            }
+            // Collect non-archived siblings of `new_parent` excluding `id`, in existing order.
+            let mut siblings: Vec<Id> = updated
+                .iter()
+                .filter(|l| !l.archived && l.id != id && l.parent_id == new_parent)
+                .map(|l| l.id)
+                .collect();
+            let insert_at = match target_sibling {
+                Some((target, after)) => siblings
+                    .iter()
+                    .position(|&s| s == target)
+                    .map_or(siblings.len(), |pos| pos + usize::from(after)),
+                None => siblings.len(),
+            };
+            siblings.insert(insert_at, id);
+
+            // Rebuild full DFS ordering over active lists so siblings sit in exact `sort_order`,
+            // followed by archived lists in their existing order.
+            let mut children_map: HashMap<Option<Id>, Vec<Id>> = HashMap::new();
+            for l in updated.iter().filter(|l| !l.archived) {
+                if l.parent_id == new_parent {
+                    continue;
+                }
+                children_map.entry(l.parent_id).or_default().push(l.id);
+            }
+            children_map.insert(new_parent, siblings);
+
+            let mut order: Vec<Id> = Vec::with_capacity(updated.len());
+            let mut seen: HashSet<Id> = HashSet::with_capacity(updated.len());
+            let mut stack: Vec<Id> = children_map
+                .get(&None)
+                .map(|roots| roots.iter().rev().copied().collect())
+                .unwrap_or_default();
+            while let Some(cur) = stack.pop() {
+                if !seen.insert(cur) {
+                    continue;
+                }
+                order.push(cur);
+                if let Some(kids) = children_map.get(&Some(cur)) {
+                    for &kid in kids.iter().rev() {
+                        if !seen.contains(&kid) {
+                            stack.push(kid);
+                        }
+                    }
+                }
+            }
+            // Append any remaining active (e.g. orphaned) and archived projects.
+            for l in &updated {
+                if seen.insert(l.id) {
+                    order.push(l.id);
+                }
+            }
+
+            let parent_by_id: HashMap<Id, Option<Id>> =
+                updated.iter().map(|l| (l.id, l.parent_id)).collect();
+            let mut stmt = self.conn.prepare_cached(
+                "UPDATE lists SET sort_order = ?2, parent_id = ?3
+                 WHERE id = ?1 AND (sort_order != ?2 OR parent_id IS NOT ?3)",
+            )?;
+            for (i, list_id) in order.into_iter().enumerate() {
+                let p = parent_by_id.get(&list_id).copied().flatten().map(|p| p.to_string());
+                stmt.execute(params![list_id.to_string(), i as i64, p])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Nests project `id` as the last child of its immediately preceding active sibling
+    /// (SingularityApp `Ctrl/Cmd + →`). Returns the new parent ID if moved.
+    pub fn indent_list(&self, id: Id) -> Result<Option<Id>> {
+        let lists = self.lists()?;
+        let tree = ListTree::build(&lists);
+        let Some(list) = tree.get(id) else { return Ok(None) };
+        if list.archived {
+            return Ok(None);
+        }
+        let siblings: Vec<Id> = lists
+            .iter()
+            .filter(|l| !l.archived && l.parent_id == list.parent_id)
+            .map(|l| l.id)
+            .collect();
+        let Some(pos) = siblings.iter().position(|&s| s == id) else {
+            return Ok(None);
+        };
+        if pos == 0 {
+            return Ok(None);
+        }
+        let new_parent = siblings[pos - 1];
+        self.move_list_in_tree(id, Some(new_parent), None)?;
+        Ok(Some(new_parent))
+    }
+
+    /// Promotes project `id` up one level, placing it immediately after its former parent
+    /// (SingularityApp `Ctrl/Cmd + ←`). Returns `true` if the project moved up.
+    pub fn outdent_list(&self, id: Id) -> Result<bool> {
+        let lists = self.lists()?;
+        let tree = ListTree::build(&lists);
+        let Some(list) = tree.get(id) else { return Ok(false) };
+        let Some(old_parent) = list.parent_id else { return Ok(false) };
+        let grandparent = tree.get(old_parent).and_then(|p| p.parent_id);
+        self.move_list_in_tree(id, grandparent, Some((old_parent, true)))?;
+        Ok(true)
+    }
+
+    /// Commits a full project tree order and parent links atomically (for live sidebar drag-and-drop),
+    /// rejecting any cycle before writing.
+    pub fn save_project_tree_order(&self, ordered: &[(Id, Option<Id>)]) -> Result<()> {
+        self.in_tx(|| {
+            let parent_map: HashMap<Id, Option<Id>> = ordered.iter().copied().collect();
+            for &(id, _) in ordered {
+                let mut seen = HashSet::from([id]);
+                let mut cur = id;
+                while let Some(Some(p)) = parent_map.get(&cur) {
+                    anyhow::ensure!(seen.insert(*p), "cyclic project hierarchy detected");
+                    cur = *p;
+                }
+            }
+            let mut stmt = self.conn.prepare_cached(
+                "UPDATE lists SET sort_order = ?2, parent_id = ?3
+                 WHERE id = ?1 AND (sort_order != ?2 OR parent_id IS NOT ?3)",
+            )?;
+            for (idx, &(id, parent_id)) in ordered.iter().enumerate() {
+                stmt.execute(params![
+                    id.to_string(),
+                    idx as i64,
+                    parent_id.map(|p| p.to_string()),
+                ])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Updates a project's description (`notes`) directly.
+    pub fn set_list_notes(&self, id: Id, notes: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE lists SET notes = ?2 WHERE id = ?1 AND notes IS NOT ?2",
+            params![id.to_string(), notes],
         )?;
-        let ids = stmt
-            .query_map([], |row| parse_uuid(&row.get::<_, String>(0)?, 0))?
-            .collect::<Result<HashSet<Id>, _>>()?;
-        Ok(ids)
+        Ok(())
+    }
+
+    /// Converts a task (and its subtasks / checklist items) into a project (or subproject of its
+    /// current list), removing the original task cleanly.
+    pub fn convert_task_to_project(&self, task_id: Id) -> Result<List> {
+        self.in_tx(|| {
+            let task = self.task(task_id)?.context("task not found")?;
+            anyhow::ensure!(!task.is_deleted(), "cannot convert a trashed task into a project");
+            let name = task.title.trim();
+            let draft = ListDraft {
+                name: if name.is_empty() { "Untitled".to_owned() } else { name.to_owned() },
+                parent_id: task.list_id,
+                notes: task.notes.clone(),
+                deadline: task.deadline,
+                ..ListDraft::default()
+            };
+            let project = self.add_list(&draft)?;
+            let project_id_str = project.id.to_string();
+
+            // Move all direct subtasks (and their descendants) into the new project as top-level tasks.
+            let mut sub_stmt = self.conn.prepare_cached(
+                "SELECT id FROM tasks WHERE parent_id = ?1 AND deleted_at IS NULL ORDER BY sort_order, created_at",
+            )?;
+            let direct_subs: Vec<Id> = sub_stmt
+                .query_map([task_id.to_string()], |row| parse_uuid(&row.get::<_, String>(0)?, 0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut move_stmt = self.conn.prepare_cached(
+                "UPDATE tasks SET list_id = ?2, section_id = NULL WHERE id = ?1",
+            )?;
+            for sub in direct_subs {
+                let desc = self.descendants(sub)?;
+                self.conn.execute("UPDATE tasks SET parent_id = NULL WHERE id = ?1", [sub.to_string()])?;
+                for id in std::iter::once(sub).chain(desc) {
+                    move_stmt.execute(params![id.to_string(), &project_id_str])?;
+                }
+            }
+
+            // Convert any checklist items on the original task into tasks inside the new project.
+            let checklist_items = self.checklist(task_id)?;
+            if !checklist_items.is_empty() {
+                let mut base_sort: i64 = self.conn.query_row(
+                    "SELECT COALESCE(MAX(sort_order), 0) + 1024 FROM tasks",
+                    [],
+                    |row| row.get(0),
+                )?;
+                let now = now_ms();
+                let mut insert_item = self.conn.prepare_cached(
+                    "INSERT INTO tasks (id, title, notes, list_id, kind, priority, completed_at, created_at, sort_order)
+                     VALUES (?1, ?2, '', ?3, 'task', 0, ?4, ?5, ?6)",
+                )?;
+                for item in checklist_items {
+                    let item_title = item.title.trim();
+                    if item_title.is_empty() {
+                        continue;
+                    }
+                    insert_item.execute(params![
+                        Uuid::now_v7().to_string(),
+                        item_title,
+                        &project_id_str,
+                        item.completed.then_some(now),
+                        now,
+                        base_sort,
+                    ])?;
+                    base_sort += 1024;
+                }
+            }
+
+            // Remove the original task now that its subtasks and checklist items have been migrated.
+            self.conn.execute("DELETE FROM tasks WHERE id = ?1", [task_id.to_string()])?;
+            self.lists()?.into_iter().find(|l| l.id == project.id).context("project not found")
+        })
+    }
+
+    /// Converts a list section into a subproject (under the section's owner list, or a root
+    /// project if the section was in Inbox), moving all of its tasks into the new project.
+    pub fn convert_section_to_project(&self, section_id: Id) -> Result<List> {
+        self.in_tx(|| {
+            let (owner, name): (Option<String>, String) = self
+                .conn
+                .prepare_cached("SELECT list_id, name FROM list_sections WHERE id = ?1")?
+                .query_row([section_id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?
+                .context("section not found")?;
+            let parent_id = owner.and_then(|s| Uuid::parse_str(&s).ok());
+            let draft = ListDraft {
+                name: name.trim().to_owned(),
+                parent_id,
+                ..ListDraft::default()
+            };
+            let project = self.add_list(&draft)?;
+            let project_id_str = project.id.to_string();
+
+            let mut stmt = self
+                .conn
+                .prepare_cached("SELECT id FROM tasks WHERE section_id = ?1 AND parent_id IS NULL")?;
+            let roots: Vec<Id> = stmt
+                .query_map([section_id.to_string()], |row| parse_uuid(&row.get::<_, String>(0)?, 0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut move_stmt = self
+                .conn
+                .prepare_cached("UPDATE tasks SET list_id = ?2, section_id = NULL WHERE id = ?1")?;
+            for root in roots {
+                for id in std::iter::once(root).chain(self.descendants(root)?) {
+                    move_stmt.execute(params![id.to_string(), &project_id_str])?;
+                }
+            }
+            // Catch any orphaned tasks still referencing the section.
+            self.conn.execute(
+                "UPDATE tasks SET list_id = ?2, section_id = NULL WHERE section_id = ?1",
+                params![section_id.to_string(), &project_id_str],
+            )?;
+            self.conn.execute("DELETE FROM list_sections WHERE id = ?1", [section_id.to_string()])?;
+            self.lists()?.into_iter().find(|l| l.id == project.id).context("project not found")
+        })
     }
 
     pub fn rename_list(&self, id: Id, name: &str) -> Result<()> {
@@ -873,17 +1234,61 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes the list together with its tasks and unlinks orphaned attachment files when an
-    /// attachment directory is configured on this store.
+    /// Deletes the project together with all nested subprojects and tasks.
     pub fn delete_list(&self, id: Id) -> Result<()> {
         self.delete_list_with_dir(id, None)
     }
 
-    /// Deletes the list together with its tasks, pruning `sync_uploaded` and unlinking orphaned
-    /// attachment files in `dir` (or the store's default attachment directory).
+    /// Deletes the project and its entire subproject subtree explicitly (so sync tombstones are
+    /// generated for every deleted project).
     pub fn delete_list_with_dir(&self, id: Id, dir: Option<&Path>) -> Result<()> {
         let removed_files = self.in_tx(|| {
+            let lists = self.lists()?;
+            let tree = ListTree::build(&lists);
+            // Delete descendants bottom-up then `id` itself so every row emits its own sync tombstone.
+            let mut to_delete: Vec<Id> = tree.descendants(id).into_iter().map(|l| l.id).collect();
+            to_delete.reverse();
+            to_delete.push(id);
+
+            let mut files = Vec::new();
+            for list_id in to_delete {
+                let id_str = list_id.to_string();
+                let list_files = self.cleanup_task_subtree_artifacts(
+                    "WITH RECURSIVE sub(id) AS (
+                         SELECT id FROM tasks WHERE list_id = ?1
+                         UNION
+                         SELECT t.id FROM tasks t JOIN sub ON t.parent_id = sub.id
+                     )",
+                    params![&id_str],
+                )?;
+                files.extend(list_files);
+                self.conn.execute(
+                    "DELETE FROM plugin_entity_meta WHERE entity_type = 'list' AND entity_id = ?1",
+                    [&id_str],
+                )?;
+                self.conn.execute("DELETE FROM lists WHERE id = ?1", [&id_str])?;
+            }
+            Ok(files)
+        })?;
+        self.unlink_attachment_files(&removed_files, dir);
+        Ok(())
+    }
+
+    /// Deletes only project `id` and its own tasks, promoting its direct subprojects up to `id`'s
+    /// parent so nested branches are preserved.
+    pub fn delete_list_promoting_children(&self, id: Id, dir: Option<&Path>) -> Result<()> {
+        let removed_files = self.in_tx(|| {
             let id_str = id.to_string();
+            let parent_id: Option<String> = self
+                .conn
+                .prepare_cached("SELECT parent_id FROM lists WHERE id = ?1")?
+                .query_row([&id_str], |row| row.get(0))
+                .optional()?
+                .flatten();
+            self.conn.execute(
+                "UPDATE lists SET parent_id = ?2 WHERE parent_id = ?1",
+                params![&id_str, parent_id],
+            )?;
             let files = self.cleanup_task_subtree_artifacts(
                 "WITH RECURSIVE sub(id) AS (
                      SELECT id FROM tasks WHERE list_id = ?1

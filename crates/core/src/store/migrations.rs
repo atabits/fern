@@ -1579,6 +1579,116 @@ pub(super) const MIGRATIONS: &[&str] = &[
         WHERE habit_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_habit_snoozes_habit ON habit_snoozes(habit_id);
     ",
+    // Hard deadline column separate from scheduled due_date, partial index, activity/modified triggers,
+    // and plugin outbox trigger update.
+    "
+    ALTER TABLE tasks ADD COLUMN deadline TEXT;
+    CREATE INDEX IF NOT EXISTS idx_tasks_deadline ON tasks(deadline)
+        WHERE deleted_at IS NULL AND deadline IS NOT NULL;
+    CREATE TRIGGER tasks_modified_deadline AFTER UPDATE OF deadline ON tasks
+    WHEN OLD.deadline IS NOT NEW.deadline
+    BEGIN
+        UPDATE tasks SET modified_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) WHERE id = NEW.id;
+    END;
+    CREATE TRIGGER activity_deadline AFTER UPDATE OF deadline ON tasks
+    WHEN OLD.deadline IS NOT NEW.deadline
+    BEGIN
+        INSERT INTO task_activity (task_id, at, kind)
+        VALUES (
+            NEW.id,
+            CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER),
+            CASE WHEN NEW.deadline IS NULL THEN 'deadline_cleared' ELSE 'deadline' END
+        );
+    END;
+    DROP TRIGGER IF EXISTS outbox_tasks_updated;
+    CREATE TRIGGER outbox_tasks_updated AFTER UPDATE OF
+        title, notes, priority, due_date, due_time, end_date, end_time,
+        list_id, section_id, parent_id, repeat, reminders, wont_do_at, start_date, schedule_bucket, horizon, deadline ON tasks
+    WHEN (
+            OLD.title IS NOT NEW.title
+            OR OLD.notes IS NOT NEW.notes
+            OR OLD.priority IS NOT NEW.priority
+            OR OLD.due_date IS NOT NEW.due_date
+            OR OLD.due_time IS NOT NEW.due_time
+            OR OLD.end_date IS NOT NEW.end_date
+            OR OLD.end_time IS NOT NEW.end_time
+            OR OLD.list_id IS NOT NEW.list_id
+            OR OLD.section_id IS NOT NEW.section_id
+            OR OLD.parent_id IS NOT NEW.parent_id
+            OR OLD.repeat IS NOT NEW.repeat
+            OR OLD.reminders IS NOT NEW.reminders
+            OR OLD.wont_do_at IS NOT NEW.wont_do_at
+            OR OLD.start_date IS NOT NEW.start_date
+            OR OLD.schedule_bucket IS NOT NEW.schedule_bucket
+            OR OLD.horizon IS NOT NEW.horizon
+            OR OLD.deadline IS NOT NEW.deadline
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM settings
+            WHERE (key = 'plugins_safe_mode' AND value = '1')
+               OR (key = 'plugins_outbox_paused' AND value = '1')
+        )
+    BEGIN
+        INSERT INTO plugin_outbox (event_kind, entity_id, origin_plugin, depth, at)
+        VALUES (
+            'task.updated',
+            NEW.id,
+            CASE WHEN EXISTS (SELECT 1 FROM sync_applying) THEN '__sync__' ELSE (SELECT plugin_id FROM plugin_write_ctx LIMIT 1) END,
+            COALESCE((SELECT depth FROM plugin_write_ctx LIMIT 1), 0),
+            CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
+        );
+    END;
+    ",
+    // Reserved schema slot (formerly Notes subsystem; kept as a no-op so existing local databases
+    // with this `user_version` remain readable without a downgrade error).
+    "
+    SELECT 1;
+    ",
+    // Unlimited project nesting (`lists.parent_id`) + sync-safe projection of legacy `list_folders`
+    // into root projects with deterministic `sync_log` timestamps.
+    "
+    ALTER TABLE lists ADD COLUMN parent_id TEXT;
+    CREATE INDEX IF NOT EXISTS lists_parent ON lists(parent_id);
+
+    INSERT INTO sync_applying VALUES (1);
+
+    INSERT OR IGNORE INTO lists (id, name, created_at, sort_order, parent_id, folder_id, kind, in_smart_lists)
+    SELECT
+        f.id,
+        f.name,
+        f.created_at,
+        COALESCE(
+            (SELECT MIN(c.sort_order) FROM lists c WHERE c.folder_id = f.id AND c.archived_at IS NULL),
+            (SELECT COALESCE(MAX(l.sort_order), -1) + 1 FROM lists l) + f.sort_order
+        ),
+        NULL,
+        NULL,
+        'task',
+        1
+    FROM list_folders f
+    WHERE NOT EXISTS (SELECT 1 FROM lists l WHERE l.id = f.id);
+
+    UPDATE lists
+    SET parent_id = folder_id
+    WHERE parent_id IS NULL
+      AND folder_id IS NOT NULL
+      AND EXISTS (SELECT 1 FROM lists p WHERE p.id = lists.folder_id);
+
+    DELETE FROM sync_applying;
+
+    INSERT INTO sync_log (entity, key, at)
+    SELECT
+        'lists',
+        f.id,
+        COALESCE(
+            (SELECT w.at FROM sync_watermarks w WHERE w.entity = 'list_folders' AND w.key = f.id),
+            f.created_at
+        )
+    FROM list_folders f
+    WHERE EXISTS (SELECT 1 FROM lists l WHERE l.id = f.id)
+      AND NOT EXISTS (SELECT 1 FROM sync_watermarks w WHERE w.entity = 'lists' AND w.key = f.id)
+      AND NOT EXISTS (SELECT 1 FROM sync_log s WHERE s.entity = 'lists' AND s.key = f.id);
+    ",
 ];
 
 /// Current SQLite schema version (`PRAGMA user_version`).

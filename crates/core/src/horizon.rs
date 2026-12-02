@@ -212,6 +212,54 @@ impl Horizon {
         }
     }
 
+    /// Inclusive `(start, end)` calendar bounds for this horizon period (`None` for `Horizon::Life`).
+    pub fn bounds(self) -> Option<(NaiveDate, NaiveDate)> {
+        match self {
+            Self::Week { year, week } => week_bounds(year, week),
+            Self::Month { year, month } => {
+                let start = NaiveDate::from_ymd_opt(year, month, 1)?;
+                let next_month = if month == 12 {
+                    NaiveDate::from_ymd_opt(year.checked_add(1)?, 1, 1)
+                } else {
+                    NaiveDate::from_ymd_opt(year, month + 1, 1)
+                };
+                let end = next_month
+                    .and_then(|d| d.pred_opt())
+                    .or_else(|| NaiveDate::from_ymd_opt(year, 12, 31))?;
+                Some((start, end))
+            }
+            Self::Quarter { year, quarter } => {
+                if !(1..=4).contains(&quarter) {
+                    return None;
+                }
+                let start_month = (quarter - 1) * 3 + 1;
+                let end_month = start_month + 2;
+                let start = NaiveDate::from_ymd_opt(year, start_month, 1)?;
+                let (_, end) = Self::Month { year, month: end_month }.bounds()?;
+                Some((start, end))
+            }
+            Self::Year(year) => Some((
+                NaiveDate::from_ymd_opt(year, 1, 1)?,
+                NaiveDate::from_ymd_opt(year, 12, 31)?,
+            )),
+            Self::Decade(start_year) => {
+                let base = start_year.div_euclid(10) * 10;
+                let end_year = base.checked_add(9)?;
+                Some((
+                    NaiveDate::from_ymd_opt(base, 1, 1)?,
+                    NaiveDate::from_ymd_opt(end_year, 12, 31)?,
+                ))
+            }
+            Self::Life => None,
+        }
+    }
+
+    /// True when this horizon period begins strictly after `deadline` (the planned intention
+    /// falls completely beyond the hard external deadline).
+    pub fn conflicts_with_deadline(self, deadline: NaiveDate) -> bool {
+        self.bounds().is_some_and(|(start, _)| start > deadline)
+    }
+
     /// Whether `self` lies strictly before the current period of the same granularity at `today`.
     pub fn is_past_relative_to(self, today: NaiveDate) -> bool {
         match self {
@@ -282,11 +330,7 @@ impl FromStr for Horizon {
 }
 
 fn hidden_list_ids(lists: &[List]) -> HashSet<Id> {
-    lists
-        .iter()
-        .filter(|l| l.archived || l.completed_at.is_some() || !l.in_smart_lists)
-        .map(|l| l.id)
-        .collect()
+    crate::list_tree::ListTree::build(lists).effectively_hidden_ids()
 }
 
 fn is_visible_in_horizons(task: &Task, hidden_lists: &HashSet<Id>) -> bool {
@@ -451,6 +495,7 @@ mod tests {
             start_date: None,
             schedule_bucket: ScheduleBucket::None,
             horizon: None,
+            deadline: None,
             created_at: 0,
         }
     }
@@ -463,6 +508,7 @@ mod tests {
             open_count: 0,
             icon: None,
             folder: None,
+            parent_id: None,
             kind: Kind::Task,
             in_smart_lists,
             archived,
@@ -793,5 +839,29 @@ mod tests {
             dated_all.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
             vec!["Today due", "Wed start only", "Wed done"]
         );
+    }
+
+    #[test]
+    fn horizon_bounds_and_deadline_conflicts() {
+        let w48 = Horizon::Week { year: 2026, week: 48 }; // 2026-11-23..=2026-11-29
+        assert_eq!(w48.bounds(), Some((d(2026, 11, 23), d(2026, 11, 29))));
+        assert!(w48.conflicts_with_deadline(d(2026, 11, 22)), "horizon starts strictly after deadline");
+        assert!(!w48.conflicts_with_deadline(d(2026, 11, 23)), "deadline inside horizon is valid");
+        assert!(!w48.conflicts_with_deadline(d(2026, 11, 28)), "deadline inside horizon is valid");
+
+        let dec = Horizon::Month { year: 2026, month: 12 };
+        assert_eq!(dec.bounds(), Some((d(2026, 12, 1), d(2026, 12, 31))));
+        assert!(dec.conflicts_with_deadline(d(2026, 11, 30)));
+        assert!(!dec.conflicts_with_deadline(d(2026, 12, 1)));
+
+        let q4 = Horizon::Quarter { year: 2026, quarter: 4 };
+        assert_eq!(q4.bounds(), Some((d(2026, 10, 1), d(2026, 12, 31))));
+        assert!(q4.conflicts_with_deadline(d(2026, 9, 30)));
+        assert!(!q4.conflicts_with_deadline(d(2026, 12, 15)));
+
+        assert_eq!(Horizon::Year(2026).bounds(), Some((d(2026, 1, 1), d(2026, 12, 31))));
+        assert_eq!(Horizon::Decade(2020).bounds(), Some((d(2020, 1, 1), d(2029, 12, 31))));
+        assert_eq!(Horizon::Life.bounds(), None);
+        assert!(!Horizon::Life.conflicts_with_deadline(d(2026, 1, 1)));
     }
 }

@@ -21,9 +21,12 @@ use crate::e2ee::{self, E2eeError, E2eeKey};
 use crate::store::Store;
 
 /// Current sync protocol version spoken by this client.
-pub const SYNC_PROTOCOL_VERSION: u32 = 2;
+pub const SYNC_PROTOCOL_VERSION: u32 = 3;
 /// Oldest sync protocol version this client is compatible with.
 pub const MIN_SYNC_PROTOCOL_VERSION: u32 = 1;
+/// Default outbound sync batch byte budget (8 MiB, well under the server's 32 MiB limit even with
+/// E2EE Base64 expansion).
+pub const DEFAULT_SYNC_BATCH_BYTES: usize = 8 * 1024 * 1024;
 
 /// Returned when the sync server speaks a protocol version outside this client's supported range.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,6 +218,13 @@ pub struct SyncRequest {
     sent: i64,
 }
 
+impl SyncRequest {
+    /// Local `sync_log` sequence covered by this request.
+    pub fn sent(&self) -> i64 {
+        self.sent
+    }
+}
+
 /// Extracts the raw local attachment or countdown background filename from a plaintext synced row.
 pub fn extract_plaintext_file_name(entity: &str, row: &Map<String, Json>) -> Option<String> {
     match entity {
@@ -399,6 +409,58 @@ impl Store {
         self.sync_number(SYNC_SEEN)
     }
 
+    /// Builds a pull-only sync request (`changes: []`) without advancing `SYNC_SENT`.
+    /// Used for Protocol v3 paginated pulls.
+    pub fn sync_pull_request(&self, since_override: Option<i64>, limit: Option<usize>) -> Result<SyncRequest> {
+        let sent = self.sync_number(SYNC_SENT)?;
+        let since = since_override.unwrap_or(self.sync_number(SYNC_SEEN)?);
+        let mut obj = Map::new();
+        obj.insert("protocol".into(), Json::from(SYNC_PROTOCOL_VERSION));
+        obj.insert("device".into(), Json::from(self.sync_device()?));
+        obj.insert("since".into(), Json::from(since));
+        obj.insert("changes".into(), Json::Array(Vec::new()));
+        if let Some(lim) = limit {
+            obj.insert("limit".into(), Json::from(lim as u64));
+        }
+        Ok(SyncRequest { body: Json::Object(obj), sent })
+    }
+
+    /// Derives the optional self-hosted E2EE key from the stored `sync_passphrase` setting.
+    pub fn sync_passphrase_key(&self) -> Result<Option<E2eeKey>> {
+        let passphrase = self.setting(SYNC_PASSPHRASE)?.unwrap_or_default();
+        if passphrase.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(E2eeKey::from_passphrase(&passphrase)?))
+        }
+    }
+
+    /// Builds a batched sync request bounded to `max_batch_bytes` (default [`DEFAULT_SYNC_BATCH_BYTES`])
+    /// and returns `(request, has_more_outbound)`.
+    pub fn sync_request_batched(&self, max_batch_bytes: usize) -> Result<(SyncRequest, bool)> {
+        let e2ee_key = self.sync_passphrase_key()?;
+        self.sync_request_batched_with_key(e2ee_key.as_ref(), max_batch_bytes)
+    }
+
+    /// Builds a batched sync request encrypting outbound rows with `e2ee_key`, capped at
+    /// `max_batch_bytes` to avoid HTTP 413 during large Vault imports.
+    pub fn sync_request_batched_with_key(
+        &self,
+        e2ee_key: Option<&E2eeKey>,
+        max_batch_bytes: usize,
+    ) -> Result<(SyncRequest, bool)> {
+        let (changes, sent, has_more) =
+            self.changes_since_batched(self.sync_number(SYNC_SENT)?, max_batch_bytes)?;
+        let wire_changes = encode_wire_changes(changes, e2ee_key)?;
+        let body = serde_json::json!({
+            "protocol": SYNC_PROTOCOL_VERSION,
+            "device": self.sync_device()?,
+            "since": self.sync_number(SYNC_SEEN)?,
+            "changes": wire_changes,
+        });
+        Ok((SyncRequest { body, sent }, has_more))
+    }
+
     /// The next sync's request: this device's unsent changes and what it has seen.
     pub fn sync_request(&self) -> Result<SyncRequest> {
         let passphrase = self.setting(SYNC_PASSPHRASE)?.unwrap_or_default();
@@ -414,26 +476,7 @@ impl Store {
     /// unlocked Fern Cloud Vault DEK) instead of the self-hosted `sync_passphrase` setting.
     pub fn sync_request_with_key(&self, e2ee_key: Option<&E2eeKey>) -> Result<SyncRequest> {
         let (changes, sent) = self.changes_since(self.sync_number(SYNC_SENT)?)?;
-        let mut wire_changes = Vec::with_capacity(changes.len());
-        for change in changes {
-            let fk = change.row.as_ref().and_then(|row| change_file_key(&change.entity, row));
-            let row = match (e2ee_key, change.row) {
-                (Some(key), Some(row)) => Some(key.encrypt_row(&change.entity, &change.key, &row)?),
-                (_, row) => row,
-            };
-            let mut obj = Map::with_capacity(5);
-            obj.insert("entity".into(), Json::from(change.entity));
-            obj.insert("key".into(), Json::from(change.key));
-            obj.insert("at".into(), Json::from(change.at));
-            obj.insert("row".into(), match row {
-                Some(map) => Json::Object(map),
-                None => Json::Null,
-            });
-            if let Some(fk) = fk {
-                obj.insert("file_key".into(), Json::from(fk));
-            }
-            wire_changes.push(Json::Object(obj));
-        }
+        let wire_changes = encode_wire_changes(changes, e2ee_key)?;
         let body = serde_json::json!({
             "protocol": SYNC_PROTOCOL_VERSION,
             "device": self.sync_device()?,
@@ -484,21 +527,99 @@ impl Store {
                 .into());
             }
         }
-        let received = answer["changes"]
-            .as_array()
-            .context("the server's answer has no changes")?
-            .iter()
-            .map(Change::from_json)
-            .collect::<Result<Vec<_>>>()?;
+        let received = parse_change_array(&answer["changes"], "the server's answer has no changes")?;
+        let superseded = match answer.get("superseded") {
+            Some(Json::Array(arr)) => arr.iter().map(Change::from_json).collect::<Result<Vec<_>>>()?,
+            _ => Vec::new(),
+        };
         let position = answer["position"].as_i64().context("the server's answer has no position")?;
+        self.finish_paginated_sync_with_key(request.sent, position, &received, &superseded, e2ee_key)
+    }
+
+    /// Applies one or more pages of incoming sync changes (plus any Protocol v3 `superseded` rows)
+    /// atomically inside a single transaction with `PRAGMA defer_foreign_keys = ON`, guaranteeing
+    /// self-FK and parent-child integrity across paginated server pulls.
+    pub fn finish_paginated_sync_with_key(
+        &self,
+        sent: i64,
+        final_position: i64,
+        received: &[Change],
+        _superseded: &[Change],
+        e2ee_key: Option<&E2eeKey>,
+    ) -> Result<SyncOutcome> {
         self.in_tx(|| {
-            let outcome = self.apply_changes_detailed_with_key(&received, e2ee_key)?;
-            self.set_setting(SYNC_SENT, &request.sent.to_string())?;
-            self.set_setting(SYNC_SEEN, &position.to_string())?;
+            let outcome = self.apply_changes_detailed_with_key(received, e2ee_key)?;
+            self.set_setting(SYNC_SENT, &sent.to_string())?;
+            self.set_setting(SYNC_SEEN, &final_position.to_string())?;
             self.compact_sync_log()?;
             Ok(outcome)
         })
     }
+}
+
+/// Checks whether a Protocol v3 server sync answer indicates additional pull pages (`has_more: true`).
+pub fn sync_answer_has_more(answer: &Json) -> bool {
+    answer.get("has_more").and_then(Json::as_bool).unwrap_or(false)
+}
+
+/// Extracts and validates the `changes` array from a server sync answer.
+pub fn parse_sync_answer_changes(answer: &Json) -> Result<(Vec<Change>, Vec<Change>, i64, bool)> {
+    if let Some(server_proto) = answer.get("protocol").and_then(Json::as_u64) {
+        let server_proto = u32::try_from(server_proto).unwrap_or(u32::MAX);
+        let min_server = answer
+            .get("min_protocol")
+            .and_then(Json::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(MIN_SYNC_PROTOCOL_VERSION);
+        if !(MIN_SYNC_PROTOCOL_VERSION..=SYNC_PROTOCOL_VERSION).contains(&server_proto) {
+            return Err(IncompatibleProtocol {
+                client: SYNC_PROTOCOL_VERSION,
+                server: server_proto,
+                min_server,
+            }
+            .into());
+        }
+    }
+    let received = parse_change_array(&answer["changes"], "the server's answer has no changes")?;
+    let superseded = match answer.get("superseded") {
+        Some(Json::Array(arr)) => arr.iter().map(Change::from_json).collect::<Result<Vec<_>>>()?,
+        _ => Vec::new(),
+    };
+    let position = answer["position"].as_i64().context("the server's answer has no position")?;
+    let has_more = sync_answer_has_more(answer);
+    Ok((received, superseded, position, has_more))
+}
+
+fn parse_change_array(val: &Json, err_msg: &'static str) -> Result<Vec<Change>> {
+    val.as_array()
+        .context(err_msg)?
+        .iter()
+        .map(Change::from_json)
+        .collect::<Result<Vec<_>>>()
+}
+
+fn encode_wire_changes(changes: Vec<Change>, e2ee_key: Option<&E2eeKey>) -> Result<Vec<Json>> {
+    let mut wire_changes = Vec::with_capacity(changes.len());
+    for change in changes {
+        let fk = change.row.as_ref().and_then(|row| change_file_key(&change.entity, row));
+        let row = match (e2ee_key, change.row) {
+            (Some(key), Some(row)) => Some(key.encrypt_row(&change.entity, &change.key, &row)?),
+            (_, row) => row,
+        };
+        let mut obj = Map::with_capacity(5);
+        obj.insert("entity".into(), Json::from(change.entity));
+        obj.insert("key".into(), Json::from(change.key));
+        obj.insert("at".into(), Json::from(change.at));
+        obj.insert("row".into(), match row {
+            Some(map) => Json::Object(map),
+            None => Json::Null,
+        });
+        if let Some(fk) = fk {
+            obj.insert("file_key".into(), Json::from(fk));
+        }
+        wire_changes.push(Json::Object(obj));
+    }
+    Ok(wire_changes)
 }
 
 impl Store {
@@ -566,6 +687,18 @@ impl Store {
     /// The rows changed here after log entry `since`, as they are now, each once with its
     /// latest change time; and the log position they reach.
     pub fn changes_since(&self, since: i64) -> Result<(Vec<Change>, i64)> {
+        let (changes, pos, _) = self.changes_since_batched(since, usize::MAX)?;
+        Ok((changes, pos))
+    }
+
+    /// Reads changed rows after `since`, bounded by an estimated wire byte budget `max_batch_bytes`
+    /// (accounting for ~1.4x E2EE+Base64 expansion). Always includes at least one change when any
+    /// exist so progress never stalls. Returns `(changes, last_seq, has_more)`.
+    pub fn changes_since_batched(
+        &self,
+        since: i64,
+        max_batch_bytes: usize,
+    ) -> Result<(Vec<Change>, i64, bool)> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT entity, key, MAX(at), MAX(seq) FROM sync_log WHERE seq > ?1 GROUP BY entity, key ORDER BY MAX(seq)",
         )?;
@@ -573,12 +706,32 @@ impl Store {
             stmt.query_map([since], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?.collect::<Result<_, _>>()?;
         let mut position = since;
         let mut changes = Vec::new();
-        for (entity, key, at, seq) in logged {
-            position = position.max(seq);
-            let row = self.sync_row(&entity, &key)?;
-            changes.push(Change { entity, key, at, row });
+        let mut used_bytes: usize = 256;
+        let mut has_more = false;
+        for (idx, (entity, key, at, seq)) in logged.iter().enumerate() {
+            let row = self.sync_row(entity, key)?;
+            let raw_est = row
+                .as_ref()
+                .map_or(0, |m| m.values().map(estimate_json_bytes).sum::<usize>())
+                + entity.len()
+                + key.len()
+                + 96;
+            // Account for E2EE + Base64 wire expansion (~1.4x).
+            let wire_est = raw_est.saturating_add(raw_est / 2);
+            if !changes.is_empty() && used_bytes.saturating_add(wire_est) > max_batch_bytes {
+                has_more = idx < logged.len();
+                break;
+            }
+            used_bytes = used_bytes.saturating_add(wire_est);
+            position = position.max(*seq);
+            changes.push(Change {
+                entity: entity.clone(),
+                key: key.clone(),
+                at: *at,
+                row,
+            });
         }
-        Ok((changes, position))
+        Ok((changes, position, has_more))
     }
 
     fn sync_row(&self, entity: &str, key: &str) -> Result<Option<Map<String, Json>>> {
@@ -647,7 +800,35 @@ impl Store {
             let mut table_columns: HashMap<&str, HashSet<String>> = HashMap::new();
             let mut applied = 0;
             let mut conflicts_preserved = 0;
-            let mut conflict_relogs: Vec<(String, i64)> = Vec::new();
+            let mut conflict_relogs: Vec<(&'static str, String, i64)> = Vec::new();
+            // Folders referenced by legacy `lists` rows (which omit `parent_id`) in this batch.
+            let mut legacy_folder_refs: HashSet<String> = HashSet::new();
+            for c in &ordered {
+                if c.entity == "lists"
+                    && let Some(raw_row) = &c.row
+                {
+                    let decrypted;
+                    let plain = if e2ee::is_encrypted_row(raw_row) {
+                        if let Some(key) = explicit_key {
+                            if let Ok(d) = key.decrypt_row(&c.entity, &c.key, raw_row) {
+                                decrypted = d;
+                                &decrypted
+                            } else {
+                                continue;
+                            }
+                        } else {
+                            continue;
+                        }
+                    } else {
+                        raw_row
+                    };
+                    if !plain.contains_key("parent_id")
+                        && let Some(Json::String(fid)) = plain.get("folder_id")
+                    {
+                        legacy_folder_refs.insert(fid.clone());
+                    }
+                }
+            }
 
             for change in ordered {
                 let Ok(keys) = keys_of(&change.entity) else {
@@ -688,6 +869,7 @@ impl Store {
 
                         let filter_row;
                         let conflict_row;
+                        let bridged_list_row;
                         let row = if change.entity == "filters" {
                             filter_row = decode_filter_row(plain_row)?;
                             &filter_row
@@ -695,8 +877,29 @@ impl Store {
                             if let Some(merged) = self.preserve_task_note_conflict(&change.key, sync_sent, plain_row)? {
                                 conflict_row = merged;
                                 conflicts_preserved += 1;
-                                conflict_relogs.push((change.key.clone(), change.at));
+                                conflict_relogs.push(("tasks", change.key.clone(), change.at));
                                 &conflict_row
+                            } else {
+                                plain_row
+                            }
+                        } else if change.entity == "lists" && !plain_row.contains_key("parent_id") {
+                            // Legacy client row without `parent_id`: seed `parent_id = folder_id`
+                            // ONLY on INSERT when the row doesn't exist locally yet; never overwrite
+                            // an existing local `parent_id` during UPDATE.
+                            let exists: bool = self
+                                .conn
+                                .prepare_cached("SELECT 1 FROM lists WHERE id = ?1")?
+                                .query_row([&change.key], |_| Ok(true))
+                                .optional()?
+                                .unwrap_or(false);
+                            if !exists
+                                && let Some(folder_val) = plain_row.get("folder_id")
+                                && !folder_val.is_null()
+                            {
+                                let mut cloned = plain_row.clone();
+                                cloned.insert("parent_id".into(), folder_val.clone());
+                                bridged_list_row = cloned;
+                                &bridged_list_row
                             } else {
                                 plain_row
                             }
@@ -739,6 +942,54 @@ impl Store {
                         self.conn
                             .prepare_cached(&sql)?
                             .execute(params_from_iter(columns.iter().map(|c| to_sql(&row[c.as_str()]))))?;
+
+                        // Bridge legacy `list_folders` sync updates into `lists` without ever
+                        // resurrecting a deleted project or overwriting project-specific fields.
+                        if change.entity == "list_folders"
+                            && let Some(Json::String(name)) = plain_row.get("name")
+                        {
+                            let lists_wm: Option<i64> = self
+                                .conn
+                                .prepare_cached(
+                                    "SELECT MAX(at) FROM (
+                                         SELECT MAX(at) AS at FROM sync_log WHERE entity = 'lists' AND key = ?1
+                                         UNION ALL
+                                         SELECT at FROM sync_watermarks WHERE entity = 'lists' AND key = ?1
+                                     )",
+                                )?
+                                .query_row([&change.key], |r| r.get(0))
+                                .optional()?
+                                .flatten();
+                            let lists_exists: bool = self
+                                .conn
+                                .prepare_cached("SELECT 1 FROM lists WHERE id = ?1")?
+                                .query_row([&change.key], |_| Ok(true))
+                                .optional()?
+                                .unwrap_or(false);
+                            let has_local_child: bool = self
+                                .conn
+                                .prepare_cached("SELECT 1 FROM lists WHERE parent_id = ?1 LIMIT 1")?
+                                .query_row([&change.key], |_| Ok(true))
+                                .optional()?
+                                .unwrap_or(false);
+                            if !lists_exists
+                                && lists_wm.is_none()
+                                && (legacy_folder_refs.contains(&change.key) || has_local_child)
+                            {
+                                let created_at = plain_row
+                                    .get("created_at")
+                                    .and_then(Json::as_i64)
+                                    .unwrap_or(change.at);
+                                self.conn.prepare_cached(
+                                    "INSERT OR IGNORE INTO lists (id, name, created_at, sort_order, parent_id, folder_id, kind, in_smart_lists)
+                                     VALUES (?1, ?2, ?3, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM lists), NULL, NULL, 'task', 1)",
+                                )?.execute(params![&change.key, name, created_at])?;
+                            } else if lists_exists && lists_wm.is_none_or(|wm| wm <= change.at) {
+                                self.conn
+                                    .prepare_cached("UPDATE lists SET name = ?2 WHERE id = ?1")?
+                                    .execute(params![&change.key, name])?;
+                            }
+                        }
                     }
                     None => {
                         let condition: Vec<String> = keys.iter().enumerate().map(|(i, k)| format!("{k} = ?{}", i + 1)).collect();
@@ -756,10 +1007,10 @@ impl Store {
             if !conflict_relogs.is_empty() {
                 let mut relog = self
                     .conn
-                    .prepare_cached("INSERT INTO sync_log (entity, key, at) VALUES ('tasks', ?1, ?2)")?;
+                    .prepare_cached("INSERT INTO sync_log (entity, key, at) VALUES (?1, ?2, ?3)")?;
                 let now_ms = chrono::Utc::now().timestamp_millis();
-                for (task_key, remote_at) in conflict_relogs {
-                    relog.execute(params![task_key, now_ms.max(remote_at + 1)])?;
+                for (entity, row_key, remote_at) in conflict_relogs {
+                    relog.execute(params![entity, row_key, now_ms.max(remote_at + 1)])?;
                 }
             }
             Ok(SyncOutcome { applied, conflicts_preserved })
@@ -805,6 +1056,17 @@ impl Store {
         let mut updated = incoming.clone();
         updated.insert("notes".into(), Json::from(merged));
         Ok(Some(updated))
+    }
+}
+
+fn estimate_json_bytes(value: &Json) -> usize {
+    match value {
+        Json::Null => 4,
+        Json::Bool(_) => 5,
+        Json::Number(_) => 16,
+        Json::String(s) => s.len() + 2,
+        Json::Array(a) => a.iter().map(estimate_json_bytes).sum::<usize>() + 2,
+        Json::Object(o) => o.iter().map(|(k, v)| k.len() + estimate_json_bytes(v) + 4).sum::<usize>() + 2,
     }
 }
 

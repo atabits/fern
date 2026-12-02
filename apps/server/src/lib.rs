@@ -211,6 +211,18 @@ impl Server {
             .filter(|d| !d.is_empty())
             .ok_or_else(|| client_err("a sync needs a device id"))?;
         let since = request["since"].as_i64().unwrap_or(0);
+        let limit: Option<usize> = match &request["limit"] {
+            Value::Null => None,
+            Value::Number(num) => {
+                let n = num
+                    .as_u64()
+                    .and_then(|v| usize::try_from(v).ok())
+                    .filter(|&v| v > 0)
+                    .ok_or_else(|| client_err("limit must be a positive integer"))?;
+                Some(n.min(5000))
+            }
+            _ => return Err(client_err("limit must be a positive integer")),
+        };
         let empty = Vec::new();
         let incoming = match &request["changes"] {
             Value::Null => &empty,
@@ -218,10 +230,12 @@ impl Server {
             _ => return Err(client_err("changes must be a list")),
         };
 
+        let mut superseded: Vec<Value> = Vec::new();
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
-            let mut select_at =
-                tx.prepare_cached("SELECT at FROM changes WHERE entity = ?1 AND key = ?2")?;
+            let mut select_existing = tx.prepare_cached(
+                "SELECT seq, at, row, device FROM changes WHERE entity = ?1 AND key = ?2",
+            )?;
             let mut delete_change =
                 tx.prepare_cached("DELETE FROM changes WHERE entity = ?1 AND key = ?2")?;
             let mut insert_change = tx.prepare_cached(
@@ -250,11 +264,28 @@ impl Server {
                     }
                     _ => return Err(client_err("a change's row must be an object or null")),
                 };
-                let stored: Option<i64> = select_at
-                    .query_row(params![entity, key], |r| r.get(0))
+                let existing: Option<(i64, i64, Option<String>, String)> = select_existing
+                    .query_row(params![entity, key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
                     .optional()?;
-                if stored.is_some_and(|stored| stored > at) {
-                    continue;
+                if let Some((stored_seq, stored_at, stored_row, stored_device)) = existing {
+                    if stored_at > at {
+                        continue;
+                    }
+                    // Protocol v3: if this write overwrites an unseen row from another device,
+                    // return the superseded row so the pushing client can 3-way merge or keep a
+                    // conflict copy in a single round-trip without silent data loss.
+                    if client_proto >= 3 && stored_device != device && stored_seq > since {
+                        let prev_row = match stored_row {
+                            Some(text) => serde_json::from_str(&text)?,
+                            None => Value::Null,
+                        };
+                        superseded.push(json!({
+                            "entity": entity,
+                            "key": key,
+                            "at": stored_at,
+                            "row": prev_row,
+                        }));
+                    }
                 }
                 // A new sequence number, so that devices that saw the old change get this one.
                 delete_change.execute(params![entity, key])?;
@@ -263,20 +294,55 @@ impl Server {
         }
         tx.commit()?;
 
-        let position: i64 = self
+        let max_position: i64 = self
             .conn
             .prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM changes")?
             .query_row([], |r| r.get(0))?;
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT entity, key, at, row FROM changes WHERE seq > ?1 AND device != ?2 ORDER BY seq")?;
-        let outgoing = stmt
-            .query_map(params![since, device], |r| {
-                let row: Option<String> = r.get(3)?;
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, row))
+        let mut raw_rows: Vec<(i64, String, String, i64, Option<String>)> = if let Some(lim) = limit {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT seq, entity, key, at, row FROM changes WHERE seq > ?1 AND device != ?2 ORDER BY seq LIMIT ?3",
+            )?;
+            let fetch = (lim as i64).saturating_add(1);
+            stmt.query_map(params![since, device, fetch], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
             })?
-            .map(|item| {
-                let (entity, key, at, row) = item?;
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        } else {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT seq, entity, key, at, row FROM changes WHERE seq > ?1 AND device != ?2 ORDER BY seq",
+            )?;
+            stmt.query_map(params![since, device], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+
+        let has_more = limit.is_some_and(|lim| raw_rows.len() > lim);
+        if let Some(lim) = limit
+            && raw_rows.len() > lim
+        {
+            raw_rows.truncate(lim);
+        }
+        let position = if has_more {
+            raw_rows.last().map(|r| r.0).unwrap_or(since)
+        } else {
+            max_position
+        };
+        let outgoing = raw_rows
+            .into_iter()
+            .map(|(_seq, entity, key, at, row)| {
                 let row = match row {
                     Some(text) => serde_json::from_str(&text)?,
                     None => Value::Null,
@@ -284,12 +350,17 @@ impl Server {
                 Ok(json!({ "entity": entity, "key": key, "at": at, "row": row }))
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(json!({
-            "protocol": SYNC_PROTOCOL_VERSION,
-            "min_protocol": MIN_SYNC_PROTOCOL_VERSION,
-            "changes": outgoing,
-            "position": position,
-        }))
+
+        let mut resp = serde_json::Map::new();
+        resp.insert("protocol".into(), json!(SYNC_PROTOCOL_VERSION));
+        resp.insert("min_protocol".into(), json!(MIN_SYNC_PROTOCOL_VERSION));
+        resp.insert("changes".into(), Value::Array(outgoing));
+        resp.insert("position".into(), json!(position));
+        if client_proto >= 3 {
+            resp.insert("has_more".into(), json!(has_more));
+            resp.insert("superseded".into(), Value::Array(superseded));
+        }
+        Ok(Value::Object(resp))
     }
 
     /// Removes unreferenced regular files in `<data>.files` older than `min_age`.

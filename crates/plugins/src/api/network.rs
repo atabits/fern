@@ -17,9 +17,27 @@ use super::{PluginApiState, PluginUiEffect};
 use crate::http::{HttpRequest, validate_target_uri_syntax};
 use crate::oauth::{
     DEFAULT_OAUTH_TIMEOUT_SEC, DEFAULT_REDIRECT_HOST, DEFAULT_REDIRECT_PATH, DEFAULT_REDIRECT_PORT,
-    OAuthAuthorizeOptions, OAuthAuthorizeRequest, OAuthRefreshRequest, OAuthTokenAuth,
-    run_oauth_authorize_with_options, run_oauth_refresh,
+    OAuthAuthorizeOptions, OAuthAuthorizeRequest, OAuthHttpError, OAuthRefreshRequest,
+    OAuthTokenAuth, run_oauth_authorize_with_options, run_oauth_refresh,
 };
+
+fn throw_oauth_error<'js>(ctx: &Ctx<'js>, st: &PluginApiState, err: anyhow::Error) -> rquickjs::Error {
+    let scrubbed = st.scrub(&format!("{err:#}"));
+    if let Ok(ex) = Exception::from_message(ctx.clone(), &scrubbed) {
+        if let Some(http_err) = err.downcast_ref::<OAuthHttpError>() {
+            let _ = ex.set("status", i32::from(http_err.status));
+            let _ = ex.set("transient", http_err.transient);
+            if let Some(ref code) = http_err.oauth_error {
+                let _ = ex.set("oauthError", st.scrub(code));
+            }
+        } else {
+            // Transport / DNS / timeout failures during refresh are transient (keep stored tokens).
+            let _ = ex.set("transient", true);
+        }
+        return ctx.throw(ex.into_value());
+    }
+    Exception::throw_message(ctx, &scrubbed)
+}
 
 pub(super) fn install_http<'js>(
     ctx: &Ctx<'js>,
@@ -426,7 +444,9 @@ pub(super) fn install_oauth<'js>(
                     let promised = Promised::from(async move {
                         let summary = match rx.await {
                             Ok(Ok(s)) => s,
-                            Ok(Err(err)) => return Err(throw_scrubbed(&ctx_for_fut, &st_for_fut, err)),
+                            Ok(Err(err)) => {
+                                return Err(throw_oauth_error(&ctx_for_fut, &st_for_fut, err));
+                            }
                             Err(_) => {
                                 return Err(Exception::throw_message(
                                     &ctx_for_fut,

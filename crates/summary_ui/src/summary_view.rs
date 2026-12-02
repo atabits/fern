@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use chrono::{Local, NaiveDate};
 use fern_core::markdown::{self, Format};
-use fern_core::summary::{Field, GroupKey, Period, SummaryGroup, SummaryOptions, summarize};
+use fern_core::summary::{Field, GroupKey, Period, SummaryGroup, SummaryOptions};
 use fern_core::{List, Priority, Store, Task};
 use gpui::{ClipboardItem, Entity, FocusHandle, Focusable as _, FontWeight};
 use ui::prelude::*;
@@ -39,6 +39,7 @@ enum Menu {
 /// Cached summary report & filter metadata so `SummaryView::render()` performs zero SQLite reads.
 struct CachedSummary {
     report: Arc<Report>,
+    deadline_stats: fern_core::summary::DeadlineStats,
     lists: Vec<List>,
     tags: Vec<fern_core::Tag>,
     templates: Vec<fern_core::summary::SummaryTemplate>,
@@ -177,12 +178,17 @@ fn line(task: &Task, fields: &[Field], lists: &[List], hour12: bool, strings: &S
         out.push_str(&format!("[{}] ", short_date(day, strings)));
     }
     if fields.contains(&Field::Title) { out.push_str(&task.title); }
-    if fields.contains(&Field::TaskTime)
-        && let Some(due) = task.due_date
-    {
-        out.push_str(&format!(" · {}", short_date(due, strings)));
-        if let Some(time) = task.due_time {
-            out.push_str(&format!(" {}", calendar::format_time_with(time, hour12, strings)));
+    if fields.contains(&Field::TaskTime) {
+        if let Some(due) = task.due_date {
+            out.push_str(&format!(" · {}", short_date(due, strings)));
+            if let Some(time) = task.due_time {
+                out.push_str(&format!(" {}", calendar::format_time_with(time, hour12, strings)));
+            }
+        }
+        if let Some(dl) = task.deadline
+            && task.due_date != Some(dl)
+        {
+            out.push_str(&format!(" · {}: {}", strings.deadline, short_date(dl, strings)));
         }
     }
     if fields.contains(&Field::List) {
@@ -643,7 +649,9 @@ impl SummaryView {
             let tags = self.store.tags().unwrap_or_default();
             let templates = self.store.summary_templates().unwrap_or_default();
             let prefs = desktop_common::ActivePreferences::get(cx);
-            let groups = summarize(&tasks, &self.options, today, prefs.week_start);
+            let list_tree = fern_core::ListTree::build(&lists);
+            let groups = fern_core::summary::summarize_with_lists(&tasks, &self.options, today, prefs.week_start, Some(&list_tree));
+            let deadline_stats = fern_core::summary::deadline_stats_with_lists(&tasks, &self.options, today, prefs.week_start, Some(&list_tree));
             let mut report = report(&groups, &self.options, &lists, today, prefs.week_start, prefs.hour12, strings);
             let sessions = if self.options.fields.contains(&Field::Focus) {
                 self.store.focus_sessions().unwrap_or_default()
@@ -679,6 +687,7 @@ impl SummaryView {
             }
             self.cache = Some(CachedSummary {
                 report: Arc::new(report),
+                deadline_stats,
                 lists,
                 tags,
                 templates,
@@ -737,6 +746,11 @@ impl Render for SummaryView {
             .as_ref()
             .map(|c| Arc::clone(&c.report))
             .unwrap_or_else(|| Arc::new(Report { heading: String::new(), groups: Vec::new() }));
+        let deadline_stats = self
+            .cache
+            .as_ref()
+            .map(|c| c.deadline_stats)
+            .unwrap_or_default();
         let empty = report.groups.is_empty();
         let edited = self.edited_markdown(cx);
         let has_manual_edits = edited.is_some();
@@ -776,6 +790,27 @@ impl Render for SummaryView {
             })
             .when(editor.is_none() && !has_manual_edits, |el| {
                 el.child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).pb_1().child(report.heading.clone()))
+            })
+            .when(editor.is_none() && !has_manual_edits && deadline_stats.total > 0, |el| {
+                let text = strings
+                    .summary_deadlines_on_time
+                    .replace("{on}", &deadline_stats.on_time.to_string())
+                    .replace("{total}", &deadline_stats.total.to_string());
+                let tone = if deadline_stats.open_overdue > 0 {
+                    Color::Error
+                } else if deadline_stats.late > 0 {
+                    Color::Warning
+                } else {
+                    Color::Muted
+                };
+                el.child(
+                    h_flex()
+                        .pb_2()
+                        .gap_1p5()
+                        .items_center()
+                        .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(tone))
+                        .child(Label::new(text).size(LabelSize::Small).color(tone)),
+                )
             })
             .when(editor.is_none() && !has_manual_edits && empty, |el| {
                 el.child(Label::new(strings.summary_empty).color(Color::Muted))

@@ -20,7 +20,7 @@ const INSERT_REPEAT_SNAPSHOT_SQL: &str = concat!(
     ") SELECT ?2, parent_id, kind, title, notes, priority, due_date, due_time, \
        ?3, created_at, list_id, NULL, NULL, NULL, NULL, end_date, end_time, ?3, NULL, \
        section_id, estimate, NULL, location, timezone, is_floating, NULL, 0, \
-       start_date, schedule_bucket, horizon \
+       start_date, schedule_bucket, horizon, deadline \
      FROM tasks WHERE id = ?1"
 );
 
@@ -29,8 +29,8 @@ macro_rules! insert_task_full_sql {
         concat!(
             "INSERT INTO tasks (id, title, notes, list_id, kind, priority, due_date, due_time, \
              repeat, reminders, created_at, end_date, end_time, location, timezone, is_floating, \
-             constant_reminder, start_date, schedule_bucket, horizon, sort_order) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ",
+             constant_reminder, start_date, schedule_bucket, horizon, deadline, sort_order) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ",
             $order,
             ")"
         )
@@ -71,6 +71,23 @@ impl Store {
     /// Creates the task, tags and checklist atomically so a failed submission can be retried.
     pub fn create_task(&self, draft: TaskDraft, top: bool) -> Result<Task> {
         self.in_tx(|| self.insert_task_draft(draft, top))
+    }
+
+    /// Creates a task and optionally attaches it to `parent_id` inside one atomic transaction.
+    pub fn create_task_with_parent(
+        &self,
+        draft: TaskDraft,
+        top: bool,
+        parent_id: Option<Id>,
+    ) -> Result<Task> {
+        self.in_tx(|| {
+            let task = self.insert_task_draft(draft, top)?;
+            if let Some(pid) = parent_id {
+                self.set_parent(task.id, Some(pid))?;
+                return self.task(task.id)?.context("created task not found");
+            }
+            Ok(task)
+        })
     }
 
     fn insert_task_draft(&self, mut draft: TaskDraft, top: bool) -> Result<Task> {
@@ -164,7 +181,10 @@ impl Store {
             wont_do_at: None,
             in_progress_at: None,
             end_date: draft.due_date.and(draft.end_date),
-            end_time: draft.due_date.and(draft.end_date).and(draft.end_time),
+            end_time: draft
+                .due_date
+                .and(draft.end_time)
+                .filter(|_| draft.end_date.is_some() || draft.due_time.is_some()),
             location,
             timezone,
             is_floating: draft.is_floating,
@@ -178,6 +198,7 @@ impl Store {
             start_date: draft.start_date,
             schedule_bucket,
             horizon,
+            deadline: draft.deadline,
             created_at: now_ms(),
         };
         if task.location.is_some()
@@ -187,6 +208,7 @@ impl Store {
             || task.start_date.is_some()
             || task.schedule_bucket != ScheduleBucket::None
             || task.horizon.is_some()
+            || task.deadline.is_some()
         {
             let sql = if top { INSERT_TASK_FULL_TOP_SQL } else { INSERT_TASK_FULL_BOTTOM_SQL };
             self.conn.prepare_cached(sql)?.execute(params![
@@ -205,6 +227,7 @@ impl Store {
                 task.start_date.map(|date| date.format(DATE_FORMAT).to_string()),
                 task.schedule_bucket.as_str(),
                 task.horizon.map(|h| h.as_code()),
+                task.deadline.map(|date| date.format(DATE_FORMAT).to_string()),
             ])?;
         } else {
             let sql = if top { INSERT_TASK_BASIC_TOP_SQL } else { INSERT_TASK_BASIC_BOTTOM_SQL };
@@ -278,7 +301,10 @@ impl Store {
     /// any) and the list of descendants newly completed alongside `id`.
     pub fn complete_with_cascaded(&self, id: Id, completed: bool) -> Result<(Option<Id>, Vec<Id>)> {
         if completed && let Some(task) = self.task(id)? {
-            if let (Some(repeat), Some(anchor_date)) = (task.repeat.clone(), task.due_date.or(task.start_date)) {
+            if let (Some(repeat), Some(anchor_date)) = (
+                task.repeat.clone(),
+                task.due_date.or(task.start_date).or(task.deadline),
+            ) {
                 let today = chrono::Local::now().date_naive();
                 let holidays = if repeat.skip_holidays {
                     let anchor = if repeat.from_completion { today } else { anchor_date };
@@ -289,11 +315,13 @@ impl Store {
                 if let Some(next) = repeat.next_for_with_holidays(anchor_date, today, |d| holidays.contains(&d)) {
                     let copy = self.in_tx(|| {
                         let copy = self.snapshot_repeat_copy(id)?;
-                        // Shift due_date, end_date, and start_date together by the same recurrence delta.
+                        // Shift due_date, end_date, start_date, and deadline together by the same recurrence delta
+                        // so any lead-time buffer before the deadline is preserved across cycles.
                         let delta = next - anchor_date;
                         let next_due = task.due_date.map(|d| (d + delta).format(DATE_FORMAT).to_string());
                         let next_end = task.end_date.map(|end| (end + delta).format(DATE_FORMAT).to_string());
                         let next_start = task.start_date.map(|start| (start + delta).format(DATE_FORMAT).to_string());
+                        let next_deadline = task.deadline.map(|dl| (dl + delta).format(DATE_FORMAT).to_string());
                         let next_bucket = if task.start_date.is_none()
                             && task.schedule_bucket == ScheduleBucket::Evening
                         {
@@ -305,7 +333,7 @@ impl Store {
                         self.conn.execute(
                             "UPDATE tasks SET due_date = ?2, end_date = ?3, start_date = ?4, schedule_bucket = ?5,
                                     snoozed_until = NULL, in_progress_at = NULL,
-                                    repeat = COALESCE(?6, repeat) WHERE id = ?1",
+                                    repeat = COALESCE(?6, repeat), deadline = ?7 WHERE id = ?1",
                             params![
                                 id.to_string(),
                                 next_due,
@@ -313,6 +341,7 @@ impl Store {
                                 next_start,
                                 next_bucket.as_str(),
                                 next_repeat,
+                                next_deadline,
                             ],
                         )?;
                         self.conn.execute(
@@ -325,6 +354,7 @@ impl Store {
                 }
             } else if task.due_date.is_none()
                 && task.start_date.is_none()
+                && task.deadline.is_none()
                 && let (Some(repeat), Some(horizon)) = (task.repeat.clone(), task.horizon)
                 && let Some(next_horizon) = horizon.advance_for_recurrence(&repeat)
             {
@@ -427,7 +457,7 @@ impl Store {
         end: Option<NaiveDate>,
         repeat: Option<&Recurrence>,
     ) -> Result<()> {
-        self.undo_repeat_inner(id, copy, due, end, None, repeat)
+        self.undo_repeat_inner(id, copy, due, end, None, None, repeat)
     }
 
     /// Like [`Self::undo_repeat`], also explicitly restoring `horizon` even if the completed copy
@@ -441,9 +471,26 @@ impl Store {
         horizon: Option<Horizon>,
         repeat: Option<&Recurrence>,
     ) -> Result<()> {
-        self.undo_repeat_inner(id, copy, due, end, Some(horizon), repeat)
+        self.undo_repeat_inner(id, copy, due, end, Some(horizon), None, repeat)
     }
 
+    /// Like [`Self::undo_repeat_with_horizon`], also explicitly restoring `deadline` even if the
+    /// completed copy row is no longer present.
+    #[allow(clippy::too_many_arguments)]
+    pub fn undo_repeat_full(
+        &self,
+        id: Id,
+        copy: Id,
+        due: Option<NaiveDate>,
+        end: Option<NaiveDate>,
+        horizon: Option<Horizon>,
+        deadline: Option<NaiveDate>,
+        repeat: Option<&Recurrence>,
+    ) -> Result<()> {
+        self.undo_repeat_inner(id, copy, due, end, Some(horizon), Some(deadline), repeat)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn undo_repeat_inner(
         &self,
         id: Id,
@@ -451,6 +498,7 @@ impl Store {
         due: Option<NaiveDate>,
         end: Option<NaiveDate>,
         explicit_horizon: Option<Option<Horizon>>,
+        explicit_deadline: Option<Option<NaiveDate>>,
         repeat: Option<&Recurrence>,
     ) -> Result<()> {
         self.in_tx(|| {
@@ -466,12 +514,25 @@ impl Store {
             if !parent_alive {
                 return Ok(());
             }
-            let copy_schedule: Option<(Option<String>, String, Option<String>)> = self
+            struct CopySchedule {
+                start_date: Option<String>,
+                schedule_bucket: String,
+                horizon: Option<String>,
+                deadline: Option<String>,
+            }
+            let copy_schedule: Option<CopySchedule> = self
                 .conn
                 .query_row(
-                    "SELECT start_date, schedule_bucket, horizon FROM tasks WHERE id = ?1",
+                    "SELECT start_date, schedule_bucket, horizon, deadline FROM tasks WHERE id = ?1",
                     [copy.to_string()],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    |row| {
+                        Ok(CopySchedule {
+                            start_date: row.get(0)?,
+                            schedule_bucket: row.get(1)?,
+                            horizon: row.get(2)?,
+                            deadline: row.get(3)?,
+                        })
+                    },
                 )
                 .optional()?;
             self.conn.execute(
@@ -481,14 +542,24 @@ impl Store {
                 params![id.to_string(), copy.to_string()],
             )?;
             self.conn.execute("DELETE FROM tasks WHERE id = ?1", [copy.to_string()])?;
-            if let Some((start_date, schedule_bucket, copy_horizon)) = copy_schedule {
+            if let Some(CopySchedule {
+                start_date,
+                schedule_bucket,
+                horizon: copy_horizon,
+                deadline: copy_deadline,
+            }) = copy_schedule
+            {
                 let restored_horizon = match explicit_horizon {
                     Some(h) => h.map(|v| v.as_code()),
                     None => copy_horizon,
                 };
+                let restored_deadline = match explicit_deadline {
+                    Some(dl) => dl.map(|d| d.format(DATE_FORMAT).to_string()),
+                    None => copy_deadline,
+                };
                 self.conn.execute(
                     "UPDATE tasks SET due_date = ?2, end_date = ?3, repeat = COALESCE(?4, repeat),
-                            start_date = ?5, schedule_bucket = ?6, horizon = ?7 WHERE id = ?1",
+                            start_date = ?5, schedule_bucket = ?6, horizon = ?7, deadline = ?8 WHERE id = ?1",
                     params![
                         id.to_string(),
                         due.map(|d| d.format(DATE_FORMAT).to_string()),
@@ -497,18 +568,27 @@ impl Store {
                         start_date,
                         schedule_bucket,
                         restored_horizon,
+                        restored_deadline,
                     ],
                 )?;
-            } else if let Some(h) = explicit_horizon {
+            } else if explicit_horizon.is_some() || explicit_deadline.is_some() {
+                let restored_horizon = explicit_horizon.flatten().map(|v| v.as_code());
+                let restored_deadline = explicit_deadline
+                    .flatten()
+                    .map(|d| d.format(DATE_FORMAT).to_string());
                 self.conn.execute(
                     "UPDATE tasks SET due_date = ?2, end_date = ?3, repeat = COALESCE(?4, repeat),
-                            horizon = ?5 WHERE id = ?1",
+                            horizon = CASE WHEN ?5 THEN ?6 ELSE horizon END,
+                            deadline = CASE WHEN ?7 THEN ?8 ELSE deadline END WHERE id = ?1",
                     params![
                         id.to_string(),
                         due.map(|d| d.format(DATE_FORMAT).to_string()),
                         end.map(|d| d.format(DATE_FORMAT).to_string()),
                         repeat.map(ToString::to_string),
-                        h.map(|v| v.as_code()),
+                        explicit_horizon.is_some(),
+                        restored_horizon,
+                        explicit_deadline.is_some(),
+                        restored_deadline,
                     ],
                 )?;
             } else {
@@ -526,13 +606,14 @@ impl Store {
         })
     }
 
-    /// Sets or clears the repeat rule. A repeating task needs a due date or matching horizon;
-    /// `today` is used when the task has neither.
+    /// Sets or clears the repeat rule. A repeating task needs a due date, deadline, or matching horizon;
+    /// `today` is used when the task has none of those.
     pub fn set_repeat(&self, id: Id, repeat: Option<Recurrence>, today: NaiveDate) -> Result<()> {
         self.in_tx(|| {
             if let Some(ref rule) = repeat
                 && let Some(task) = self.task(id)?
                 && task.due_date.is_none()
+                && task.deadline.is_none()
                 && !task.horizon.is_some_and(|h| h.advance_for_recurrence(rule).is_some())
             {
                 self.set_due(id, Some(today), task.due_time)?;
@@ -563,7 +644,7 @@ impl Store {
                      estimate = o.estimate, location = o.location, timezone = o.timezone,
                      is_floating = o.is_floating, constant_reminder = o.constant_reminder,
                      start_date = o.start_date, schedule_bucket = o.schedule_bucket,
-                     horizon = o.horizon
+                     horizon = o.horizon, deadline = o.deadline
                  FROM (SELECT * FROM tasks WHERE id = ?2) AS o WHERE tasks.id = ?1",
                 params![copy.id.to_string(), id.to_string()],
             )?;
@@ -616,8 +697,18 @@ impl Store {
 
     /// Sets the end of a task's duration; `None` makes it a plain due date again.
     pub fn set_due_end(&self, id: Id, end: Option<(NaiveDate, Option<NaiveTime>)>) -> Result<()> {
-        let date = end.map(|(d, _)| d.format(DATE_FORMAT).to_string());
-        let time = end.and_then(|(_, t)| t).map(|t| t.format(TIME_FORMAT).to_string());
+        self.set_due_end_parts(id, end.map(|(d, _)| d), end.and_then(|(_, t)| t))
+    }
+
+    /// Sets `end_date` and `end_time` independently (supporting single-day timed blocks with `end_date = None`).
+    pub fn set_due_end_parts(
+        &self,
+        id: Id,
+        end_date: Option<NaiveDate>,
+        end_time: Option<NaiveTime>,
+    ) -> Result<()> {
+        let date = end_date.map(|d| d.format(DATE_FORMAT).to_string());
+        let time = end_time.map(|t| t.format(TIME_FORMAT).to_string());
         self.conn.execute(
             "UPDATE tasks SET end_date = ?2, end_time = ?3 WHERE id = ?1",
             params![id.to_string(), date, time],
@@ -714,6 +805,20 @@ impl Store {
 
     pub fn set_reminders(&self, id: Id, reminders: &[i64]) -> Result<()> {
         self.update(id, "reminders", crate::reminder::format(reminders))
+    }
+
+    /// Sets or clears the task's hard external deadline without touching `due_date`, `end_date`, or `horizon`.
+    /// Clears any stale reminder snooze if the task has no scheduled `due_date`.
+    pub fn set_deadline(&self, id: Id, deadline: Option<NaiveDate>) -> Result<()> {
+        let date_str = deadline.map(|d| d.format(DATE_FORMAT).to_string());
+        self.conn.execute(
+            "UPDATE tasks
+             SET deadline = ?2,
+                 snoozed_until = CASE WHEN due_date IS NULL THEN NULL ELSE snoozed_until END
+             WHERE id = ?1",
+            params![id.to_string(), date_str],
+        )?;
+        Ok(())
     }
 
     /// Sets the due date. A time without a date is meaningless and is dropped.

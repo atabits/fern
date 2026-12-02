@@ -11,6 +11,7 @@ pub(super) struct RowsCacheKey {
     pub(super) sort: SortBy,
     pub(super) group: GroupBy,
     pub(super) show_completed: bool,
+    pub(super) show_subprojects_in_list: bool,
     pub(super) descending: bool,
     pub(super) closed_range: ClosedRange,
     pub(super) closed_lists: Option<Vec<Option<Id>>>,
@@ -23,10 +24,56 @@ pub(super) struct RowsCacheKey {
     pub(super) week_start: chrono::Weekday,
 }
 
+/// One visual segment in the single-line project header breadcrumb trail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum BreadcrumbSegment {
+    Project(Id, String),
+    Ellipsis { full_path: String },
+}
+
+/// Builds a compact single-line ancestor breadcrumb trail for `list_id`.
+/// For depths `1..=4` every ancestor (including the immediate parent) is shown;
+/// for deeper chains (`> 4` ancestors) middle ancestors collapse into `…` with a full-path tooltip:
+/// `Root / … / Grandparent / Parent`.
+pub(super) fn project_breadcrumb_segments(lists: &[List], list_id: Id) -> Vec<BreadcrumbSegment> {
+    let tree = fern_core::ListTree::build(lists);
+    let path = tree.breadcrumb_path(list_id);
+    if path.is_empty() {
+        return Vec::new();
+    }
+    if path.len() <= 4 {
+        return path
+            .into_iter()
+            .map(|l| BreadcrumbSegment::Project(l.id, l.name.clone()))
+            .collect();
+    }
+    let full_path = tree.path_label(list_id, " / ");
+    let first = path[0];
+    let grandparent = path[path.len() - 2];
+    let parent = path[path.len() - 1];
+    vec![
+        BreadcrumbSegment::Project(first.id, first.name.clone()),
+        BreadcrumbSegment::Ellipsis { full_path },
+        BreadcrumbSegment::Project(grandparent.id, grandparent.name.clone()),
+        BreadcrumbSegment::Project(parent.id, parent.name.clone()),
+    ]
+}
+
 /// An entry of the task list: a row, or what the list shows around the rows.
 #[derive(Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub(super) enum ListEntry {
+    /// Editable project description right under the project header (`View::List`).
+    /// Includes notes content, edit state, and archived/read-only state so `sync_list`
+    /// always remeasures row height after saving, cancelling, undoing, or syncing notes.
+    ProjectNotes {
+        id: Id,
+        notes: String,
+        editing: bool,
+        read_only: bool,
+    },
+    /// Empty-state hint rendered inside the project list right under `ProjectNotes`.
+    EmptyProject,
     /// The field for a new section's name.
     NewSection,
     /// Today's habits.
@@ -34,6 +81,58 @@ pub(super) enum ListEntry {
     /// The countdowns shown in Today.
     Countdowns,
     Row(Row),
+}
+
+/// Uniform horizontal indent for tasks/sections inside any inline subproject (SingularityApp style:
+/// all nested subproject headers align on one left edge, while their contents sit cleanly under the title).
+pub(super) const SUBPROJECT_CONTENT_INDENT: f32 = 12.0;
+
+/// Inline subproject ownership & nesting metadata precomputed per `list_entries` row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct EntryProjectCtx {
+    pub(super) owner: Option<Id>,
+    pub(super) subproject_depth: usize,
+    pub(super) is_subproject_header: bool,
+}
+
+impl EntryProjectCtx {
+    pub(super) fn indent_px(self) -> f32 {
+        if self.subproject_depth > 0 && !self.is_subproject_header {
+            SUBPROJECT_CONTENT_INDENT
+        } else {
+            0.0
+        }
+    }
+}
+
+fn compute_entry_project_ctx(entries: &[ListEntry]) -> Vec<EntryProjectCtx> {
+    let mut ctx = Vec::with_capacity(entries.len());
+    let mut cur_owner: Option<Id> = None;
+    let mut cur_depth: usize = 0;
+    for entry in entries {
+        match entry {
+            ListEntry::Row(Row::Subproject { list, depth, .. }) => {
+                cur_owner = Some(list.id);
+                cur_depth = *depth;
+                ctx.push(EntryProjectCtx {
+                    owner: Some(list.id),
+                    subproject_depth: *depth,
+                    is_subproject_header: true,
+                });
+            }
+            ListEntry::Row(_) => {
+                ctx.push(EntryProjectCtx {
+                    owner: cur_owner,
+                    subproject_depth: cur_depth,
+                    is_subproject_header: false,
+                });
+            }
+            _ => {
+                ctx.push(EntryProjectCtx::default());
+            }
+        }
+    }
+    ctx
 }
 
 /// A round color option; `None` is "no color", drawn as an outlined circle.
@@ -51,9 +150,26 @@ impl TodoView {
     }
 
     pub(super) fn sync_list(&mut self, entries: Vec<ListEntry>, rows: Rc<Vec<Row>>) {
+        let new_ctx = compute_entry_project_ctx(&entries);
         let old = &self.list_entries;
-        let start = old.iter().zip(&entries).take_while(|(a, b)| a == b).count();
-        let end = old[start..].iter().rev().zip(entries[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+        let old_ctx = &self.list_entry_ctx;
+        let start = old
+            .iter()
+            .zip(&entries)
+            .enumerate()
+            .take_while(|(i, (a, b))| a == b && old_ctx.get(*i) == new_ctx.get(*i))
+            .count();
+        let end = old[start..]
+            .iter()
+            .rev()
+            .zip(entries[start..].iter().rev())
+            .enumerate()
+            .take_while(|(k, (a, b))| {
+                a == b
+                    && old_ctx.get(old.len().saturating_sub(1 + k))
+                        == new_ctx.get(entries.len().saturating_sub(1 + k))
+            })
+            .count();
         if start < old.len() || old.len() != entries.len() {
             let inserted = entries.len() - start - end;
             self.list_state.splice(start..old.len() - end, inserted);
@@ -61,27 +177,60 @@ impl TodoView {
                 self.list_state.remeasure_items(start..start + inserted);
             }
         }
+        let editing_notes = self.project_notes_edit.is_some();
         for (ix, entry) in entries.iter().enumerate() {
-            if !matches!(entry, ListEntry::Row(_)) {
+            if matches!(entry, ListEntry::Habits | ListEntry::Countdowns)
+                || (editing_notes && matches!(entry, ListEntry::ProjectNotes { .. }))
+            {
                 self.list_state.remeasure_items(ix..ix + 1);
             }
         }
         self.list_rows = rows;
         self.list_entries = entries;
+        self.list_entry_ctx = new_ctx;
     }
 
     pub(super) fn sync_list_entries(&mut self, strings: &Strings, cx: &App) -> bool {
         let rows = self.rows_rc(strings, cx);
         let rows_empty = rows.is_empty();
-        let list_key = (self.rows_cache_key(strings, cx), self.new_section.is_some(), self.view == View::Next7Days);
+        let is_project_view = matches!(self.view, View::List(_));
+        let list_key = (
+            self.rows_cache_key(strings, cx),
+            self.new_section.is_some(),
+            self.view == View::Next7Days,
+            self.project_notes_edit.is_some(),
+            self.active_inline_project,
+        );
         if self.synced_list_key.as_ref() == Some(&list_key) && !self.list_entries.is_empty() {
+            let editing_notes = self.project_notes_edit.is_some();
             for (ix, entry) in self.list_entries.iter().enumerate() {
-                if !matches!(entry, ListEntry::Row(_)) {
+                if matches!(entry, ListEntry::Habits | ListEntry::Countdowns)
+                    || (editing_notes && matches!(entry, ListEntry::ProjectNotes { .. }))
+                {
                     self.list_state.remeasure_items(ix..ix + 1);
                 }
             }
         } else {
-            let mut entries = Vec::with_capacity(rows.len() + 3);
+            let mut entries = Vec::with_capacity(rows.len() + 5);
+            if let View::List(root_id) = self.view {
+                let notes = self
+                    .lists
+                    .iter()
+                    .find(|l| l.id == root_id)
+                    .map(|l| l.notes.clone())
+                    .unwrap_or_default();
+                let editing = self
+                    .project_notes_edit
+                    .as_ref()
+                    .is_some_and(|(id, ..)| *id == root_id);
+                let read_only = self.is_list_archived(root_id);
+                entries.push(ListEntry::ProjectNotes {
+                    id: root_id,
+                    notes,
+                    editing,
+                    read_only,
+                });
+            }
             if self.new_section.is_some() {
                 entries.push(ListEntry::NewSection);
             }
@@ -89,7 +238,11 @@ impl TodoView {
             if self.view == View::Next7Days {
                 entries.push(ListEntry::Habits);
             }
-            entries.extend(rows.iter().cloned().map(ListEntry::Row));
+            if rows_empty && is_project_view {
+                entries.push(ListEntry::EmptyProject);
+            } else {
+                entries.extend(rows.iter().cloned().map(ListEntry::Row));
+            }
             if self.view != View::Next7Days {
                 entries.push(ListEntry::Habits);
             }
@@ -97,12 +250,14 @@ impl TodoView {
             self.sync_list(entries, rows);
             self.synced_list_key = Some(list_key);
         }
-        rows_empty
+        rows_empty && !is_project_view
     }
 
     pub(super) fn render_entry(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         // Each entry spans the list's width, as in the column the list replaced.
         let entry_bounds = self.list_entry_bounds.clone();
+        let ctx = self.list_entry_ctx.get(ix).copied().unwrap_or_default();
+        let indent_px = ctx.indent_px();
         div()
             .relative()
             .w_full()
@@ -114,14 +269,25 @@ impl TodoView {
                 .absolute()
                 .size_full(),
             )
-            .child(self.render_entry_content(ix, cx))
+            .child(
+                div()
+                    .w_full()
+                    .when(indent_px > 0., |el| el.pl(px(indent_px)))
+                    .child(self.render_entry_content(ix, ctx, cx)),
+            )
             .into_any_element()
     }
 
-    pub(super) fn render_entry_content(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_entry_content(&mut self, ix: usize, ctx: EntryProjectCtx, cx: &mut Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
         let empty = || div().into_any_element();
         match self.list_entries.get(ix).cloned() {
+            Some(ListEntry::ProjectNotes { id: list_id, .. }) => self.render_project_notes(list_id, strings, cx),
+            Some(ListEntry::EmptyProject) => div()
+                .w_full()
+                .pt(px(48.))
+                .child(self.render_empty_state(strings, &cx.theme().clone(), px(12.)))
+                .into_any_element(),
             Some(ListEntry::NewSection) => match self.new_section.clone() {
                 Some(input) => h_flex()
                     .h(px(32.))
@@ -138,15 +304,23 @@ impl TodoView {
             Some(ListEntry::Row(Row::Section { section, count, collapsed })) => {
                 self.render_section(section, count, collapsed, strings, cx)
             }
+            Some(ListEntry::Row(Row::Subproject { list, depth, progress, task_count, .. })) => {
+                self.render_inline_subproject(list, depth, progress, task_count, strings, cx)
+            }
             // As the original's, a group folds by its header, the arrow in the gutter.
             Some(ListEntry::Row(Row::Day { label, count, drop })) => {
-                let collapsed = self.collapsed_days.contains(&label);
-                let key = label.clone();
+                let key = task_rows::day_collapse_key_in(ctx.owner, &label, drop.as_ref());
+                let collapsed = self.collapsed_days.contains(&key);
                 let accent = cx.theme().colors().accent;
                 let drop_on_header = drop.clone();
                 let header_id: SharedString = match &drop {
-                    Some(DropTarget::Section(Some(id))) => format!("day-sec-{id}").into(),
-                    _ => format!("day-{ix}-{label}").into(),
+                    Some(DropTarget::Section { list, section: Some(id) }) => {
+                        format!("day-sec-{list:?}-{id}").into()
+                    }
+                    Some(DropTarget::Section { list, section: None }) => {
+                        format!("day-unsec-{list:?}-{ix}").into()
+                    }
+                    _ => format!("day-{:?}-{ix}-{label}", ctx.owner).into(),
                 };
                 h_flex()
                     .id(header_id)
@@ -165,17 +339,323 @@ impl TodoView {
                     .child(div().flex_1().min_w_0().child(self.render_group_header(ix, label, count, drop.as_ref(), 36., cx)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.section_rename.is_none() {
-                            this.toggle_day(key.clone(), cx);
+                            this.toggle_group(key.clone(), cx);
                         }
                     }))
                     .into_any_element()
             }
             Some(ListEntry::Row(Row::Task { task, depth, has_children, collapsed })) => {
                 let tag_colors = Rc::clone(&self.tag_colors);
-                self.render_task(&task, depth, has_children, collapsed, &tag_colors, Self::today(), strings, cx)
+                self.render_task(&task, depth, ctx.indent_px(), has_children, collapsed, &tag_colors, Self::today(), strings, cx)
             }
             None => empty(),
         }
+    }
+
+    pub(super) fn render_project_notes(
+        &self,
+        list_id: Id,
+        strings: &'static Strings,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(list) = self.lists.iter().find(|l| l.id == list_id) else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme().clone();
+        let read_only = self.is_list_archived(list_id);
+        let editing = self
+            .project_notes_edit
+            .as_ref()
+            .filter(|(id, _, _, _)| *id == list_id)
+            .map(|(_, input, _, _)| input.clone());
+
+        if let Some(input) = editing {
+            return div()
+                .id(SharedString::from(format!("project-notes-edit-{list_id}")))
+                .debug_selector(|| "project-notes-editor".to_owned())
+                .pl(px(GUTTER))
+                .pr(px(12.))
+                .py(px(4.))
+                .child(
+                    div()
+                        .min_h(px(36.))
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(theme.colors().accent)
+                        .bg(theme.colors().surface_background)
+                        .child(input),
+                )
+                .into_any_element();
+        }
+
+        let notes = list.notes.trim();
+        if notes.is_empty() && read_only {
+            return div().into_any_element();
+        }
+
+        h_flex()
+            .id(SharedString::from(format!("project-notes-{list_id}")))
+            .debug_selector(move || format!("project-notes-{list_id}"))
+            .pl(px(GUTTER))
+            .pr(px(12.))
+            .py(px(4.))
+            .gap_2()
+            .items_start()
+            .child(
+                div()
+                    .id(SharedString::from(format!("project-notes-body-{list_id}")))
+                    .flex_1()
+                    .min_w_0()
+                    .px_1()
+                    .py_0p5()
+                    .rounded(px(6.))
+                    .when(!read_only, |el| {
+                        el.cursor(gpui::CursorStyle::IBeam)
+                            .hover(|s| s.bg(theme.colors().ghost_element_hover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.start_project_notes_edit(list_id, window, cx);
+                            }))
+                    })
+                    .child(if notes.is_empty() {
+                        Label::new(strings.project_description)
+                            .size(LabelSize::Small)
+                            .color(Color::Placeholder)
+                            .into_any_element()
+                    } else {
+                        div()
+                            .text_size(px(13.))
+                            .line_height(px(19.))
+                            .text_color(theme.colors().text_muted)
+                            .child(notes.to_owned())
+                            .into_any_element()
+                    }),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_inline_subproject(
+        &self,
+        list: List,
+        depth: usize,
+        progress: fern_core::things::ProjectProgress,
+        task_count: usize,
+        strings: &'static Strings,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let sub_id = list.id;
+        let key = task_rows::CollapseKey::Subproject(sub_id);
+        let collapsed = self.collapsed_days.contains(&key);
+        let selected = self.active_inline_project == Some(sub_id);
+        let read_only = self.is_list_archived(sub_id);
+        let accent = theme.colors().accent;
+        let ring_color = lists_panel::parse_color(list.color.as_deref()).unwrap_or(accent);
+        let group = SharedString::from(format!("inline-subproject-{sub_id}"));
+        let parent_hint = (depth > 1).then(|| {
+            list.parent_id
+                .and_then(|pid| self.lists.iter().find(|l| l.id == pid))
+                .map(|p| p.name.clone())
+        }).flatten();
+        let notes_preview = (!collapsed && !list.notes.trim().is_empty())
+            .then(|| list.notes.trim().to_owned());
+
+        v_flex()
+            .id(SharedString::from(format!("subproject-row-{sub_id}")))
+            .debug_selector(move || format!("subproject-row-{sub_id}"))
+            .group(group.clone())
+            .mt(px(12.))
+            .pl(px(4.))
+            .pr(px(8.))
+            .py(px(6.))
+            .gap(px(2.))
+            .rounded(px(6.))
+            .border_l_2()
+            .border_color(if selected { accent } else { gpui::transparent_black() })
+            .when(selected, |el| el.bg(accent.opacity(0.10)))
+            .when(!selected, |el| el.hover(|s| s.bg(theme.colors().ghost_element_hover)))
+            .cursor_pointer()
+            .when(!read_only, |el| {
+                el.drag_over::<DraggedTask>(move |style, _, _, _| style.bg(accent.opacity(0.14)))
+                    .on_drop(cx.listener(move |this, dragged: &DraggedTask, _, cx| {
+                        cx.stop_propagation();
+                        this.panel_dnd.task_drop = None;
+                        this.panel_dnd.task_drag_origin = None;
+                        this.drop_on_column(dragged.id, DropTarget::List(Some(sub_id)), cx);
+                    }))
+            })
+            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                if cx.has_active_drag() {
+                    return;
+                }
+                window.focus(&this.list_focus, cx);
+                if event.click_count() >= 2 {
+                    this.set_view(View::List(sub_id), cx);
+                } else {
+                    this.active_inline_project = if this.active_inline_project == Some(sub_id) {
+                        None
+                    } else {
+                        Some(sub_id)
+                    };
+                    this.sync_input_placeholder(cx);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                this.overlays.list_menu = Some((ListMenuTarget::List(sub_id), event.position));
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        ui::ProjectRing::new(ring_color)
+                            .progress(progress.completed, progress.total)
+                            .icon(list.icon.clone())
+                            .completed(list.completed_at.is_some())
+                            .size(px(17.)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(15.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(theme.colors().text)
+                                            .child(list.name),
+                                    )
+                                    .when_some(parent_hint, |el, hint| {
+                                        el.child(
+                                            Label::new(format!("· {hint}"))
+                                                .size(LabelSize::XSmall)
+                                                .color(Color::Muted)
+                                                .truncate(),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .when(collapsed && task_count > 0, |el| {
+                        el.child(
+                            Label::new(task_count.to_string())
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("subproject-more-{sub_id}")))
+                            .opacity(if crate::touch::active() { 1. } else { 0. })
+                            .group_hover(group, |s| s.opacity(1.))
+                            .child(
+                                IconButton::new(SharedString::from(format!("subproject-more-btn-{sub_id}")), IconName::Ellipsis)
+                                    .size(px(22.))
+                                    .icon_size(IconSize::XSmall)
+                                    .icon_color(Color::Muted)
+                                    .tooltip(Tooltip::text(strings.more)),
+                            )
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.overlays.list_menu = Some((ListMenuTarget::List(sub_id), event.position));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("subproject-toggle-{sub_id}")))
+                            .debug_selector(move || format!("subproject-toggle-{sub_id}"))
+                            .size(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .hover(|s| s.bg(theme.colors().element_hover))
+                            .child(chevron(collapsed).color(Color::Muted))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_group(key.clone(), cx);
+                            })),
+                    ),
+            )
+            .when_some(notes_preview, |el, notes| {
+                el.child(
+                    div()
+                        .pl(px(25.))
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        .text_color(theme.colors().text_muted)
+                        .child(notes),
+                )
+            })
+            .into_any_element()
+    }
+
+    pub(super) fn start_project_notes_edit(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_list_archived(id) {
+            return;
+        }
+        self.finish_project_notes_edit(true, cx);
+        let Some(list) = self.lists.iter().find(|l| l.id == id) else {
+            return;
+        };
+        let orig_notes = list.notes.clone();
+        let strings = i18n::t(cx);
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(Mode::MultiLine, strings.project_description, cx);
+            input.set_text(orig_notes.clone(), cx);
+            input
+        });
+        cx.subscribe_in(&input, window, |this, _, _: &Cancelled, window, cx| {
+            this.finish_project_notes_edit(false, cx);
+            window.focus(&this.list_focus, cx);
+        })
+        .detach();
+        let focus = input.focus_handle(cx);
+        let blur = cx.on_blur(&focus, window, |this, _, cx| {
+            this.finish_project_notes_edit(true, cx);
+        });
+        self.project_notes_edit = Some((id, input, orig_notes, blur));
+        window.focus(&focus, cx);
+        self.invalidate_rows();
+        cx.notify();
+    }
+
+    pub(super) fn finish_project_notes_edit(&mut self, save: bool, cx: &mut Context<Self>) {
+        let Some((id, input, orig_notes, _blur)) = self.project_notes_edit.take() else {
+            return;
+        };
+        let next_notes = input.read(cx).text().trim().to_owned();
+        if save && next_notes != orig_notes {
+            let result = self.store.set_list_notes(id, &next_notes);
+            if self.check(result).is_some() {
+                let label = i18n::t(cx).project_description.to_owned();
+                self.offer_undo(
+                    crate::undo::UndoAction::RestoreProjectNotes {
+                        id,
+                        before: orig_notes,
+                        after: next_notes,
+                    },
+                    label,
+                    cx,
+                );
+                self.reload(cx);
+                return;
+            }
+        }
+        self.invalidate_rows();
+        cx.notify();
     }
 
     pub(super) fn invalidate_rows(&mut self) {
@@ -202,6 +682,7 @@ impl TodoView {
             sort: self.sort_by,
             group: self.group_by,
             show_completed: self.show_completed,
+            show_subprojects_in_list: self.preferences.show_subprojects_in_list,
             descending: self.sort_descending,
             closed_range: self.closed_range,
             closed_lists: self.closed_lists.clone(),
@@ -222,7 +703,7 @@ impl TodoView {
         {
             return Rc::clone(rows);
         }
-        let built = Rc::new(task_rows::fold_days(
+        let built = Rc::new(task_rows::fold_groups(
             self.rows_with(strings, &self.collapsed_tasks, &self.collapsed_sections, cx),
             &self.collapsed_days,
         ));
@@ -295,14 +776,42 @@ impl TodoView {
                     GroupBy::Custom if self.view == View::Next7Days => {
                         task_rows::next_days_rows(&tasks, Self::today(), strings, cx)
                     }
+                    GroupBy::Custom if matches!(self.view, View::List(_)) => {
+                        let View::List(root_id) = self.view else {
+                            unreachable!("matched View::List above")
+                        };
+                        task_rows::project_rows(
+                            root_id,
+                            &tasks,
+                            &self.lists,
+                            &self.all_sections,
+                            &self.project_progress,
+                            self.preferences.show_subprojects_in_list,
+                            collapsed_tasks,
+                            collapsed_sections,
+                            &HashSet::new(),
+                            strings,
+                        )
+                    }
                     GroupBy::Custom if !self.sections.is_empty() => {
-                        task_rows::section_rows(&tasks, &self.sections, collapsed_tasks, strings)
+                        task_rows::section_rows_in(
+                            self.section_owner().flatten(),
+                            &tasks,
+                            &self.sections,
+                            collapsed_tasks,
+                            strings,
+                        )
                     }
                     GroupBy::Custom => {
                         task_rows::build_rows(&tasks, collapsed_tasks, collapsed_sections, true)
                     }
                     group => {
-                        let lists: Vec<(Id, String)> = self.lists.iter().map(|l| (l.id, l.name.clone())).collect();
+                        let tree = fern_core::ListTree::build(&self.lists);
+                        let lists: Vec<(Id, String)> = self
+                            .lists
+                            .iter()
+                            .map(|l| (l.id, tree.path_label(l.id, " / ")))
+                            .collect();
                         task_rows::grouped_rows_in(&tasks, group, Self::today(), self.preferences.task_defaults.overdue_last, &lists, strings, cx)
                     }
                 }
@@ -332,7 +841,7 @@ impl TodoView {
         accent: Hsla,
         dot_bg: Hsla,
     ) -> AnyElement {
-        let left = px(plan.target_level as f32 * INDENT + gutter);
+        let left = px(plan.target_level.min(task_rows::MAX_VISUAL_TASK_INDENT) as f32 * INDENT + gutter);
         div()
             .absolute()
             .left(left)
@@ -402,8 +911,9 @@ impl TodoView {
                     let mid_y = bounds.top() + bounds.size.height / 2.;
                     let after = pos.y >= mid_y;
                     let dx = f32::from(pos.x - start_x);
-                    // Subtract `render_entry`'s 14 px horizontal padding so `rel_x = 0` is the row's left edge.
-                    let rel_x = f32::from(pos.x - bounds.left()) - 14.0;
+                    let row_indent = self.list_entry_ctx.get(ix).map_or(0.0, |c| c.indent_px());
+                    // Subtract `render_entry`'s 14 px horizontal padding and any subproject indent so `rel_x = 0` is the task row's left edge.
+                    let rel_x = f32::from(pos.x - bounds.left()) - 14.0 - row_indent;
                     task_rows::plan_task_drop(
                         &self.list_rows,
                         dragged_id,
@@ -450,12 +960,15 @@ impl TodoView {
             let mut advanced_repeat = false;
             if let Some(group_drop) = plan.group_drop {
                 match group_drop {
-                    DropTarget::Section(sec) => {
+                    DropTarget::Section { list, section } => {
                         if dragged_task.is_completed() {
                             self.store.set_completed(dragged, false)?;
                         }
-                        if dragged_task.section_id != sec {
-                            self.store.set_section(dragged, sec)?;
+                        if dragged_task.list_id != list {
+                            self.store.set_list(dragged, list)?;
+                        }
+                        if dragged_task.section_id != section {
+                            self.store.set_section(dragged, section)?;
                         }
                     }
                     DropTarget::Todo => {
@@ -492,10 +1005,13 @@ impl TodoView {
                         self.apply_column_value(dragged, other)?;
                     }
                 }
-            } else if dragged_task.is_completed()
-                && self.store.task(plan.target_id)?.is_some_and(|t| !t.is_completed())
-            {
-                self.store.set_completed(dragged, false)?;
+            } else if let Some(target_task) = self.store.task(plan.target_id)? {
+                if matches!(self.view, View::List(_)) && dragged_task.list_id != target_task.list_id {
+                    self.store.set_list(dragged, target_task.list_id)?;
+                }
+                if dragged_task.is_completed() && !target_task.is_completed() {
+                    self.store.set_completed(dragged, false)?;
+                }
             }
             if !advanced_repeat {
                 self.store.move_task_in_tree(dragged, plan.new_parent, plan.order_target)?;
@@ -560,6 +1076,7 @@ impl TodoView {
         &self,
         task: &Task,
         depth: usize,
+        project_indent: f32,
         has_children: bool,
         collapsed: bool,
         tag_colors: &HashMap<String, Hsla>,
@@ -618,13 +1135,29 @@ impl TodoView {
             marker
         };
 
-        let due = task.due_date.map(|date| {
-            if matches!(self.view, View::Completed | View::WontDo) {
-                (task_rows::closed_due_label(date, today, strings), false)
-            } else {
-                task_rows::row_due_label(date, task.due_time, today, strings, self.preferences.countdown_dates, cx)
-            }
-        });
+        let deadline_badge = task_rows::deadline_badge_with(
+            task,
+            today,
+            self.preferences.countdown_dates,
+            closed_view || done || wont_do,
+            strings,
+        );
+        let merge_same_day = task.due_date.is_some()
+            && task.due_date == task.deadline
+            && task.due_time.is_none()
+            && !closed_view;
+        let due = (!merge_same_day)
+            .then(|| {
+                task.due_date.map(|date| {
+                    if matches!(self.view, View::Completed | View::WontDo) {
+                        (task_rows::closed_due_label(date, today, strings), false)
+                    } else {
+                        task_rows::row_due_label(date, task.due_time, today, strings, self.preferences.countdown_dates, cx)
+                    }
+                })
+            })
+            .flatten();
+        let due_tone = task_rows::overdue_due_tone(task, today);
         let badge_group = if closed_view
             || done
             || wont_do
@@ -664,7 +1197,7 @@ impl TodoView {
                             .iter()
                             .position(|e| matches!(e, ListEntry::Row(Row::Task { task, .. }) if task.id == dragged_id))
                             .and_then(|ix| this.list_entry_bounds.borrow().get(&ix).copied())
-                            .map_or(fallback_x, |area| area.left() + px(14.) + cursor_offset.x);
+                            .map_or(fallback_x, |area| area.left() + px(14. + project_indent) + cursor_offset.x);
                         this.panel_dnd.task_drag_origin = Some((dragged_id, start_x));
                         this.panel_dnd.task_drop = None;
                         cx.notify();
@@ -679,7 +1212,7 @@ impl TodoView {
             })
             .h(px(if details { ROW_HEIGHT + 14. } else { ROW_HEIGHT }))
             .flex()
-            .pl(px(depth as f32 * INDENT))
+            .pl(px(depth.min(task_rows::MAX_VISUAL_TASK_INDENT) as f32 * INDENT))
             .rounded(px(6.))
             .cursor_pointer()
             .when(selected, |el| el.bg(theme.colors().ghost_element_selected))
@@ -729,6 +1262,13 @@ impl TodoView {
                     .border_b_1()
                     .border_color(theme.colors().border_variant)
                     .child(marker)
+                    .when(depth > task_rows::MAX_VISUAL_TASK_INDENT, |el| {
+                        el.child(
+                            Label::new(format!("·{depth}"))
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        )
+                    })
                     .when(task.pinned_at.is_some() && !closed_view, |el| {
                         el.child(Icon::new(IconName::Pin).size(IconSize::XSmall).color(Color::Accent))
                     })
@@ -831,7 +1371,10 @@ impl TodoView {
                                 .color(if closed_view {
                                     Color::Muted
                                 } else if overdue && !done {
-                                    Color::Error
+                                    match due_tone {
+                                        task_rows::DeadlineTone::Warning => Color::Warning,
+                                        _ => Color::Error,
+                                    }
                                 } else {
                                     Color::Accent
                                 });
@@ -875,6 +1418,60 @@ impl TodoView {
                                 .border_1()
                                 .border_color(border)
                                 .child(Label::new(badge).size(LabelSize::XSmall).color(Color::Custom(fg))),
+                        )
+                    })
+                    .when_some(deadline_badge, |el, (label, tone, warning)| {
+                        let color = match tone {
+                            task_rows::DeadlineTone::Error => Color::Error,
+                            task_rows::DeadlineTone::Warning => Color::Warning,
+                            task_rows::DeadlineTone::Muted => Color::Muted,
+                        };
+                        let dl_tip = match (warning, task.deadline) {
+                            (Some(warn), Some(dl)) => {
+                                format!("{}: {} · {warn}", strings.deadline, crate::calendar::format_date(dl, strings, cx))
+                            }
+                            (Some(warn), None) => warn.to_owned(),
+                            (None, Some(dl)) => {
+                                format!("{}: {}", strings.deadline, crate::calendar::format_date(dl, strings, cx))
+                            }
+                            (None, None) => strings.deadline.to_owned(),
+                        };
+                        el.when(merge_same_day && !task.reminders.is_empty() && !closed_view, |el| {
+                            el.child(
+                                Icon::new(IconName::AlarmClock)
+                                    .size(IconSize::XSmall)
+                                    .color(if task.constant_reminder { Color::Accent } else { Color::Muted }),
+                            )
+                        })
+                        .when(merge_same_day && task.repeat.is_some(), |el| {
+                            el.child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Accent))
+                        })
+                        .when(merge_same_day && !closed_view, |el| {
+                            el.when_some(
+                                crate::due_picker::short_timezone_label(task.timezone.as_deref(), task.is_floating, strings),
+                                |el, tz| el.child(Label::new(tz).size(LabelSize::XSmall).color(Color::Muted)),
+                            )
+                        })
+                        .child(
+                            h_flex()
+                                .id(SharedString::from(format!("deadline-badge-{id}")))
+                                .flex_none()
+                                .gap_0p5()
+                                .px_1()
+                                .rounded(px(4.))
+                                .items_center()
+                                .tooltip(Tooltip::text(dl_tip))
+                                .when(!closed_view && !read_only, |el| {
+                                    el.cursor_pointer()
+                                        .hover(|s| s.bg(theme.colors().element_hover))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.start_detail(id, "deadline", window, cx);
+                                        }))
+                                })
+                                .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(color))
+                                .child(Label::new(label).size(LabelSize::Small).color(color)),
                         )
                     })
                     // As the original's, a note with text shows a small page at the row's end.
@@ -1009,9 +1606,9 @@ impl TodoView {
             .child(
                 h_flex()
                     .mt(crate::title_bar::header_inset(window, cx))
-                    .h(px(60.))
+                    .min_h(px(60.))
                     // The title sits 4 px above the row's middle, as the original's.
-                    .pb(px(8.))
+                    .py(px(6.))
                     .flex_none()
                     .gap_2()
                     .pl(px(24.))
@@ -1036,6 +1633,141 @@ impl TodoView {
                                     .child(self.search_input.clone()),
                             )
                             .into_any_element()
+                    } else if let View::List(list_id) = self.view {
+                        let segments = project_breadcrumb_segments(&self.lists, list_id);
+                        let list = self.lists.iter().find(|l| l.id == list_id);
+                        let progress = self
+                            .project_progress
+                            .get(&list_id)
+                            .copied()
+                            .unwrap_or(fern_core::things::ProjectProgress {
+                                list_id,
+                                completed: 0,
+                                total: 0,
+                            });
+                        let ring_color = list
+                            .and_then(|l| lists_panel::parse_color(l.color.as_deref()))
+                            .unwrap_or(theme.colors().accent);
+                        let icon = list.and_then(|l| l.icon.clone());
+                        let completed = list.is_some_and(|l| l.completed_at.is_some());
+                        let deadline = list.and_then(|l| l.deadline);
+                        let today = Self::today();
+                        desktop_common::window_chrome::macos_window_drag_area(
+                            v_flex()
+                                .id("todo-header-drag")
+                                .flex_1()
+                                .min_w_0()
+                                .justify_center()
+                                .gap(px(2.))
+                                .when(!segments.is_empty(), |el| {
+                                    let count = segments.len();
+                                    el.child(
+                                        h_flex()
+                                            .id("project-breadcrumbs")
+                                            .debug_selector(|| "project-breadcrumbs".to_owned())
+                                            .w_full()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .gap_1()
+                                            .items_center()
+                                            .children(segments.into_iter().enumerate().map(|(i, seg)| {
+                                                let is_ellipsis = matches!(seg, BreadcrumbSegment::Ellipsis { .. });
+                                                h_flex()
+                                                    .gap_1()
+                                                    .items_center()
+                                                    .when(is_ellipsis, |row| row.flex_none())
+                                                    .when(!is_ellipsis, |row| row.min_w_0().flex_shrink(1.))
+                                                    .child(match seg {
+                                                        BreadcrumbSegment::Project(anc_id, anc_name) => div()
+                                                            .id(SharedString::from(format!("breadcrumb-{anc_id}")))
+                                                            .debug_selector(move || format!("breadcrumb-{anc_id}"))
+                                                            .min_w_0()
+                                                            .max_w(px(160.))
+                                                            .overflow_hidden()
+                                                            .cursor_pointer()
+                                                            .rounded(px(4.))
+                                                            .px(px(3.))
+                                                            .hover(|s| s.bg(theme.colors().ghost_element_hover))
+                                                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.set_view(View::List(anc_id), cx);
+                                                            }))
+                                                            .child(
+                                                                Label::new(anc_name)
+                                                                    .size(LabelSize::XSmall)
+                                                                    .color(Color::Muted)
+                                                                    .truncate(),
+                                                            )
+                                                            .into_any_element(),
+                                                        BreadcrumbSegment::Ellipsis { full_path } => div()
+                                                            .id("breadcrumb-ellipsis")
+                                                            .debug_selector(|| "breadcrumb-ellipsis".to_owned())
+                                                            .flex_none()
+                                                            .rounded(px(4.))
+                                                            .px(px(3.))
+                                                            .tooltip(Tooltip::text(full_path))
+                                                            .child(
+                                                                Label::new("…")
+                                                                    .size(LabelSize::XSmall)
+                                                                    .color(Color::Muted),
+                                                            )
+                                                            .into_any_element(),
+                                                    })
+                                                    .when(i + 1 < count, |row| {
+                                                        row.child(
+                                                            div().flex_none().child(
+                                                                Label::new("/")
+                                                                    .size(LabelSize::XSmall)
+                                                                    .color(Color::Placeholder),
+                                                            ),
+                                                        )
+                                                    })
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(
+                                            ui::ProjectRing::new(ring_color)
+                                                .progress(progress.completed, progress.total)
+                                                .icon(icon)
+                                                .completed(completed)
+                                                .size(px(20.)),
+                                        )
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(20.))
+                                                .font_weight(FontWeight::BOLD)
+                                                .child(self.view_title(strings, cx)),
+                                        )
+                                        .when_some(deadline, |row, dl| {
+                                            let (dl_label, overdue) = task_rows::due_label(dl, None, today, strings, cx);
+                                            let tone = if overdue && !completed {
+                                                Color::Error
+                                            } else {
+                                                Color::Muted
+                                            };
+                                            row.child(
+                                                h_flex()
+                                                    .flex_none()
+                                                    .gap_1()
+                                                    .px_1p5()
+                                                    .py(px(1.))
+                                                    .rounded(px(4.))
+                                                    .bg(theme.colors().surface_background)
+                                                    .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(tone))
+                                                    .child(Label::new(dl_label).size(LabelSize::XSmall).color(tone)),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .into_any_element()
                     } else {
                         desktop_common::window_chrome::macos_window_drag_area(
                             div()
@@ -1197,6 +1929,26 @@ impl TodoView {
                     })
                     .when(self.shown_add_due().is_none() && (self.quick_add.repeat || self.quick_add.draft.repeat.is_some()), |el| {
                         el.child(Icon::new(IconName::Repeat).size(IconSize::Small).color(Color::Accent))
+                    })
+                    .when_some(self.shown_add_deadline(), |el, dl| {
+                        let today = Self::today();
+                        let (label, overdue) = task_rows::due_label(dl, None, today, strings, cx);
+                        let conflict = self.shown_add_due().is_some_and(|(d, _)| d > dl)
+                            || self.shown_add_horizon(cx).is_some_and(|h| h.conflicts_with_deadline(dl));
+                        let color = if overdue {
+                            Color::Error
+                        } else if conflict {
+                            Color::Warning
+                        } else {
+                            Color::Muted
+                        };
+                        el.child(
+                            h_flex()
+                                .flex_none()
+                                .gap_1()
+                                .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(color))
+                                .child(Label::new(label).size(LabelSize::Small).color(color)),
+                        )
                     })
                     .child(
                         div()

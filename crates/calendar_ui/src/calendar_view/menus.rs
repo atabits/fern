@@ -406,6 +406,7 @@ impl CalendarView {
         }
         match action {
             MenuAction::Due(None) => cx.emit(OpenTaskPicker(id, "due")),
+            MenuAction::Deadline(None) => cx.emit(OpenTaskPicker(id, "deadline")),
             MenuAction::LinkParent => cx.emit(OpenTaskPicker(id, "link-parent")),
             MenuAction::Tags => cx.emit(OpenTaskPicker(id, "tags")),
             MenuAction::AddSubtask => cx.emit(OpenTaskPicker(id, "subtask")),

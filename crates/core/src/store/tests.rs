@@ -1710,25 +1710,27 @@ fn batch_save_list_folder_and_tag_order_commits_atomically() -> Result<()> {
 #[test]
 fn nested_tasks_depth_unlink_move_notes_and_completion_cascade() -> Result<()> {
     let store = Store::open_in_memory()?;
-    // 5 levels: 0 -> 1 -> 2 -> 3 -> 4 (MAX_SUBTASK_DEPTH).
+    // Unlimited subtask nesting: 6+ levels deep works cleanly.
     let l0 = store.add_task("L0")?;
     let l1 = store.add_subtask(l0.id, "L1")?;
     let l2 = store.add_subtask(l1.id, "L2")?;
     let l3 = store.add_subtask(l2.id, "L3")?;
     let l4 = store.add_subtask(l3.id, "L4")?;
+    let l5 = store.add_subtask(l4.id, "L5")?;
+    let l6 = store.add_subtask(l5.id, "L6")?;
     assert_eq!(store.task_depth(l0.id)?, 0);
-    assert_eq!(store.task_depth(l4.id)?, MAX_SUBTASK_DEPTH);
-    assert!(store.add_subtask(l4.id, "L5").is_err(), "cannot nest past level 5");
+    assert_eq!(store.task_depth(l4.id)?, 4);
+    assert_eq!(store.task_depth(l6.id)?, 6);
 
-    // Linking a 3-level subtree under L2 flattens overflow descendants onto level 5 (depth 4).
+    // Linking a 3-level subtree under L2 preserves full depth without flattening.
     let sub_root = store.add_task("SR")?;
     let sub_child = store.add_subtask(sub_root.id, "SC")?;
     let sub_grand = store.add_subtask(sub_child.id, "SG")?;
     store.link_parent(sub_root.id, l2.id)?;
     assert_eq!(store.task_depth(sub_root.id)?, 3);
     assert_eq!(store.task_depth(sub_child.id)?, 4);
-    assert_eq!(store.task_depth(sub_grand.id)?, 4);
-    assert_eq!(store.task(sub_grand.id)?.unwrap().parent_id, Some(sub_root.id));
+    assert_eq!(store.task_depth(sub_grand.id)?, 5);
+    assert_eq!(store.task(sub_grand.id)?.unwrap().parent_id, Some(sub_child.id));
 
     // Notes cannot have subtasks, cannot be nested, and nested tasks cannot become notes.
     let note = store.add_task("My note")?;
@@ -1800,7 +1802,7 @@ fn link_parent_at_max_depth_syncs_flattened_descendants_list_section_and_complet
     store.set_section(l0.id, Some(sec.id))?;
     let l1 = store.add_subtask(l0.id, "L1")?;
     let l2 = store.add_subtask(l1.id, "L2")?;
-    let l3 = store.add_subtask(l2.id, "L3")?; // depth 3 == MAX_SUBTASK_DEPTH - 1
+    let l3 = store.add_subtask(l2.id, "L3")?;
     store.set_completed(l3.id, true)?;
 
     // Source subtree lives in Inbox (list = None, section = None), open.
@@ -1809,10 +1811,13 @@ fn link_parent_at_max_depth_syncs_flattened_descendants_list_section_and_complet
     let src_grand = store.add_subtask(src_child.id, "SG")?;
 
     store.link_parent(src_root.id, l3.id)?;
-    // Flattened children are reparented onto l3, and MUST also move into Work/sec and close.
+    // Deep descendants keep their hierarchy AND move into Work/sec and close.
+    assert_eq!(store.task(src_root.id)?.unwrap().parent_id, Some(l3.id));
+    assert_eq!(store.task(src_child.id)?.unwrap().parent_id, Some(src_root.id));
+    assert_eq!(store.task(src_grand.id)?.unwrap().parent_id, Some(src_child.id));
+    assert_eq!(store.task_depth(src_grand.id)?, 6);
     for id in [src_root.id, src_child.id, src_grand.id] {
         let t = store.task(id)?.unwrap();
-        assert_eq!(t.parent_id, Some(l3.id));
         assert_eq!(t.list_id, Some(work.id));
         assert_eq!(t.section_id, Some(sec.id));
         assert!(t.is_completed());
@@ -2489,7 +2494,6 @@ fn horizon_mutual_exclusion_and_inbox_isolation() -> Result<()> {
     assert!(inbox_ids.contains(&inbox_plain.id));
     assert!(inbox_ids.contains(&h_task.id));
     assert!(store.tasks_in(&View::All, today)?.iter().any(|t| t.id == h_task.id));
-    assert!(store.tasks_in(&View::Horizons, today)?.is_empty());
     assert!(!store
         .things_tasks(&crate::things::ThingsViewKind::Inbox, today)?
         .iter()
@@ -2778,4 +2782,298 @@ fn safe_attachment_name_rejects_traversal_and_drive_prefixes() {
     assert!(!is_safe_attachment_name(r"dir\file.txt"));
     assert!(!is_safe_attachment_name("C:evil.txt"));
     assert!(!is_safe_attachment_name("bad\0name.txt"));
+}
+
+#[test]
+fn deadline_crud_views_counts_repeat_horizon_and_activity() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let today = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap(); // Mon W48
+    let tomorrow = today + Duration::days(1);
+    let in_5_days = today + Duration::days(5);
+    let in_10_days = today + Duration::days(10);
+    let yesterday = today - Duration::days(1);
+
+    // 1. Orthogonal to due_date and horizon; moving due_date never mutates deadline.
+    let t1 = store.add_task("Prepare deck")?;
+    let w48 = crate::Horizon::current_week(today);
+    store.set_horizon(t1.id, Some(w48))?;
+    store.set_deadline(t1.id, Some(in_5_days))?;
+    let loaded = store.task(t1.id)?.unwrap();
+    assert_eq!(loaded.horizon, Some(w48), "setting deadline must not clear horizon");
+    assert_eq!(loaded.deadline, Some(in_5_days));
+
+    store.set_due(t1.id, Some(today), None)?;
+    assert_eq!(store.task(t1.id)?.unwrap().deadline, Some(in_5_days), "setting due_date must not clear deadline");
+    store.move_dates(t1.id, tomorrow)?;
+    let moved = store.task(t1.id)?.unwrap();
+    assert_eq!(moved.due_date, Some(tomorrow));
+    assert_eq!(moved.deadline, Some(in_5_days), "move_dates must preserve deadline");
+
+    // Helper methods: buffer & conflict.
+    assert_eq!(moved.deadline_buffer_days(), Some(4));
+    assert!(!moved.is_scheduled_after_deadline());
+    store.set_due(t1.id, Some(in_10_days), None)?;
+    let conflict = store.task(t1.id)?.unwrap();
+    assert!(conflict.is_scheduled_after_deadline());
+    assert_eq!(conflict.deadline_buffer_days(), Some(-5));
+    store.set_due(t1.id, Some(tomorrow), None)?;
+
+    // 2. Activity trigger records 'deadline' and 'deadline_cleared'.
+    let acts = store.task_activity(t1.id)?;
+    assert!(acts.iter().any(|a| a.kind == "deadline"));
+    store.set_deadline(t1.id, None)?;
+    let acts_after = store.task_activity(t1.id)?;
+    assert!(acts_after.iter().any(|a| a.kind == "deadline_cleared"));
+    store.set_deadline(t1.id, Some(in_5_days))?;
+
+    // 3. Smart views & counts_from parity.
+    let dl_today = store.add_task("Due by today")?;
+    store.set_deadline(dl_today.id, Some(today))?;
+    let dl_tomorrow = store.add_task("Due by tomorrow")?;
+    store.set_deadline(dl_tomorrow.id, Some(tomorrow))?;
+    let dl_overdue = store.add_task("Missed deadline")?;
+    store.set_deadline(dl_overdue.id, Some(yesterday))?;
+    let dl_far = store.add_task("Far deadline")?;
+    store.set_deadline(dl_far.id, Some(in_10_days))?;
+
+    let today_tasks = store.tasks_in(&View::Today, today)?;
+    assert!(today_tasks.iter().any(|t| t.id == dl_today.id));
+    assert!(today_tasks.iter().any(|t| t.id == dl_overdue.id));
+    assert!(!today_tasks.iter().any(|t| t.id == dl_tomorrow.id));
+
+    let tomorrow_tasks = store.tasks_in(&View::Tomorrow, today)?;
+    assert!(tomorrow_tasks.iter().any(|t| t.id == dl_tomorrow.id));
+    assert!(tomorrow_tasks.iter().any(|t| t.id == t1.id));
+
+    let next7_tasks = store.tasks_in(&View::Next7Days, today)?;
+    assert!(next7_tasks.iter().any(|t| t.id == t1.id));
+    assert!(next7_tasks.iter().any(|t| t.id == dl_today.id));
+    assert!(next7_tasks.iter().any(|t| t.id == dl_tomorrow.id));
+    assert!(!next7_tasks.iter().any(|t| t.id == dl_far.id));
+
+    let day_tasks = store.tasks_in(&View::Day(in_5_days), today)?;
+    assert!(day_tasks.iter().any(|t| t.id == t1.id));
+
+    let counts = store.counts(today)?;
+    assert_eq!(counts.today, today_tasks.len());
+    assert_eq!(counts.tomorrow, tomorrow_tasks.len());
+    assert_eq!(counts.next_7_days, next7_tasks.len());
+
+    // 4. Duplicate & batch_set_deadline.
+    let dup = store.duplicate_task(t1.id)?;
+    assert_eq!(dup.deadline, Some(in_5_days));
+    store.batch_set_deadline(&[dl_far.id, dup.id], Some(in_10_days))?;
+    assert_eq!(store.task(dup.id)?.unwrap().deadline, Some(in_10_days));
+
+    // 5. Repeating task shifts deadline by recurrence delta and undo_repeat_full restores it.
+    let rep = store.add_task("Monthly filing")?;
+    store.set_due(rep.id, Some(today), None)?;
+    store.set_deadline(rep.id, Some(in_5_days))?;
+    let rule = crate::Recurrence::new(crate::Frequency::Weekly, 1);
+    store.set_repeat(rep.id, Some(rule.clone()), today)?;
+    let (copy_opt, _) = store.complete_with_cascaded(rep.id, true)?;
+    let copy_id = copy_opt.expect("repeating completion creates snapshot");
+    let advanced = store.task(rep.id)?.unwrap();
+    assert_eq!(advanced.due_date, Some(today + Duration::days(7)));
+    assert_eq!(advanced.deadline, Some(in_5_days + Duration::days(7)));
+
+    store.undo_repeat_full(rep.id, copy_id, Some(today), None, None, Some(in_5_days), Some(&rule))?;
+    let restored = store.task(rep.id)?.unwrap();
+    assert_eq!(restored.due_date, Some(today));
+    assert_eq!(restored.deadline, Some(in_5_days));
+    Ok(())
+}
+
+#[test]
+fn nested_projects_subtree_queries_transitive_archive_and_tree_mutations() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+
+    // Build 3-level project hierarchy: Root -> Sub -> Leaf, plus Sibling.
+    let root = store.create_list("Root")?;
+    let sibling = store.create_list("Sibling")?;
+    let sub = store.add_list(&ListDraft {
+        name: "Sub".into(),
+        parent_id: Some(root.id),
+        ..Default::default()
+    })?;
+    let leaf = store.add_list(&ListDraft {
+        name: "Leaf".into(),
+        parent_id: Some(sub.id),
+        ..Default::default()
+    })?;
+
+    // Cycle rejection on reparenting.
+    assert!(store.set_list_parent(root.id, Some(leaf.id)).is_err());
+    assert!(store.set_list_parent(root.id, Some(root.id)).is_err());
+
+    // Tasks across all three levels + won't-do task to verify unified progress/open_count.
+    let t_root = store.create_task(TaskDraft { title: "T Root".into(), list_id: Some(root.id), ..Default::default() }, true)?;
+    let t_sub = store.create_task(TaskDraft { title: "T Sub".into(), list_id: Some(sub.id), ..Default::default() }, true)?;
+    let t_leaf = store.create_task(TaskDraft { title: "T Leaf".into(), list_id: Some(leaf.id), ..Default::default() }, true)?;
+    let t_done = store.create_task(TaskDraft { title: "T Done".into(), list_id: Some(leaf.id), ..Default::default() }, true)?;
+    store.set_completed(t_done.id, true)?;
+    let t_wont = store.create_task(TaskDraft { title: "T Wont".into(), list_id: Some(leaf.id), ..Default::default() }, true)?;
+    store.set_wont_do(t_wont.id, true)?;
+
+    // Unified won't-do: open_count excludes won't-do, progress excludes won't-do from both total and completed.
+    let lists = store.lists()?;
+    let leaf_row = lists.iter().find(|l| l.id == leaf.id).unwrap();
+    assert_eq!(leaf_row.open_count, 1);
+    let leaf_prog = store.project_progress(leaf.id)?;
+    assert_eq!((leaf_prog.completed, leaf_prog.total), (1, 2));
+    let sub_prog = store.all_subtree_project_progress()?;
+    assert_eq!((sub_prog[&root.id].completed, sub_prog[&root.id].total), (1, 4));
+
+    // View::List(root) returns tasks from root + sub + leaf when show_subprojects_in_list is true.
+    let view_ids: HashSet<Id> = store.tasks_in(&View::List(root.id), today)?.into_iter().map(|t| t.id).collect();
+    assert!(view_ids.contains(&t_root.id));
+    assert!(view_ids.contains(&t_sub.id));
+    assert!(view_ids.contains(&t_leaf.id));
+    assert!(view_ids.contains(&t_done.id));
+    assert!(!view_ids.contains(&t_wont.id));
+
+    // Turning off show_subprojects_in_list restricts View::List(root) to direct tasks only.
+    store.update_preferences(|p| p.show_subprojects_in_list = false)?;
+    let direct_only: HashSet<Id> = store.tasks_in(&View::List(root.id), today)?.into_iter().map(|t| t.id).collect();
+    assert_eq!(direct_only, HashSet::from([t_root.id]));
+    store.update_preferences(|p| p.show_subprojects_in_list = true)?;
+
+    // Transitive archive: archiving `sub` hides `leaf` without modifying `leaf.archived` directly.
+    store.set_list_archived(sub.id, true)?;
+    assert!(store.is_list_archived(sub.id)?);
+    assert!(store.is_list_archived(leaf.id)?);
+    assert!(store.is_task_read_only(t_leaf.id)?);
+    assert!(store.hidden_list_ids()?.contains(&leaf.id));
+    let active_root_ids: HashSet<Id> = store.tasks_in(&View::List(root.id), today)?.into_iter().map(|t| t.id).collect();
+    assert_eq!(active_root_ids, HashSet::from([t_root.id]));
+    // Unarchiving `sub` restores `leaf` cleanly.
+    store.set_list_archived(sub.id, false)?;
+    assert!(!store.is_list_archived(leaf.id)?);
+    assert!(!store.is_task_read_only(t_leaf.id)?);
+
+    // Indent / outdent (SingularityApp Ctrl+Right / Ctrl+Left).
+    assert_eq!(store.indent_list(sibling.id)?, Some(root.id));
+    assert_eq!(store.lists()?.iter().find(|l| l.id == sibling.id).unwrap().parent_id, Some(root.id));
+    assert!(store.outdent_list(sibling.id)?);
+    assert_eq!(store.lists()?.iter().find(|l| l.id == sibling.id).unwrap().parent_id, None);
+
+    // Recursive duplicate includes subprojects and task deadlines.
+    let dl = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+    store.set_deadline(t_leaf.id, Some(dl))?;
+    let dup_root = store.duplicate_list_recursive(root.id, " copy", true)?;
+    let all_lists = store.lists()?;
+    let tree = crate::ListTree::build(&all_lists);
+    let dup_desc = tree.descendants(dup_root.id);
+    assert_eq!(dup_desc.len(), 2, "duplicate must clone Sub and Leaf");
+    let dup_leaf = dup_desc.iter().find(|l| l.name == "Leaf").unwrap();
+    let dup_leaf_tasks = store.tasks_in(&View::List(dup_leaf.id), today)?;
+    assert_eq!(dup_leaf_tasks.len(), 1);
+    assert_eq!(dup_leaf_tasks[0].deadline, Some(dl));
+
+    // Delete promoting children keeps direct subprojects alive under parent.
+    store.delete_list_promoting_children(dup_root.id, None)?;
+    assert!(store.lists()?.iter().all(|l| l.id != dup_root.id));
+    let promoted_sub = store.lists()?.into_iter().find(|l| l.name == "Sub" && l.id != sub.id).unwrap();
+    assert_eq!(promoted_sub.parent_id, None);
+
+    // Recursive delete removes whole subtree and emits tombstones for every deleted project.
+    let sub_before = store.sync_position()?;
+    store.delete_list(promoted_sub.id)?;
+    let (changes, _) = store.changes_since(sub_before)?;
+    let tombstoned: HashSet<String> = changes
+        .into_iter()
+        .filter(|c| c.entity == "lists" && c.row.is_none())
+        .map(|c| c.key)
+        .collect();
+    assert!(tombstoned.contains(&promoted_sub.id.to_string()));
+    assert!(tombstoned.contains(&dup_leaf.id.to_string()));
+    Ok(())
+}
+
+#[test]
+fn convert_task_and_section_to_subprojects() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+    let parent = store.create_list("Parent")?;
+
+    // Task with notes, deadline, subtask (+ grandchild), and checklist item -> subproject of Parent.
+    let dl = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+    let task = store.create_task(
+        TaskDraft {
+            title: "Big Feature".into(),
+            notes: "Spec notes".into(),
+            list_id: Some(parent.id),
+            deadline: Some(dl),
+            ..Default::default()
+        },
+        true,
+    )?;
+    let sub1 = store.add_subtask(task.id, "Design")?;
+    let sub1_child = store.add_subtask(sub1.id, "Wireframes")?;
+    store.add_checklist_item(task.id, "QA checklist", None)?;
+
+    let proj = store.convert_task_to_project(task.id)?;
+    assert_eq!(proj.name, "Big Feature");
+    assert_eq!(proj.parent_id, Some(parent.id));
+    assert_eq!(proj.notes, "Spec notes");
+    assert_eq!(proj.deadline, Some(dl));
+    assert!(store.task(task.id)?.is_none(), "original task removed");
+    let moved_sub1 = store.task(sub1.id)?.unwrap();
+    assert_eq!(moved_sub1.list_id, Some(proj.id));
+    assert_eq!(moved_sub1.parent_id, None);
+    let moved_grand = store.task(sub1_child.id)?.unwrap();
+    assert_eq!(moved_grand.list_id, Some(proj.id));
+    assert_eq!(moved_grand.parent_id, Some(sub1.id));
+    let proj_tasks = store.tasks_in(&View::List(proj.id), today)?;
+    assert!(proj_tasks.iter().any(|t| t.title == "QA checklist"));
+
+    // Section with task -> subproject of Parent.
+    let sec = store.add_list_section(Some(parent.id), "Phase 2")?;
+    let sec_task = store.create_task(
+        TaskDraft { title: "Ship Phase 2".into(), list_id: Some(parent.id), section_id: Some(sec.id), ..Default::default() },
+        true,
+    )?;
+    let sec_proj = store.convert_section_to_project(sec.id)?;
+    assert_eq!(sec_proj.name, "Phase 2");
+    assert_eq!(sec_proj.parent_id, Some(parent.id));
+    assert!(store.list_sections(Some(parent.id))?.is_empty());
+    let moved_sec_task = store.task(sec_task.id)?.unwrap();
+    assert_eq!(moved_sec_task.list_id, Some(sec_proj.id));
+    assert_eq!(moved_sec_task.section_id, None);
+    Ok(())
+}
+
+#[test]
+fn quick_add_and_ticktick_import_support_project_paths() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let today = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+    let work = store.create_list("Work")?;
+    let work_q4 = store.add_list(&ListDraft { name: "Q4".into(), parent_id: Some(work.id), ..Default::default() })?;
+    let personal = store.create_list("Personal")?;
+    let _personal_q4 = store.add_list(&ListDraft { name: "Q4".into(), parent_id: Some(personal.id), ..Default::default() })?;
+
+    let lists = store.lists()?;
+    let candidates = crate::quick_add::list_match_candidates(&lists);
+    let parsed = crate::parse_quick_add("Ship release ^Work/Q4", today, &candidates);
+    assert_eq!(parsed.title, "Ship release");
+    assert_eq!(
+        parsed.list.as_deref().and_then(|tok| crate::quick_add::resolve_list_id(tok, &lists)),
+        Some(work_q4.id)
+    );
+
+    // TickTick import converts Folder -> parent project and List -> subproject.
+    let csv = "\
+\"Folder Name\",\"List Name\",\"Title\"
+\"Clients\",\"Acme\",\"Send invoice\"
+";
+    let summary = store.import_ticktick(csv)?;
+    assert_eq!(summary.tasks, 1);
+    assert_eq!(summary.lists, 2);
+    let after = store.lists()?;
+    let clients = after.iter().find(|l| l.name == "Clients").unwrap();
+    let acme = after.iter().find(|l| l.name == "Acme").unwrap();
+    assert_eq!(clients.parent_id, None);
+    assert_eq!(acme.parent_id, Some(clients.id));
+    Ok(())
 }

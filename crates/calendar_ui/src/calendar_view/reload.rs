@@ -187,13 +187,16 @@ impl CalendarView {
         self.options = self.store.calendar_options().unwrap_or_default();
         self.preferences = self.store.preferences().unwrap_or_default();
         let lists = self.store.lists().unwrap_or_default();
+        let list_tree = fern_core::ListTree::build(&lists);
+        let archived_lists = list_tree.effectively_archived_ids();
+        let hidden_lists = list_tree.effectively_hidden_ids();
         self.list_colors.clear();
         self.list_names.clear();
         for list in &lists {
             if let Some(color) = crate::lists_panel::parse_color(list.color.as_deref()) {
                 self.list_colors.insert(list.id, color);
             }
-            if !list.archived {
+            if !archived_lists.contains(&list.id) {
                 self.list_names.push((list.id, list.name.clone()));
             }
         }
@@ -236,16 +239,22 @@ impl CalendarView {
             }
             match self.store.tasks() {
                 Ok(mut tasks) => {
+                    let list_tree = fern_core::ListTree::build(&self.lists);
+                    tasks.retain(|task| !task.list_id.is_some_and(|l| hidden_lists.contains(&l)));
                     if !self.filter.all {
-                        tasks.retain(|task| self.filter.matches(task));
+                        tasks.retain(|task| self.filter.matches_with_lists(task, Some(&list_tree)));
                     }
                     self.sidebar_busy_days.clear();
-                    self.sidebar_busy_days.extend(
-                        tasks
-                            .iter()
-                            .filter(|t| !t.is_closed() && !t.is_deleted())
-                            .filter_map(|t| t.due_date),
-                    );
+                    for t in tasks.iter().filter(|t| !t.is_closed() && !t.is_deleted()) {
+                        if let Some(due) = t.due_date {
+                            self.sidebar_busy_days.insert(due);
+                        }
+                        if self.options.show_deadlines
+                            && let Some(dl) = t.deadline
+                        {
+                            self.sidebar_busy_days.insert(dl);
+                        }
+                    }
                     let until = from + chrono::Duration::days(AGENDA_DAYS);
                     let has_skip_holidays = tasks.iter().any(|t| {
                         !t.is_closed()
@@ -258,13 +267,20 @@ impl CalendarView {
                     } else {
                         HashSet::new()
                     };
-                    self.agenda = fern_core::agenda::agenda_with_holidays(
+                    let mut agenda = fern_core::agenda::agenda_with_holidays(
                         &tasks,
                         &self.countdowns,
                         &holidays,
                         from,
                         until,
                     );
+                    if !self.options.show_deadlines {
+                        for (_, items) in &mut agenda {
+                            items.retain(|i| !i.is_deadline);
+                        }
+                        agenda.retain(|(_, items)| !items.is_empty());
+                    }
+                    self.agenda = agenda;
                     self.loaded_window = Some(ReloadWindow::Agenda(from));
                 }
                 Err(err) => {
@@ -293,8 +309,10 @@ impl CalendarView {
             cx.notify();
             return;
         };
+        let list_tree = fern_core::ListTree::build(&self.lists);
+        all.retain(|task| !task.list_id.is_some_and(|l| hidden_lists.contains(&l)));
         if !self.filter.all {
-            all.retain(|task| self.filter.matches(task));
+            all.retain(|task| self.filter.matches_with_lists(task, Some(&list_tree)));
         }
         self.sidebar_busy_days.clear();
         self.tasks.clear();
@@ -304,11 +322,26 @@ impl CalendarView {
         let horizons_enabled = calendar::horizons_enabled(cx);
         for task in all.into_iter().filter(|task| !task.is_deleted()) {
             let closed = task.is_closed();
-            if !closed && let Some(due) = task.due_date {
-                self.sidebar_busy_days.insert(due);
+            if !closed {
+                if let Some(due) = task.due_date {
+                    self.sidebar_busy_days.insert(due);
+                }
+                if self.options.show_deadlines
+                    && let Some(dl) = task.deadline
+                {
+                    self.sidebar_busy_days.insert(dl);
+                }
             }
+            let deadline_in_range = self.options.show_deadlines
+                && (self.options.show_completed || !closed)
+                && task
+                    .deadline
+                    .is_some_and(|dl| range.is_none_or(|(start, end)| dl >= start && dl <= end));
             let push_horizon = horizons_enabled && !closed && task.horizon.is_some();
             let Some(due) = task.due_date else {
+                if deadline_in_range {
+                    self.tasks.push(task.clone());
+                }
                 if !closed && task.parent_id.is_none() {
                     if push_horizon {
                         self.horizon_tasks.push(task.clone());
@@ -326,7 +359,7 @@ impl CalendarView {
                 && self.options.show_repeats
                 && task.repeat.is_some()
                 && !closed;
-            if in_range {
+            if in_range || deadline_in_range {
                 if push_horizon {
                     self.horizon_tasks.push(task.clone());
                 }

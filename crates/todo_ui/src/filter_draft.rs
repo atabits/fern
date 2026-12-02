@@ -23,7 +23,7 @@ impl Inputs {
         };
         match value {
             ConditionValue::Include(text) => input.keywords = text.clone(),
-            ConditionValue::Date(dates) => {
+            ConditionValue::Date(dates) | ConditionValue::Deadline(dates) => {
                 for date in dates {
                     match date {
                         DateRule::NextDays(n) => input.days = n.to_string(),
@@ -43,7 +43,7 @@ impl Inputs {
         let mut condition = condition.clone();
         match &mut condition.value {
             ConditionValue::Include(text) => *text = self.keywords.trim().to_owned(),
-            ConditionValue::Date(dates) => {
+            ConditionValue::Date(dates) | ConditionValue::Deadline(dates) => {
                 for date in dates {
                     *date = match *date {
                         DateRule::NextDays(_) => DateRule::NextDays(

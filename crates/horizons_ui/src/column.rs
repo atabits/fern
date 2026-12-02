@@ -767,10 +767,12 @@ impl HorizonsView {
             task.title.clone()
         };
         let time_range = format_task_time_range(task, strings, cx);
+        let deadline_badge = task_rows::deadline_badge_with(task, today, false, done || task.is_wont_do(), strings);
         let board_badge = show_board_badge
             .then(|| task.list_id.and_then(|lid| self.list_meta.get(&lid)))
             .flatten();
         let has_meta = time_range.is_some()
+            || deadline_badge.is_some()
             || task.checklist.is_some()
             || board_badge.is_some()
             || extra_chip.is_some();
@@ -819,6 +821,40 @@ impl HorizonsView {
                         .line_height(px(14.))
                         .text_color(colors.text_muted.opacity(0.8))
                         .child(range),
+                );
+            }
+            if let Some((dl_label, tone, warning)) = deadline_badge {
+                let (fg, bg) = match tone {
+                    task_rows::DeadlineTone::Error => (theme.status().error, theme.status().error.opacity(0.12)),
+                    task_rows::DeadlineTone::Warning => (theme.status().warning, theme.status().warning.opacity(0.12)),
+                    task_rows::DeadlineTone::Muted => (colors.text_muted.opacity(0.85), colors.element_hover.opacity(0.55)),
+                };
+                let dl_tip = match (warning, task.deadline) {
+                    (Some(warn), Some(dl)) => {
+                        format!("{}: {} · {warn}", strings.deadline, calendar::format_date(dl, strings, cx))
+                    }
+                    (Some(warn), None) => warn.to_owned(),
+                    (None, Some(dl)) => {
+                        format!("{}: {}", strings.deadline, calendar::format_date(dl, strings, cx))
+                    }
+                    (None, None) => strings.deadline.to_owned(),
+                };
+                meta_row = meta_row.child(
+                    h_flex()
+                        .id(SharedString::from(format!("h-dl-{task_id}")))
+                        .items_center()
+                        .gap(px(3.))
+                        .px(px(4.5))
+                        .py(px(0.5))
+                        .rounded(px(4.))
+                        .bg(bg)
+                        .tooltip(Tooltip::text(dl_tip))
+                        .child(
+                            Icon::new(IconName::Target)
+                                .size(IconSize::Custom(px(10.)))
+                                .color(Color::Custom(fg)),
+                        )
+                        .child(Label::new(dl_label).size(LabelSize::XSmall).color(Color::Custom(fg))),
                 );
             }
             if let Some((done_items, total_items)) = task.checklist {

@@ -16,7 +16,7 @@ impl TodoView {
         let theme = cx.theme().clone();
         let overdue = target.is_none() && title == strings.group_overdue && count > 0;
         let section = match target {
-            Some(DropTarget::Section(Some(id))) => Some(id),
+            Some(DropTarget::Section { section: Some(id), .. }) => Some(id),
             _ => None,
         };
         let renaming = self.section_rename.as_ref().filter(|(id, _)| Some(*id) == section).map(|(_, input)| input.clone());
@@ -154,23 +154,38 @@ impl TodoView {
         // The section's place among the list's sections, for Add Section to Left / Right.
         let index = self.sections.iter().position(|s| s.id == section).unwrap_or(column);
         let side = self.kanban.column_menu.is_some_and(|(_, side)| side);
-        // Move to: the Inbox and the lists, but not where the section already is.
+        // Move to: the Inbox and active projects in hierarchical order, excluding where the section already is.
         let owner = self.section_owner();
-        let lists: Vec<ListItem> = std::iter::once((None, SharedString::new_static(strings.inbox), IconName::Inbox))
-            .chain(self.active_lists().into_iter().map(|l| (Some(l.id), SharedString::from(l.name), IconName::List)))
-            .filter(|(to, _, _)| owner != Some(*to))
-            .map(|(to, name, icon)| {
-                ListItem::new(SharedString::from(format!("section-move-{to:?}")))
-                    .start_slot(Icon::new(icon).color(Color::Muted))
-                    .child(Label::new(name))
+        let mut lists: Vec<ListItem> = Vec::new();
+        if owner != Some(None) {
+            lists.push(
+                ListItem::new("section-move-inbox")
+                    .start_slot(Icon::new(IconName::Inbox).color(Color::Muted))
+                    .child(Label::new(strings.inbox))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.kanban.column_menu = None;
-                        let result = this.store.move_list_section(section, to);
+                        let result = this.store.move_list_section(section, None);
                         this.check(result);
                         this.reload(cx);
-                    }))
-            })
-            .collect();
+                    })),
+            );
+        }
+        lists.extend(
+            crate::project_picker::active_project_options(&self.lists, None)
+                .into_iter()
+                .filter(|opt| owner != Some(Some(opt.id)))
+                .map(|opt| {
+                    let to = opt.id;
+                    ListItem::new(SharedString::from(format!("section-move-{to}")))
+                        .child(crate::project_picker::project_option_label(&opt, false, false, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.kanban.column_menu = None;
+                            let result = this.store.move_list_section(section, Some(to));
+                            this.check(result);
+                            this.reload(cx);
+                        }))
+                }),
+        );
         let view = cx.entity().downgrade();
         let theme = cx.theme().clone();
         let current_color = self.kanban.section_colors.get(&section).map(String::as_str);
@@ -251,6 +266,17 @@ impl TodoView {
                     })
                     .items(lists),
             )
+            .child(
+                item("section-convert-project", IconName::Folder, strings.convert_to_project)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.kanban.column_menu = None;
+                        let result = this.store.convert_section_to_project(section);
+                        if this.check(result).is_some() {
+                            crate::data_version::data_changed(cx.entity_id(), cx);
+                            this.reload(cx);
+                        }
+                    })),
+            )
             .when(self.sections.len() > 1, |el| {
                 let section_name = self
                     .sections
@@ -276,11 +302,16 @@ impl TodoView {
     pub(super) fn apply_column_value(&self, id: Id, target: DropTarget) -> anyhow::Result<()> {
         let Some(task) = self.store.task(id)? else { return Ok(()) };
         let store = &self.store;
-        if matches!(target, DropTarget::Priority(_)) && task.kind == Kind::Note {
+        if matches!(target, DropTarget::Priority(_) | DropTarget::Deadline(_)) && task.kind == Kind::Note {
             return Ok(());
         }
         match target {
-            DropTarget::Section(section) => store.set_section(id, section),
+            DropTarget::Section { list, section } => {
+                if task.list_id != list {
+                    store.set_list(id, list)?;
+                }
+                store.set_section(id, section)
+            }
             DropTarget::Kind(kind) => store.set_kind(id, kind),
             DropTarget::Todo => {
                 if task.is_completed() {
@@ -303,6 +334,7 @@ impl TodoView {
             DropTarget::Complete => store.set_completed(id, true),
             DropTarget::Due(Some(date)) => store.move_dates(id, date),
             DropTarget::Due(None) => store.set_due(id, None, None),
+            DropTarget::Deadline(deadline) => store.set_deadline(id, deadline),
             DropTarget::Priority(priority) => store.set_priority(id, priority),
             DropTarget::Tag(Some(tag)) => {
                 let mut tags: Vec<String> = task.tags.iter().skip(1).filter(|t| **t != tag).cloned().collect();
@@ -316,7 +348,7 @@ impl TodoView {
 
     pub(super) fn apply_column_drop(&self, id: Id, target: DropTarget, unparent: bool) -> anyhow::Result<()> {
         let Some(task) = self.store.task(id)? else { return Ok(()) };
-        if matches!(target, DropTarget::Priority(_)) && task.kind == Kind::Note {
+        if matches!(target, DropTarget::Priority(_) | DropTarget::Deadline(_)) && task.kind == Kind::Note {
             return Ok(());
         }
         if unparent && task.parent_id.is_some() {
@@ -355,6 +387,9 @@ impl TodoView {
 
     /// Drops a card onto an in-column subsection header (`Pinned`, `Others`, or `Completed`).
     pub(super) fn drop_on_kanban_subsection(&mut self, id: Id, column_drop: Option<DropTarget>, sub: KanbanSub, cx: &mut Context<Self>) {
+        if self.is_current_view_archived_list() || self.is_task_id_read_only(id) {
+            return;
+        }
         let result = (|| -> anyhow::Result<()> {
             let Some(task) = self.store.task(id)? else { return Ok(()) };
             if task.parent_id.is_some() {

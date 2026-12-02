@@ -67,7 +67,20 @@ impl TaskFilter {
     }
 
     pub fn matches(&self, task: &Task, today: NaiveDate, week_start: Weekday) -> bool {
-        if !self.lists.is_empty() && !self.lists.contains(&task.list_id) {
+        self.matches_with_lists(task, today, week_start, None)
+    }
+
+    pub fn matches_with_lists(
+        &self,
+        task: &Task,
+        today: NaiveDate,
+        week_start: Weekday,
+        list_tree: Option<&crate::list_tree::ListTree<'_>>,
+    ) -> bool {
+        if !self.lists.is_empty()
+            && !self.lists.contains(&task.list_id)
+            && !list_tree.is_some_and(|tree| tree.expand_list_ids(&self.lists).contains(&task.list_id))
+        {
             return false;
         }
         let tagged = match &self.tags {

@@ -114,6 +114,7 @@ pub struct TaskDraft {
     pub start_date: Option<NaiveDate>,
     pub schedule_bucket: ScheduleBucket,
     pub horizon: Option<Horizon>,
+    pub deadline: Option<NaiveDate>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -170,6 +171,8 @@ pub struct Task {
     pub schedule_bucket: ScheduleBucket,
     /// Optional horizon planning bucket (`Week`, `Month`, `Quarter`, `Year`, `Decade`, `Life`).
     pub horizon: Option<Horizon>,
+    /// Hard external deadline ("must be done by"), independent from scheduled `due_date` and `horizon`.
+    pub deadline: Option<NaiveDate>,
     pub created_at: i64,
 }
 
@@ -266,8 +269,12 @@ impl Task {
     }
 
     /// Due timestamp converted into `target` time zone (useful for deterministic timezone tests).
+    /// Falls back to `deadline` at `ALL_DAY_REMINDER_HOUR` when no scheduled `due_date` is set.
     pub fn effective_due_in<T: chrono::TimeZone>(&self, target: &T) -> Option<NaiveDateTime> {
-        let date = self.due_date?;
+        let Some(date) = self.due_date else {
+            let dl = self.deadline?;
+            return NaiveTime::from_hms_opt(crate::reminder::ALL_DAY_REMINDER_HOUR, 0, 0).map(|t| dl.and_time(t));
+        };
         let Some(time) = self.due_time else {
             return NaiveTime::from_hms_opt(crate::reminder::ALL_DAY_REMINDER_HOUR, 0, 0).map(|t| date.and_time(t));
         };
@@ -291,8 +298,41 @@ impl Task {
         self.deleted_at.is_some()
     }
 
+    /// True when the scheduled date (or an unscheduled deadline) is before `today`.
     pub fn is_overdue(&self, today: NaiveDate) -> bool {
-        !self.is_completed() && self.due_date.is_some_and(|due| due < today)
+        !self.is_completed()
+            && (self.due_date.is_some_and(|due| due < today)
+                || (self.due_date.is_none() && self.deadline.is_some_and(|dl| dl < today)))
+    }
+
+    /// True when the task is open and its hard `deadline` has already passed.
+    pub fn is_deadline_overdue(&self, today: NaiveDate) -> bool {
+        !self.is_closed() && self.deadline.is_some_and(|dl| dl < today)
+    }
+
+    /// True when the task is open and its scheduled date (or duration end) falls after `deadline`.
+    pub fn is_scheduled_after_deadline(&self) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        let Some(dl) = self.deadline else {
+            return false;
+        };
+        self.due_date.is_some_and(|d| d > dl) || self.end_date.is_some_and(|e| e > dl)
+    }
+
+    /// Days of buffer between the planned finish (`end_date` or `due_date`) and `deadline`.
+    /// Positive = days of slack, `0` = planned on deadline day, negative = planned past deadline.
+    pub fn deadline_buffer_days(&self) -> Option<i64> {
+        let dl = self.deadline?;
+        let due = self.due_date?;
+        let planned_end = self.end_date.map_or(due, |e| e.max(due));
+        Some((dl - planned_end).num_days())
+    }
+
+    /// Primary date anchor for grouping/bucketing: scheduled `due_date`, falling back to `deadline`.
+    pub fn effective_schedule_date(&self) -> Option<NaiveDate> {
+        self.due_date.or(self.deadline)
     }
 }
 
@@ -326,8 +366,10 @@ pub struct List {
     pub open_count: usize,
     /// An emoji shown instead of the list icon, as the original's lists have.
     pub icon: Option<String>,
-    /// The folder the list is grouped in.
+    /// The folder the list is grouped in (legacy 1-level grouping, kept for sync/Things compat).
     pub folder: Option<Id>,
+    /// Parent project ID for unlimited nested project hierarchies (`None` = top-level project).
+    pub parent_id: Option<Id>,
     /// The original's List Type: a note list adds notes rather than tasks.
     pub kind: Kind,
     /// The original's "Show in Smart List": whether the list's tasks appear in All, Today,
@@ -367,6 +409,7 @@ pub struct ListDraft {
     pub icon: Option<String>,
     pub color: Option<String>,
     pub folder: Option<Id>,
+    pub parent_id: Option<Id>,
     pub kind: Kind,
     pub in_smart_lists: bool,
     pub notes: String,
@@ -381,6 +424,7 @@ impl Default for ListDraft {
             icon: None,
             color: None,
             folder: None,
+            parent_id: None,
             kind: Kind::Task,
             in_smart_lists: true,
             notes: String::new(),
@@ -397,6 +441,7 @@ impl ListDraft {
             icon: list.icon.clone(),
             color: list.color.clone(),
             folder: list.folder,
+            parent_id: list.parent_id,
             kind: list.kind,
             in_smart_lists: list.in_smart_lists,
             notes: list.notes.clone(),
@@ -436,8 +481,6 @@ pub enum View {
     Search(String),
     /// A saved filter ("Filters" in the lists column).
     Filter(Id),
-    /// The panoramic Horizons board; it lists no tasks of its own.
-    Horizons,
     /// The Summary report; it lists no tasks of its own.
     Summary,
     /// A day picked in the mini calendar: the tasks due that day.
@@ -448,7 +491,7 @@ impl View {
     /// Whether the view gathers tasks from several lists, so that its rows name each task's list
     /// after the tags, as the original's smart lists, tags and searches do.
     pub fn shows_list_names(&self) -> bool {
-        !matches!(self, Self::Inbox | Self::List(_) | Self::Horizons | Self::Summary)
+        !matches!(self, Self::Inbox | Self::List(_) | Self::Summary)
     }
 }
 

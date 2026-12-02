@@ -419,7 +419,7 @@ impl PluginSettingsView {
                         .disabled(is_busy)
                         .on_click(make_install_click(pid, src_url.clone()))
                         .into_any_element(),
-                        Some(v) if v != e.version => h_flex()
+                        Some(v) if is_registry_version_newer(v, &e.version) => h_flex()
                             .gap_1p5()
                             .child(
                                 Button::new(
@@ -578,5 +578,96 @@ impl PluginSettingsView {
             .child(search_bar)
             .children(catalog_cards)
             .into_any_element()
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ParsedSemver<'a> {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Option<&'a str>,
+}
+
+fn parse_semver(raw: &str) -> Option<ParsedSemver<'_>> {
+    let trimmed = raw.trim().strip_prefix('v').unwrap_or(raw.trim());
+    let without_build = trimmed.split('+').next().unwrap_or(trimmed);
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) if !p.is_empty() => (c, Some(p)),
+        _ => (without_build, None),
+    };
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(ParsedSemver {
+        major,
+        minor,
+        patch,
+        pre,
+    })
+}
+
+fn compare_prerelease(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let mut ia = a.split('.');
+    let mut ib = b.split('.');
+    loop {
+        match (ia.next(), ib.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(sa), Some(sb)) => {
+                let ord = match (sa.parse::<u64>(), sb.parse::<u64>()) {
+                    (Ok(na), Ok(nb)) => na.cmp(&nb),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => sa.cmp(sb),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
+/// Returns true iff registry `candidate` is strictly newer than `installed` under SemVer 2.0.0.
+/// Falls back to inequality only when either string cannot be parsed as SemVer.
+pub(crate) fn is_registry_version_newer(installed: &str, candidate: &str) -> bool {
+    use std::cmp::Ordering;
+    let (Some(inst), Some(cand)) = (parse_semver(installed), parse_semver(candidate)) else {
+        return installed.trim() != candidate.trim();
+    };
+    let core_ord = (cand.major, cand.minor, cand.patch).cmp(&(inst.major, inst.minor, inst.patch));
+    if core_ord != Ordering::Equal {
+        return core_ord == Ordering::Greater;
+    }
+    match (inst.pre, cand.pre) {
+        (None, None) => false,
+        (Some(_), None) => true,
+        (None, Some(_)) => false,
+        (Some(ip), Some(cp)) => compare_prerelease(cp, ip) == Ordering::Greater,
+    }
+}
+
+#[cfg(test)]
+mod semver_tests {
+    use super::is_registry_version_newer;
+
+    #[test]
+    fn semver_update_check_never_offers_downgrade() {
+        assert!(!is_registry_version_newer("0.1.2-beta", "0.1.1"));
+        assert!(!is_registry_version_newer("0.2.0-beta", "0.1.1"));
+        assert!(!is_registry_version_newer("0.2.0", "0.2.0-beta"));
+        assert!(!is_registry_version_newer("0.2.0-beta", "0.2.0-beta"));
+        assert!(is_registry_version_newer("0.1.1", "0.2.0-beta"));
+        assert!(is_registry_version_newer("0.1.2-beta", "0.2.0-beta"));
+        assert!(is_registry_version_newer("0.2.0-beta", "0.2.0"));
+        assert!(is_registry_version_newer("0.2.0-beta.1", "0.2.0-beta.2"));
+        assert!(is_registry_version_newer("0.2.0-beta.2", "0.2.0-beta.10"));
     }
 }

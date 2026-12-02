@@ -13,6 +13,7 @@ fn task(title: &str) -> Task {
         priority: Priority::None,
         due_date: None,
         due_time: None,
+        deadline: None,
         repeat: None,
         tags: Vec::new(),
         checklist: None,
@@ -43,6 +44,7 @@ fn shape(rows: &[Row]) -> Vec<String> {
     rows.iter()
         .map(|row| match row {
             Row::Section { section, count, .. } => format!("# {} {count}", section.title(&EN)),
+            Row::Subproject { list, depth, task_count, .. } => format!("@({depth}) {} {task_count}", list.name),
             Row::Day { label, count, .. } => format!("## {label} {count}"),
             Row::Task { task, depth, .. } => format!("{}{}", "  ".repeat(*depth), task.title),
         })
@@ -428,9 +430,9 @@ fn plan_task_drop_nests_outdents_multi_level_and_guards_cycles_and_notes() {
 }
 
 #[test]
-fn plan_task_drop_respects_max_subtask_depth() {
+fn plan_task_drop_allows_unlimited_subtask_depth() {
     let mut chain: Vec<Task> = Vec::new();
-    for i in 0..=fern_core::MAX_SUBTASK_DEPTH {
+    for i in 0..=6 {
         let mut t = task(&format!("L{i}"));
         if let Some(prev) = chain.last() {
             t.parent_id = Some(prev.id);
@@ -442,12 +444,74 @@ fn plan_task_drop_respects_max_subtask_depth() {
     all.push(extra.clone());
     let rows = build_rows(&all, &HashSet::new(), &HashSet::new(), true);
     let deepest = chain.last().unwrap();
-    let parent_of_deepest = &chain[fern_core::MAX_SUBTASK_DEPTH - 1];
 
-    // Even dragging right under a depth-4 task caps at MAX_SUBTASK_DEPTH (4), sibling of deepest.
-    let plan = plan_task_drop(&rows, extra.id, deepest.id, true, 48.0, 220.0, 24.0, 20.0, true).unwrap();
-    assert_eq!(plan.target_level, fern_core::MAX_SUBTASK_DEPTH);
-    assert_eq!(plan.new_parent, Some(parent_of_deepest.id));
+    // Dragging right under a depth-6 task nests it at depth 7 under deepest (no artificial cap).
+    let plan = plan_task_drop(&rows, extra.id, deepest.id, true, 48.0, 260.0, 24.0, 20.0, true).unwrap();
+    assert_eq!(plan.target_level, 7);
+    assert_eq!(plan.new_parent, Some(deepest.id));
+}
+
+#[test]
+fn project_rows_and_collapse_keys_handle_duplicate_subproject_names_and_cross_project_drops() {
+    let root_id = Uuid::now_v7();
+    let sub_a_id = Uuid::now_v7();
+    let sub_b_id = Uuid::now_v7();
+    let sub_a1_id = Uuid::now_v7();
+    let mk_list = |id: Id, name: &str, parent_id: Option<Id>| fern_core::List {
+        id,
+        name: name.to_owned(),
+        color: None,
+        open_count: 0,
+        icon: None,
+        folder: None,
+        parent_id,
+        kind: Kind::Task,
+        in_smart_lists: true,
+        archived: false,
+        notes: String::new(),
+        deadline: None,
+        completed_at: None,
+    };
+    let lists = vec![
+        mk_list(root_id, "Root", None),
+        mk_list(sub_a_id, "Новый проект", Some(root_id)),
+        mk_list(sub_a1_id, "Deep", Some(sub_a_id)),
+        mk_list(sub_b_id, "Новый проект", Some(root_id)),
+    ];
+    let mut t_root = task("Root task");
+    t_root.list_id = Some(root_id);
+    let mut t_a = task("Task A");
+    t_a.list_id = Some(sub_a_id);
+    let mut t_a1 = task("Task A1");
+    t_a1.list_id = Some(sub_a1_id);
+    let mut t_b = task("Task B");
+    t_b.list_id = Some(sub_b_id);
+    let tasks = vec![t_root.clone(), t_a.clone(), t_a1, t_b.clone()];
+
+    // Collapsing Sub A (by ID) hides Sub A's tasks AND Sub A1, without collapsing identically-named Sub B.
+    let collapsed = HashSet::from([CollapseKey::Subproject(sub_a_id)]);
+    let rows = project_rows(
+        root_id,
+        &tasks,
+        &lists,
+        &HashMap::new(),
+        &HashMap::new(),
+        true,
+        &HashSet::new(),
+        &HashSet::new(),
+        &collapsed,
+        &EN,
+    );
+    let folded = fold_groups(rows, &collapsed);
+    assert!(folded.iter().any(|r| matches!(r, Row::Subproject { list, collapsed: true, .. } if list.id == sub_a_id)));
+    assert!(!folded.iter().any(|r| matches!(r, Row::Subproject { list, .. } if list.id == sub_a1_id)));
+    assert!(!folded.iter().any(|r| matches!(r, Row::Task { task, .. } if task.id == t_a.id)));
+    assert!(folded.iter().any(|r| matches!(r, Row::Subproject { list, collapsed: false, .. } if list.id == sub_b_id)));
+    assert!(folded.iter().any(|r| matches!(r, Row::Task { task, .. } if task.id == t_b.id)));
+
+    // Dropping Root task onto Task B carries DropTarget::List(Some(sub_b_id)) via Row::Subproject header.
+    let plan = plan_task_drop(&folded, t_root.id, t_b.id, true, 0.0, 40.0, 24.0, 20.0, true).unwrap();
+    assert_eq!(plan.group_drop, Some(DropTarget::List(Some(sub_b_id))));
 }
 
 #[test]
@@ -535,4 +599,140 @@ fn date_grouping_and_next_days_group_horizons_chronologically() {
             "Week item",
         ]
     );
+}
+
+#[test]
+fn deadline_tones_badges_buffer_labels_sorting_and_grouping() {
+    let today = d(2026, 11, 23); // Monday W48
+
+    // Overdue Do Date is calm amber (Warning) when deadline is still >= today, red (Error) otherwise.
+    let mut safe_overdue = task("Overdue do date, safe deadline");
+    safe_overdue.due_date = Some(d(2026, 11, 21));
+    safe_overdue.deadline = Some(d(2026, 11, 26));
+    assert_eq!(overdue_due_tone(&safe_overdue, today), DeadlineTone::Warning);
+
+    let mut hard_overdue = task("Overdue without deadline");
+    hard_overdue.due_date = Some(d(2026, 11, 21));
+    assert_eq!(overdue_due_tone(&hard_overdue, today), DeadlineTone::Error);
+
+    let mut missed_dl = task("Missed deadline");
+    missed_dl.due_date = Some(d(2026, 11, 21));
+    missed_dl.deadline = Some(d(2026, 11, 22));
+    assert_eq!(overdue_due_tone(&missed_dl, today), DeadlineTone::Error);
+
+    // Deadline badge warns on due_date > deadline and on horizon ending after deadline.
+    let mut conflict = task("Planned after deadline");
+    conflict.due_date = Some(d(2026, 11, 27));
+    conflict.deadline = Some(d(2026, 11, 25));
+    let (_, tone, warn) = deadline_badge_with(&conflict, today, false, false, &EN).unwrap();
+    assert_eq!(tone, DeadlineTone::Warning);
+    assert_eq!(warn, Some(EN.deadline_after_warning));
+    assert!(detail_deadline_label(&conflict, d(2026, 11, 25), today, false, &EN).contains("2d past deadline"));
+
+    let mut horizon_conflict = task("Horizon after deadline");
+    horizon_conflict.horizon = Some(fern_core::Horizon::Month { year: 2026, month: 12 });
+    horizon_conflict.deadline = Some(d(2026, 11, 26));
+    let (_, h_tone, h_warn) = deadline_badge_with(&horizon_conflict, today, false, false, &EN).unwrap();
+    assert_eq!(h_tone, DeadlineTone::Warning);
+    assert_eq!(h_warn, Some(EN.deadline_horizon_conflict));
+
+    // Buffer readout in TaskDetail header.
+    let mut buffered = task("Buffered");
+    buffered.due_date = Some(d(2026, 11, 24));
+    buffered.deadline = Some(d(2026, 11, 28));
+    assert!(detail_deadline_label(&buffered, d(2026, 11, 28), today, false, &EN).contains("4d buffer"));
+
+    // SortBy::Deadline orders earliest deadline first and None last.
+    let mut items = vec![hard_overdue.clone(), buffered.clone(), conflict.clone()];
+    sort_tasks(&mut items, SortBy::Deadline);
+    assert_eq!(
+        items.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(),
+        ["Planned after deadline", "Buffered", "Overdue without deadline"]
+    );
+
+    // GroupBy::Deadline groups into Overdue / Next 7 Days / No Deadline.
+    let grouped = grouped_rows_with(
+        &[missed_dl, buffered, hard_overdue],
+        GroupBy::Deadline,
+        today,
+        false,
+        false,
+        &EN,
+    );
+    assert_eq!(
+        shape(&grouped),
+        [
+            "## Overdue 1",
+            "Missed deadline",
+            "## Next 7 Days 1",
+            "Buffered",
+            "## No Deadline 1",
+            "Overdue without deadline",
+        ]
+    );
+}
+
+#[test]
+fn inline_subproject_omits_tasks_header_and_scopes_completed_collapse_independently() {
+    let root_id = Uuid::now_v7();
+    let sub_a = Uuid::now_v7();
+    let sub_b = Uuid::now_v7();
+    let mk_list = |id: Id, name: &str, parent_id: Option<Id>| fern_core::List {
+        id,
+        name: name.to_owned(),
+        color: None,
+        open_count: 0,
+        icon: None,
+        folder: None,
+        parent_id,
+        kind: Kind::Task,
+        in_smart_lists: true,
+        archived: false,
+        notes: String::new(),
+        deadline: None,
+        completed_at: None,
+    };
+    let lists = vec![
+        mk_list(root_id, "Comagic", None),
+        mk_list(sub_a, "Sub A", Some(root_id)),
+        mk_list(sub_b, "Sub B", Some(root_id)),
+    ];
+    let mut a_open = task("Open A");
+    a_open.list_id = Some(sub_a);
+    let mut a_done = task("Done A");
+    a_done.list_id = Some(sub_a);
+    a_done.completed_at = Some(1);
+    let mut b_open = task("Open B");
+    b_open.list_id = Some(sub_b);
+    let mut b_done = task("Done B");
+    b_done.list_id = Some(sub_b);
+    b_done.completed_at = Some(1);
+
+    let tasks = vec![a_open.clone(), a_done.clone(), b_open, b_done.clone()];
+    let rows = project_rows(
+        root_id,
+        &tasks,
+        &lists,
+        &HashMap::new(),
+        &HashMap::new(),
+        true,
+        &HashSet::new(),
+        &HashSet::new(),
+        &HashSet::new(),
+        &EN,
+    );
+    assert!(
+        !rows.iter().any(|r| matches!(r, Row::Section { section: Section::Tasks, .. })),
+        "inline subproject without custom sections must not render a redundant Tasks header"
+    );
+
+    // Collapsing Completed inside Sub A hides Done A while keeping Done B visible.
+    let collapsed = HashSet::from([CollapseKey::SubprojectGroup {
+        list: sub_a,
+        label: EN.group_completed.to_owned(),
+    }]);
+    let folded = fold_groups(rows, &collapsed);
+    assert!(folded.iter().any(|r| matches!(r, Row::Task { task, .. } if task.id == a_open.id)));
+    assert!(!folded.iter().any(|r| matches!(r, Row::Task { task, .. } if task.id == a_done.id)));
+    assert!(folded.iter().any(|r| matches!(r, Row::Task { task, .. } if task.id == b_done.id)));
 }

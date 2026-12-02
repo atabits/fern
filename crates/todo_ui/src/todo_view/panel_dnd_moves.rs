@@ -1,7 +1,7 @@
 use super::*;
 use super::panel_dnd::{
-    move_list_into_folder_start, move_list_relative_in_memory, move_tag_into_parent_start,
-    normalize_lists_in_memory, normalize_tags_in_memory,
+    move_project_into_parent_end, move_project_into_parent_start, move_project_relative_in_memory,
+    move_tag_into_parent_start, normalize_lists_in_memory, normalize_tags_in_memory,
 };
 
 impl TodoView {
@@ -189,87 +189,6 @@ impl TodoView {
         }
     }
 
-    pub(super) fn move_folder_drag(
-        &mut self,
-        event: &gpui::DragMoveEvent<DraggedFolder>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        use lists_panel::{ActiveDragItem, PanelChild};
-        let dragged_fid = event.drag(cx).id;
-        let has_lists = event.drag(cx).has_lists;
-        let Some((grab_offset_y, spans)) = self
-            .panel_dnd.panel_drag
-            .as_ref()
-            .filter(|d| d.item == ActiveDragItem::Folder(dragged_fid))
-            .map(|d| (d.grab_offset_y, d.block_spans.clone()))
-        else {
-            return;
-        };
-        let content_y = self.lists_panel_content_y(event.event.position, cx);
-
-        if !has_lists {
-            // Empty folders reorder among empty folders at the bottom of Lists.
-            let empty_vis: Vec<(Id, f32)> = {
-                let rows = self.panel_dnd.lists_rows.borrow();
-                rows.iter()
-                    .enumerate()
-                    .filter_map(|(ix, r)| match r {
-                        PanelChild::FolderHeader { id, empty: true, .. } => {
-                            let b = self.panel_dnd.lists_scroll.bounds_for_item(ix)?;
-                            Some((*id, f32::from(b.center().y)))
-                        }
-                        _ => None,
-                    })
-                    .collect()
-            };
-            let Some(cur_pos) = empty_vis.iter().position(|(id, _)| *id == dragged_fid) else { return };
-            let centers: Vec<f32> = empty_vis.iter().map(|(_, c)| *c).collect();
-            let pos = hysteresis_slot(&centers, cur_pos, content_y);
-            if pos != cur_pos {
-                let empty_set: HashSet<Id> = empty_vis.iter().map(|(id, _)| *id).collect();
-                let mut reordered: Vec<Id> = empty_vis.into_iter().map(|(id, _)| id).collect();
-                let item = reordered.remove(cur_pos);
-                reordered.insert(pos, item);
-                let by_id: HashMap<Id, ListFolder> =
-                    self.folders.iter().cloned().map(|f| (f.id, f)).collect();
-                let mut it = reordered.into_iter();
-                for slot in &mut self.folders {
-                    if empty_set.contains(&slot.id)
-                        && let Some(next_id) = it.next()
-                        && let Some(next_folder) = by_id.get(&next_id)
-                    {
-                        *slot = next_folder.clone();
-                    }
-                }
-                cx.notify();
-            }
-            return;
-        }
-
-        let (first_ix, cur_pos) = {
-            let rows = self.panel_dnd.lists_rows.borrow();
-            let blocks: Vec<(usize, bool)> = rows
-                .iter()
-                .enumerate()
-                .filter_map(|(ix, r)| match r {
-                    PanelChild::TopList(_) => Some((ix, false)),
-                    PanelChild::FolderHeader { id, empty: false, .. } => Some((ix, *id == dragged_fid)),
-                    _ => None,
-                })
-                .collect();
-            let Some(&(first_ix, _)) = blocks.first() else { return };
-            let Some(cur_pos) = blocks.iter().position(|&(_, is_d)| is_d) else { return };
-            (first_ix, cur_pos)
-        };
-        let Some(first_b) = self.panel_dnd.lists_scroll.bounds_for_item(first_ix) else { return };
-        let new_pos = invariant_block_slot(f32::from(first_b.top()), &spans, cur_pos, content_y - grab_offset_y);
-        if new_pos != cur_pos {
-            reorder_non_empty_folder_in_memory(&mut self.lists, &mut self.folders, dragged_fid, new_pos);
-            cx.notify();
-        }
-    }
-
     pub(super) fn move_parent_tag_drag(
         &mut self,
         event: &gpui::DragMoveEvent<DraggedParentTag>,
@@ -335,13 +254,67 @@ impl TodoView {
         if !self.panel_dnd.panel_drag.as_ref().is_some_and(|d| d.item == ActiveDragItem::List(dragged_id)) {
             return;
         }
+        let pos_x = f32::from(event.event.position.x);
         let content_y = self.lists_panel_content_y(event.event.position, cx);
         let rows_snapshot: Vec<PanelChild> = self.panel_dnd.lists_rows.borrow().clone();
 
         let vacant_ix = rows_snapshot.iter().position(|r| {
-            matches!(r, PanelChild::TopList(id) | PanelChild::SubList { id, .. } if *id == dragged_id)
+            matches!(r, PanelChild::Project { id, .. } if *id == dragged_id)
         });
         if self.pointer_in_vacant_row(vacant_ix, content_y, cx) {
+            const HORIZ_STEP: f32 = 18.0;
+            let anchor_x = self
+                .panel_dnd
+                .panel_drag
+                .as_mut()
+                .map(|d| *d.drag_x_anchor.get_or_insert(pos_x))
+                .unwrap_or(pos_x);
+            let dx = pos_x - anchor_x;
+            let mut changed = false;
+            if dx >= HORIZ_STEP
+                && let Some(v_ix) = vacant_ix
+                && v_ix > 0
+                && let PanelChild::Project { id: prev_id, depth: prev_depth, .. } = rows_snapshot[v_ix - 1]
+            {
+                let target_parent = {
+                    let tree = fern_core::ListTree::build(&self.lists);
+                    let cur_depth = tree.depth(dragged_id);
+                    if cur_depth <= prev_depth && !tree.would_cycle(dragged_id, Some(prev_id)) {
+                        // Find the ancestor of `prev_id` (or `prev_id` itself) at depth `cur_depth`.
+                        let mut chain = tree.breadcrumb_path(prev_id);
+                        if let Some(prev_list) = tree.get(prev_id) {
+                            chain.push(prev_list);
+                        }
+                        chain.get(cur_depth).map(|l| l.id)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(parent_id) = target_parent
+                    && move_project_into_parent_end(&mut self.lists, dragged_id, parent_id)
+                {
+                    self.collapsed_folders.remove(&parent_id);
+                    changed = true;
+                }
+            } else if dx <= -HORIZ_STEP {
+                let outdent = {
+                    let tree = fern_core::ListTree::build(&self.lists);
+                    tree.get(dragged_id)
+                        .and_then(|l| l.parent_id)
+                        .map(|old_parent| (old_parent, tree.get(old_parent).and_then(|p| p.parent_id)))
+                };
+                if let Some((old_parent, grandparent)) = outdent
+                    && move_project_relative_in_memory(&mut self.lists, dragged_id, old_parent, true, grandparent)
+                {
+                    changed = true;
+                }
+            }
+            if changed {
+                if let Some(drag) = self.panel_dnd.panel_drag.as_mut() {
+                    drag.drag_x_anchor = Some(pos_x);
+                }
+                cx.notify();
+            }
             return;
         }
 
@@ -357,139 +330,72 @@ impl TodoView {
         let mut keep_expand = false;
         let mut lists_changed = false;
 
-        let cur_folder = self.lists.iter().find(|l| l.id == dragged_id).and_then(|l| l.folder);
-        let can_slide_adjacent = cur_folder.is_none_or(|fid| {
-            self.lists.iter().any(|l| l.id != dragged_id && !l.archived && l.folder == Some(fid))
-        });
+        let dragged_subtree = fern_core::ListTree::build(&self.lists).subtree_ids(dragged_id);
 
         if let Some(hb) = self.panel_dnd.lists_scroll.bounds_for_item(heading_ix)
             && content_y <= f32::from(hb.bottom())
         {
-            lists_changed = move_list_first_in_memory(&mut self.lists, &self.folders, dragged_id);
+            lists_changed = move_list_first_in_memory(&mut self.lists, dragged_id);
         } else if active_end_ix > heading_ix + 1
             && let Some(last_b) = self.panel_dnd.lists_scroll.bounds_for_item(active_end_ix - 1)
             && content_y > f32::from(last_b.bottom())
         {
-            lists_changed = move_list_last_top_in_memory(&mut self.lists, &self.folders, dragged_id);
+            lists_changed = move_list_last_top_in_memory(&mut self.lists, dragged_id);
         } else if let Some((r_ix, top, bot)) = self.panel_drag_hit_row((heading_ix + 1)..active_end_ix, content_y) {
             let h = bot - top;
-            let mid = (top + bot) * 0.5;
             let rel_y = content_y - top;
-            let vacant_above = vacant_ix.is_none_or(|v| v < r_ix);
 
-            match rows_snapshot[r_ix] {
-                PanelChild::TopList(target_id) if target_id != dragged_id => {
-                    match row_zone(rel_y, h, 9.5) {
-                        RowZone::Before => {
-                            lists_changed = move_list_relative_in_memory(
+            if let PanelChild::Project {
+                id: target_id,
+                parent_id: target_parent,
+                has_children,
+                collapsed,
+                ..
+            } = rows_snapshot[r_ix]
+                && !dragged_subtree.contains(&target_id)
+            {
+                match row_zone(rel_y, h, 8.5) {
+                    RowZone::Before => {
+                        lists_changed = move_project_relative_in_memory(
+                            &mut self.lists,
+                            dragged_id,
+                            target_id,
+                            false,
+                            target_parent,
+                        );
+                    }
+                    RowZone::Middle => {
+                        next_highlight = Some(HighlightTarget::List(target_id));
+                        if has_children && collapsed {
+                            keep_expand = true;
+                            self.schedule_drag_expand(DragExpandTarget::Folder(target_id), cx);
+                        }
+                    }
+                    RowZone::After => {
+                        if has_children && !collapsed {
+                            lists_changed = move_project_into_parent_start(
                                 &mut self.lists,
-                                &self.folders,
                                 dragged_id,
                                 target_id,
-                                false,
-                                None,
                             );
-                        }
-                        RowZone::Middle => {
-                            next_highlight = Some(HighlightTarget::List(target_id));
-                            if can_slide_adjacent {
-                                lists_changed = move_list_relative_in_memory(
-                                    &mut self.lists,
-                                    &self.folders,
-                                    dragged_id,
-                                    target_id,
-                                    !vacant_above,
-                                    None,
-                                );
-                            }
-                        }
-                        RowZone::After => {
-                            lists_changed = move_list_relative_in_memory(
+                        } else {
+                            lists_changed = move_project_relative_in_memory(
                                 &mut self.lists,
-                                &self.folders,
                                 dragged_id,
                                 target_id,
                                 true,
-                                None,
+                                target_parent,
                             );
                         }
                     }
                 }
-                PanelChild::FolderHeader { id: folder_id, collapsed, empty } => {
-                    if collapsed {
-                        match row_zone(rel_y, h, 9.) {
-                            RowZone::Before => {
-                                lists_changed = move_list_around_folder_in_memory(
-                                    &mut self.lists,
-                                    &self.folders,
-                                    dragged_id,
-                                    folder_id,
-                                    false,
-                                );
-                            }
-                            RowZone::Middle => {
-                                next_highlight = Some(HighlightTarget::Folder(folder_id));
-                                keep_expand = true;
-                                self.schedule_drag_expand(DragExpandTarget::Folder(folder_id), cx);
-                                if !empty && can_slide_adjacent {
-                                    lists_changed = move_list_around_folder_in_memory(
-                                        &mut self.lists,
-                                        &self.folders,
-                                        dragged_id,
-                                        folder_id,
-                                        !vacant_above,
-                                    );
-                                }
-                            }
-                            RowZone::After => {
-                                lists_changed = move_list_around_folder_in_memory(
-                                    &mut self.lists,
-                                    &self.folders,
-                                    dragged_id,
-                                    folder_id,
-                                    true,
-                                );
-                            }
-                        }
-                    } else if rel_y < 9. {
-                        lists_changed = move_list_around_folder_in_memory(
-                            &mut self.lists,
-                            &self.folders,
-                            dragged_id,
-                            folder_id,
-                            false,
-                        );
-                    } else {
-                        lists_changed = move_list_into_folder_start(
-                            &mut self.lists,
-                            &self.folders,
-                            dragged_id,
-                            folder_id,
-                        );
-                    }
-                }
-                PanelChild::SubList { id: sub_id, folder: folder_id } if sub_id != dragged_id => {
-                    let same_folder = |ix: usize| {
-                        matches!(
-                            rows_snapshot.get(ix),
-                            Some(PanelChild::SubList { folder, .. }) if *folder == folder_id
-                        )
-                    };
-                    let adj_before = vacant_ix == Some(r_ix.saturating_sub(1)) && same_folder(r_ix.saturating_sub(1));
-                    let adj_after = vacant_ix == Some(r_ix + 1) && same_folder(r_ix + 1);
-                    if let Some(after) = adjacent_sub_after(content_y, mid, adj_before, adj_after) {
-                        lists_changed = move_list_relative_in_memory(
-                            &mut self.lists,
-                            &self.folders,
-                            dragged_id,
-                            sub_id,
-                            after,
-                            Some(folder_id),
-                        );
-                    }
-                }
-                _ => {}
             }
+        }
+
+        if lists_changed
+            && let Some(drag) = self.panel_dnd.panel_drag.as_mut()
+        {
+            drag.drag_x_anchor = Some(pos_x);
         }
 
         self.finish_hierarchical_drag_move(lists_changed, next_highlight, keep_expand, cx);
@@ -753,113 +659,31 @@ fn invariant_block_slot(first_top: f32, spans: &[f32], cur_slot: usize, drag_top
     slot
 }
 
-fn move_list_first_in_memory(lists: &mut Vec<List>, folders: &[ListFolder], dragged_id: Id) -> bool {
+fn move_list_first_in_memory(lists: &mut Vec<List>, dragged_id: Id) -> bool {
     let before = lists.clone();
-    normalize_lists_in_memory(lists, folders);
+    normalize_lists_in_memory(lists);
     let Some(pos) = lists.iter().position(|l| l.id == dragged_id) else { return false };
     let mut dragged = lists.remove(pos);
-    dragged.folder = None;
+    dragged.parent_id = None;
     lists.insert(0, dragged);
-    normalize_lists_in_memory(lists, folders);
+    normalize_lists_in_memory(lists);
     *lists != before
 }
 
-fn move_list_last_top_in_memory(lists: &mut Vec<List>, folders: &[ListFolder], dragged_id: Id) -> bool {
+fn move_list_last_top_in_memory(lists: &mut Vec<List>, dragged_id: Id) -> bool {
     let before = lists.clone();
-    normalize_lists_in_memory(lists, folders);
+    normalize_lists_in_memory(lists);
+    let archived = fern_core::ListTree::build(lists).effectively_archived_ids();
     let Some(pos) = lists.iter().position(|l| l.id == dragged_id) else { return false };
     let mut dragged = lists.remove(pos);
-    dragged.folder = None;
-    let at = lists.iter().rposition(|l| !l.archived).map_or(0, |p| p + 1);
-    lists.insert(at, dragged);
-    normalize_lists_in_memory(lists, folders);
-    *lists != before
-}
-
-fn move_list_around_folder_in_memory(
-    lists: &mut Vec<List>,
-    folders: &[ListFolder],
-    dragged_id: Id,
-    folder_id: Id,
-    after: bool,
-) -> bool {
-    let before = lists.clone();
-    normalize_lists_in_memory(lists, folders);
-    let Some(from) = lists.iter().position(|l| l.id == dragged_id) else { return false };
-    let was_in_folder = lists[from].folder == Some(folder_id);
-    let mut dragged = lists.remove(from);
-    dragged.folder = None;
-    let first = lists.iter().position(|l| !l.archived && l.folder == Some(folder_id));
-    let last = lists.iter().rposition(|l| !l.archived && l.folder == Some(folder_id));
-    let at = match (first, last) {
-        (Some(f), Some(l)) => if !after { f } else { l + 1 },
-        _ if was_in_folder => from.min(lists.len()),
-        _ => lists.iter().rposition(|l| !l.archived).map_or(0, |p| p + 1),
-    };
-    lists.insert(at, dragged);
-    normalize_lists_in_memory(lists, folders);
-    *lists != before
-}
-
-fn reorder_non_empty_folder_in_memory(
-    lists: &mut Vec<List>,
-    folders: &mut [ListFolder],
-    dragged_fid: Id,
-    new_pos: usize,
-) {
-    normalize_lists_in_memory(lists, folders);
-    let valid_folders: HashSet<Id> = folders.iter().map(|f| f.id).collect();
-    let moving: Vec<List> = lists
+    dragged.parent_id = None;
+    let at = lists
         .iter()
-        .filter(|l| !l.archived && l.folder == Some(dragged_fid))
-        .cloned()
-        .collect();
-    if moving.is_empty() {
-        return;
-    }
-
-    let mut blocks: Vec<(Option<Id>, Vec<List>)> = Vec::new();
-    let mut seen_folders: HashSet<Id> = HashSet::new();
-    for list in lists.iter().filter(|l| !l.archived && l.folder != Some(dragged_fid)) {
-        match list.folder.filter(|f| valid_folders.contains(f)) {
-            None => blocks.push((None, vec![list.clone()])),
-            Some(fid) if seen_folders.insert(fid) => {
-                let members: Vec<List> = lists
-                    .iter()
-                    .filter(|l| !l.archived && l.folder == Some(fid))
-                    .cloned()
-                    .collect();
-                blocks.push((Some(fid), members));
-            }
-            Some(_) => {}
-        }
-    }
-    let at = new_pos.min(blocks.len());
-    blocks.insert(at, (Some(dragged_fid), moving));
-
-    let archived: Vec<List> = lists.iter().filter(|l| l.archived).cloned().collect();
-    let mut rebuilt = Vec::with_capacity(lists.len());
-    let mut non_empty_folder_order = Vec::new();
-    for (fid_opt, members) in blocks {
-        if let Some(fid) = fid_opt {
-            non_empty_folder_order.push(fid);
-        }
-        rebuilt.extend(members);
-    }
-    rebuilt.extend(archived);
-    *lists = rebuilt;
-
-    let non_empty_set: HashSet<Id> = non_empty_folder_order.iter().copied().collect();
-    let by_id: HashMap<Id, ListFolder> = folders.iter().cloned().map(|f| (f.id, f)).collect();
-    let mut it = non_empty_folder_order.into_iter();
-    for slot in folders.iter_mut() {
-        if non_empty_set.contains(&slot.id)
-            && let Some(next_id) = it.next()
-            && let Some(next_f) = by_id.get(&next_id)
-        {
-            *slot = next_f.clone();
-        }
-    }
+        .rposition(|l| !archived.contains(&l.id))
+        .map_or(0, |p| p + 1);
+    lists.insert(at, dragged);
+    normalize_lists_in_memory(lists);
+    *lists != before
 }
 
 fn move_tag_first_in_memory(tags: &mut Vec<Tag>, dragged_name: &str) -> bool {

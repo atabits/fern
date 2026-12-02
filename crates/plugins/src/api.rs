@@ -688,5 +688,89 @@ mod tests {
         assert_eq!(re_horizon.due_date, None);
         let cleared = apply_task_patch(&store, created.id, &json!({"horizon": null})).unwrap();
         assert_eq!(cleared.horizon, None);
+
+        // Deadline JSON round-trip and orthogonality with dueDate and horizon.
+        let (dl_draft, _) = parse_task_draft(&json!({
+            "title": "Plugin deadline task",
+            "horizon": "W2026-48",
+            "deadline": "2026-12-18",
+        }))
+        .unwrap();
+        assert_eq!(dl_draft.deadline, chrono::NaiveDate::from_ymd_opt(2026, 12, 18));
+        let dl_task = store.create_task(dl_draft, true).unwrap();
+        assert_eq!(task_to_json(&dl_task)["deadline"], "2026-12-18");
+        assert_eq!(task_to_json(&dl_task)["horizon"], "W2026-48");
+
+        let patched_due = apply_task_patch(&store, dl_task.id, &json!({"dueDate": "2026-12-10"})).unwrap();
+        assert_eq!(patched_due.deadline, chrono::NaiveDate::from_ymd_opt(2026, 12, 18));
+        let patched_dl = apply_task_patch(&store, dl_task.id, &json!({"deadline": "2026-12-20"})).unwrap();
+        assert_eq!(patched_dl.deadline, chrono::NaiveDate::from_ymd_opt(2026, 12, 20));
+        assert_eq!(patched_dl.due_date, chrono::NaiveDate::from_ymd_opt(2026, 12, 10));
+        let cleared_dl = apply_task_patch(&store, dl_task.id, &json!({"deadline": null})).unwrap();
+        assert_eq!(cleared_dl.deadline, None);
+    }
+
+    #[test]
+    fn single_day_end_time_noop_repeat_sql_filter_and_batch_checklists() {
+        let store = Store::open_in_memory().unwrap();
+
+        // 1. Single-day timed block survives create and patch with endDate: null
+        let (draft, top) = parse_task_draft(&json!({
+            "title": "Standup",
+            "dueDate": "2026-11-23",
+            "dueTime": "10:00",
+            "endTime": "11:30",
+            "checklist": ["A", "B"]
+        }))
+        .unwrap();
+        let created = store.create_task(draft, top).unwrap();
+        assert_eq!(created.end_date, None);
+        assert_eq!(created.end_time, chrono::NaiveTime::from_hms_opt(11, 30, 0));
+
+        let patched = apply_task_patch(
+            &store,
+            created.id,
+            &json!({ "endDate": null, "endTime": "12:00" }),
+        )
+        .unwrap();
+        assert_eq!(patched.end_date, None);
+        assert_eq!(patched.end_time, chrono::NaiveTime::from_hms_opt(12, 0, 0));
+
+        // 2. Patching an undated recurring task with the same repeat rule must NOT auto-fill due_date
+        let (rep_draft, _) = parse_task_draft(&json!({
+            "title": "Undated daily",
+            "repeat": "FREQ=DAILY;INTERVAL=1"
+        }))
+        .unwrap();
+        let rep_task = store.create_task(rep_draft, true).unwrap();
+        assert_eq!(rep_task.due_date, None);
+        let rep_patched = apply_task_patch(
+            &store,
+            rep_task.id,
+            &json!({ "title": "Undated daily renamed", "repeat": "FREQ=DAILY;INTERVAL=1" }),
+        )
+        .unwrap();
+        assert_eq!(rep_patched.due_date, None);
+
+        // 3. SQL-filtered load_filtered_tasks excludes completed and deleted tasks
+        let done_task = store.add_task("Done item").unwrap();
+        store.complete(done_task.id, true).unwrap();
+        let del_task = store.add_task("Trashed item").unwrap();
+        store.delete_task(del_task.id).unwrap();
+
+        let open_only =
+            load_filtered_tasks(&store, &json!({ "completed": false, "includeDeleted": false }))
+                .unwrap();
+        let open_ids: Vec<_> = open_only.iter().map(|t| t.id).collect();
+        assert!(open_ids.contains(&created.id));
+        assert!(open_ids.contains(&rep_task.id));
+        assert!(!open_ids.contains(&done_task.id));
+        assert!(!open_ids.contains(&del_task.id));
+
+        // 4. Batch checklists_for_tasks returns items in display order
+        let batch_cl = store.checklists_for_tasks(&[created.id, rep_task.id]).unwrap();
+        let titles: Vec<_> = batch_cl[&created.id].iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, vec!["A", "B"]);
+        assert!(!batch_cl.contains_key(&rep_task.id));
     }
 }

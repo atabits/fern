@@ -947,7 +947,7 @@ fn disabling_life_clock_feature_falls_back_to_task_section(cx: &mut gpui::TestAp
 }
 
 #[gpui::test]
-fn horizons_view_embeds_in_tasks_and_disabling_feature_falls_back_cleanly(
+fn horizons_section_in_rail_and_disabling_feature_falls_back_cleanly(
     cx: &mut gpui::TestAppContext,
 ) {
     cx.update(|cx| {
@@ -959,33 +959,23 @@ fn horizons_view_embeds_in_tasks_and_disabling_feature_falls_back_cleanly(
     cx.simulate_resize(gpui::size(px(1200.), px(760.)));
     cx.run_until_parked();
 
-    // Horizons has no duplicate left-rail icon; it lives inside Tasks as View::Horizons.
-    assert!(cx.debug_bounds("section-horizons").is_none());
+    // Horizons has its own left-rail icon and renders full-width without the Tasks lists column.
+    let horizons_icon = cx
+        .debug_bounds("section-horizons")
+        .expect("Horizons rail icon must appear when features.horizons is enabled");
     cx.update(|_, cx| assert!(desktop_common::ActivePreferences::get(cx).horizons_enabled));
 
-    cx.update(|window, cx| {
-        app.update(cx, |app, cx| {
-            app.show_view(fern_core::View::Horizons, window, cx);
-        });
-    });
+    cx.simulate_click(horizons_icon.center(), gpui::Modifiers::default());
     cx.run_until_parked();
     cx.update(|_, cx| {
-        assert_eq!(app.read(cx).section, Section::Tasks);
+        assert_eq!(app.read(cx).section, Section::Horizons);
     });
-    assert!(cx.debug_bounds("lists-column").is_some());
-    assert!(cx.debug_bounds("horizons-view").is_some());
-
-    // ToggleSidebar collapses and restores the unified Tasks sidebar while on View::Horizons.
-    cx.update(|window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx));
-    cx.run_until_parked();
     assert!(cx.debug_bounds("lists-column").is_none());
     assert!(cx.debug_bounds("horizons-view").is_some());
-    cx.update(|window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx));
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("lists-column").is_some());
+    assert!(cx.debug_bounds("horizons-top-strip").is_some());
 
-    // Turning off Settings -> Features -> Horizons syncs calendar::horizons_enabled() == false
-    // and falls back out of View::Horizons cleanly.
+    // Turning off Settings -> Features -> Horizons syncs calendar::horizons_enabled() == false,
+    // hides the left-rail icon, and falls back to Section::Tasks cleanly.
     let settings_window = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.open_settings_page(settings_window::Page::Features, window, cx);
@@ -1006,9 +996,10 @@ fn horizons_view_embeds_in_tasks_and_disabling_feature_falls_back_cleanly(
         assert!(!desktop_common::ActivePreferences::get(cx).horizons_enabled);
         assert_eq!(app.read(cx).section, Section::Tasks);
     });
+    assert!(cx.debug_bounds("section-horizons").is_none());
     assert!(cx.debug_bounds("horizons-view").is_none());
 
-    // Re-enabling Features -> Horizons restores calendar::horizons_enabled() == true.
+    // Re-enabling Features -> Horizons restores the rail icon and calendar::horizons_enabled() == true.
     let horizons_toggle = settings_cx.debug_bounds("settings-feature-6").unwrap();
     settings_cx.simulate_click(horizons_toggle.center(), gpui::Modifiers::default());
     settings_cx.run_until_parked();
@@ -1017,6 +1008,7 @@ fn horizons_view_embeds_in_tasks_and_disabling_feature_falls_back_cleanly(
         assert!(app.read(cx).features.horizons);
         assert!(desktop_common::ActivePreferences::get(cx).horizons_enabled);
     });
+    assert!(cx.debug_bounds("section-horizons").is_some());
 }
 
 #[gpui::test]
@@ -1030,11 +1022,11 @@ fn go_to_horizons_and_summary_actions_respect_horizons_flag(cx: &mut gpui::TestA
     cx.simulate_resize(gpui::size(px(1200.), px(760.)));
     cx.run_until_parked();
 
-    // GoToHorizons switches from Calendar into Tasks + View::Horizons when enabled.
+    // GoToHorizons switches from Calendar into Section::Horizons when enabled.
     cx.update(|window, cx| app.update(cx, |app, cx| assert!(app.select(Section::Calendar, window, cx))));
     cx.update(|window, cx| window.dispatch_action(Box::new(GoToHorizons), cx));
     cx.run_until_parked();
-    cx.update(|_, cx| assert_eq!(app.read(cx).section, Section::Tasks));
+    cx.update(|_, cx| assert_eq!(app.read(cx).section, Section::Horizons));
     assert!(cx.debug_bounds("horizons-view").is_some());
 
     // GoToSummary switches from Calendar into Tasks + View::Summary.
@@ -1151,4 +1143,48 @@ mod ux_perf_tests {
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn sync_exchange_performs_paginated_pull_and_outbound_push() {
+    let store = Store::open_in_memory().unwrap();
+    store.add_task("Local task").unwrap();
+
+    let mut seen_requests: Vec<serde_json::Value> = Vec::new();
+    let mut call_ix = 0usize;
+    let outcome = super::sync_loop::run_sync_exchange(
+        &store,
+        None,
+        |body| {
+            seen_requests.push(body.clone());
+            call_ix += 1;
+            if call_ix == 1 {
+                Ok(serde_json::json!({
+                    "protocol": fern_core::sync::SYNC_PROTOCOL_VERSION,
+                    "position": 1,
+                    "has_more": true,
+                    "changes": []
+                }))
+            } else {
+                Ok(serde_json::json!({
+                    "protocol": fern_core::sync::SYNC_PROTOCOL_VERSION,
+                    "position": call_ix as i64,
+                    "has_more": false,
+                    "changes": []
+                }))
+            }
+        },
+        |_| true,
+    )
+    .unwrap()
+    .expect("sync valid");
+    let _ = outcome;
+
+    assert_eq!(seen_requests.len(), 2);
+    assert!(
+        !seen_requests[0]["changes"].as_array().unwrap().is_empty(),
+        "first request must push local task changes"
+    );
+    assert_eq!(seen_requests[1]["since"].as_i64(), Some(1));
+    assert!(seen_requests[1]["changes"].as_array().unwrap().is_empty());
 }

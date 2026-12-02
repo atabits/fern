@@ -322,6 +322,7 @@ pub fn task_to_hook_json(task: &Task) -> serde_json::Value {
         },
         "dueDate": task.due_date.map(|d| d.format("%Y-%m-%d").to_string()),
         "dueTime": task.due_time.map(|t| t.format("%H:%M").to_string()),
+        "deadline": task.deadline.map(|d| d.format("%Y-%m-%d").to_string()),
         "endDate": task.end_date.map(|d| d.format("%Y-%m-%d").to_string()),
         "endTime": task.end_time.map(|t| t.format("%H:%M").to_string()),
         "startDate": task.start_date.map(|d| d.format("%Y-%m-%d").to_string()),
@@ -495,7 +496,7 @@ pub fn build_quick_add_draft_json(
         parsed.horizon
     };
     let due_time = if from_picker { None } else { parsed.due_time };
-    let reminders: Vec<i64> = if due_date.is_some() {
+    let reminders: Vec<i64> = if due_date.is_some() || parsed.deadline.is_some() {
         let offset = if due_time.is_some() {
             defaults.timed_reminder
         } else {
@@ -551,6 +552,9 @@ pub fn build_quick_add_draft_json(
             "dueTime".to_owned(),
             serde_json::Value::String(format!("{:02}:{:02}", t.hour(), t.minute())),
         );
+    }
+    if let Some(d) = parsed.deadline {
+        obj.insert("deadline".to_owned(), serde_json::Value::String(d.format("%Y-%m-%d").to_string()));
     }
     if !reminders.is_empty() {
         obj.insert(
@@ -726,6 +730,9 @@ pub fn task_draft_to_hook_json(draft: &TaskDraft, top: bool) -> serde_json::Valu
     if let Some(t) = draft.due_time {
         obj.insert("dueTime".to_owned(), serde_json::Value::String(format!("{:02}:{:02}", t.hour(), t.minute())));
     }
+    if let Some(d) = draft.deadline {
+        obj.insert("deadline".to_owned(), serde_json::Value::String(d.format("%Y-%m-%d").to_string()));
+    }
     if let Some(d) = draft.end_date {
         obj.insert("endDate".to_owned(), serde_json::Value::String(d.format("%Y-%m-%d").to_string()));
     }
@@ -879,6 +886,11 @@ pub fn parse_task_draft_from_hook_json(
         && !t.trim().is_empty()
     {
         draft.due_time = Some(parse_hook_time(t)?);
+    }
+    if let Some(d) = obj.get("deadline").and_then(serde_json::Value::as_str)
+        && !d.trim().is_empty()
+    {
+        draft.deadline = Some(parse_hook_date(d)?);
     }
     if let Some(d) = obj.get("endDate").and_then(serde_json::Value::as_str)
         && !d.trim().is_empty()
@@ -1065,30 +1077,38 @@ mod tests {
         assert_eq!(parsed.tags, vec!["ops".to_owned()]);
         assert_eq!(parsed.reminders, vec![0, 15]);
 
-        // Verify horizon serialization & parsing in plugin hook JSON.
+        // Verify horizon & deadline serialization & parsing in plugin hook JSON.
         let w48 = Horizon::Week { year: 2026, week: 48 };
+        let dl = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
         let h_task = store
             .create_task(
                 TaskDraft {
                     title: "Horizon hook".into(),
                     horizon: Some(w48),
+                    deadline: Some(dl),
                     ..Default::default()
                 },
                 true,
             )
             .unwrap();
-        assert_eq!(task_to_hook_json(&h_task)["horizon"], "W2026-48");
+        let h_json = task_to_hook_json(&h_task);
+        assert_eq!(h_json["horizon"], "W2026-48");
+        assert_eq!(h_json["deadline"], "2026-12-18");
         assert_eq!(json["horizon"], serde_json::Value::Null);
+        assert_eq!(json["deadline"], serde_json::Value::Null);
 
         let h_draft = TaskDraft {
             title: "Horizon draft".into(),
             horizon: Some(w48),
+            deadline: Some(dl),
             ..Default::default()
         };
         let h_draft_json = task_draft_to_hook_json(&h_draft, true);
         assert_eq!(h_draft_json["horizon"], "W2026-48");
+        assert_eq!(h_draft_json["deadline"], "2026-12-18");
         let (parsed_h, _) = parse_task_draft_from_hook_json(&h_draft_json, true).unwrap();
         assert_eq!(parsed_h.horizon, Some(w48));
+        assert_eq!(parsed_h.deadline, Some(dl));
         assert!(
             parse_task_draft_from_hook_json(&serde_json::json!({"title": "Bad", "horizon": "W2025-53"}), true)
                 .is_err()

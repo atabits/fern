@@ -25,6 +25,7 @@ use crate::calendar_view::{self, CalendarView};
 use crate::countdown_view::CountdownView;
 use crate::focus_view::FocusView;
 use crate::habit_view::HabitView;
+use crate::horizons_view::{HorizonsEvent, HorizonsView};
 use crate::i18n;
 use crate::life_clock_view::{LifeClockEvent, LifeClockPaletteMode, LifeClockView};
 use crate::matrix_view::{self, MatrixView};
@@ -78,6 +79,7 @@ macro_rules! impl_workspace_section {
 impl_workspace_section!(
     TodoView,
     CalendarView,
+    HorizonsView,
     MatrixView,
     CountdownView,
     LifeClockView,
@@ -90,6 +92,7 @@ pub struct AppView {
     section: Section,
     pub(crate) todo: gpui::Entity<TodoView>,
     pub(crate) calendar: gpui::Entity<CalendarView>,
+    pub(crate) horizons: gpui::Entity<HorizonsView>,
     pub(crate) matrix: gpui::Entity<MatrixView>,
     pub(crate) countdown: gpui::Entity<CountdownView>,
     pub(crate) life_clock: gpui::Entity<LifeClockView>,
@@ -286,6 +289,26 @@ impl AppView {
             }
         })
         .detach();
+        let horizons = cx.new(|cx| HorizonsView::new_inactive(store.clone(), window, cx));
+        cx.subscribe_in(&horizons, window, |this, _, event: &HorizonsEvent, window, cx| {
+            match event {
+                HorizonsEvent::StartFocus {
+                    task_id,
+                    title,
+                    stopwatch,
+                } => {
+                    let (target, stopwatch) = ((*task_id, title.clone()), *stopwatch);
+                    if this.select(Section::Pomodoro, window, cx) {
+                        this.focus
+                            .update(cx, |focus, cx| focus.start_for(Some(target.0), target.1, stopwatch, cx));
+                    }
+                }
+                HorizonsEvent::OpenSearch => {
+                    this.open_search(window, cx);
+                }
+            }
+        })
+        .detach();
         let matrix = cx.new(|cx| MatrixView::new_inactive(store.clone(), cx));
         cx.subscribe_in(&matrix, window, |this, _, matrix_view::OpenTask(id), window, cx| {
             this.open_task(*id, window, cx);
@@ -400,6 +423,7 @@ impl AppView {
             section: initial_section,
             todo,
             calendar,
+            horizons,
             matrix,
             countdown,
             life_clock,
@@ -505,10 +529,11 @@ impl AppView {
         false
     }
 
-    fn builtin_sections(&self) -> [(Section, &dyn WorkspaceSection); 7] {
+    fn builtin_sections(&self) -> [(Section, &dyn WorkspaceSection); 8] {
         [
             (Section::Tasks, &self.todo),
             (Section::Calendar, &self.calendar),
+            (Section::Horizons, &self.horizons),
             (Section::Matrix, &self.matrix),
             (Section::Countdown, &self.countdown),
             (Section::LifeClock, &self.life_clock),
@@ -753,13 +778,8 @@ impl AppView {
     }
 
     fn show_view(&mut self, view: fern_core::View, window: &mut Window, cx: &mut Context<Self>) {
-        let target = if view == fern_core::View::Horizons && !self.features.horizons {
-            fern_core::View::Today
-        } else {
-            view
-        };
         if self.select(Section::Tasks, window, cx) {
-            self.todo.update(cx, |todo, cx| todo.select_view(target, window, cx));
+            self.todo.update(cx, |todo, cx| todo.select_view(view, window, cx));
         }
     }
 
@@ -961,6 +981,9 @@ impl AppView {
             }
             Section::Calendar => {
                 self.calendar.update(cx, |cal, cx| cal.try_dismiss_transient(window, cx))
+            }
+            Section::Horizons => {
+                self.horizons.update(cx, |horizons, cx| horizons.dismiss_transient(window, cx))
             }
             Section::Matrix => {
                 self.matrix.update(cx, |matrix, cx| matrix.try_dismiss_transient(window, cx))
@@ -1191,11 +1214,8 @@ impl Render for AppView {
                 this.show_view(fern_core::View::Trash, window, cx)
             }))
             .on_action(cx.listener(|this, _: &GoToHorizons, window, cx| {
-                if this.features.tasks
-                    && this.features.horizons
-                    && desktop_common::calendar::horizons_enabled(cx)
-                {
-                    this.show_view(fern_core::View::Horizons, window, cx);
+                if this.features.horizons && desktop_common::calendar::horizons_enabled(cx) {
+                    this.select(Section::Horizons, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &GoToSummary, window, cx| {

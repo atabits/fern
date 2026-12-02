@@ -890,8 +890,8 @@ fn sidebar_drag_and_drop_reorders_smart_lists_sections_lists_folders_tags_and_fi
     cx.run_until_parked();
     assert_eq!(list_names(&store), vec!["Gamma", "Alpha", "Beta"]);
 
-    // 5. List middle-zone drag: hovering center of Alpha shifts Alpha by 0.0 px, highlights it,
-    //    and releasing creates a folder & opens the rename dialog.
+    // 5. Project middle-zone drag: hovering center of Alpha shifts Alpha by 0.0 px, highlights it,
+    //    and releasing nests Beta directly under Alpha as a subproject.
     let l2_b = bounds(cx, format!("lists-item-list-{}", l2.id));
     let l1_b = bounds(cx, format!("lists-item-list-{}", l1.id));
     cx.simulate_mouse_move(l2_b.center(), None, modifiers);
@@ -902,50 +902,56 @@ fn sidebar_drag_and_drop_reorders_smart_lists_sections_lists_folders_tags_and_fi
     assert_eq!(bounds(cx, format!("lists-item-list-{}", l1.id)).top(), l1_b.top(), "highlighted row does not jump");
     cx.simulate_mouse_up(l1_b.center(), MouseButton::Left, modifiers);
     cx.run_until_parked();
-    let folders = store.list_folders().unwrap();
-    assert_eq!(folders.len(), 1);
-    let folder = folders[0].clone();
-    cx.update(|_, cx| assert!(view.read(cx).overlays.folder_dialog.is_some(), "grouping opens folder rename dialog"));
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-    cx.update(|_, cx| assert!(view.read(cx).overlays.folder_dialog.is_none(), "escape closes folder rename dialog"));
-    let grouped: Vec<(String, Option<Id>)> = store.lists().unwrap().into_iter().map(|l| (l.name, l.folder)).collect();
+    let nested: Vec<(String, Option<Id>)> = store.lists().unwrap().into_iter().map(|l| (l.name, l.parent_id)).collect();
     assert_eq!(
-        grouped,
+        nested,
         vec![
             ("Gamma".into(), None),
-            ("Alpha".into(), Some(folder.id)),
-            ("Beta".into(), Some(folder.id)),
+            ("Alpha".into(), None),
+            ("Beta".into(), Some(l1.id)),
         ]
     );
 
-    // 6. Folder drag-reorder: drag folder above Gamma.
-    let folder_b = bounds(cx, format!("lists-folder-{}", folder.id));
+    // 6. Parent project drag-reorder: drag Alpha (carrying its child Beta) above Gamma,
+    //    and verify Alpha's own subtree cannot be targeted (tucked during drag + cycle-rejected in memory).
+    let l1_b = bounds(cx, format!("lists-item-list-{}", l1.id));
     let l3_b = bounds(cx, format!("lists-item-list-{}", l3.id));
-    drag(cx, folder_b.center(), point(l3_b.center().x, l3_b.top() + px(5.)));
+    drag(cx, l1_b.center(), point(l3_b.center().x, l3_b.top() + px(5.)));
     assert_eq!(list_names(&store), vec!["Alpha", "Beta", "Gamma"]);
+    assert_eq!(store.lists().unwrap().iter().find(|l| l.id == l2.id).unwrap().parent_id, Some(l1.id));
 
-    // 7. Collapse folder, hover dragged Gamma over its middle zone for 900ms -> auto-expands!
+    let mut lists_copy = store.lists().unwrap();
+    assert!(
+        !panel_dnd::move_project_relative_in_memory(&mut lists_copy, l1.id, l2.id, false, Some(l2.id)),
+        "cycle move into own descendant must be rejected"
+    );
+
+    // 7. Collapse Alpha, hover dragged Gamma over its middle zone -> auto-expands,
+    //    drop Gamma into Alpha, then nest Gamma deeper under Beta (depth 2).
     cx.update(|window, cx| {
-        view.update(cx, |v, cx| v.panel_event(lists_panel::PanelEvent::ToggleFolder(folder.id), window, cx));
+        view.update(cx, |v, cx| v.panel_event(lists_panel::PanelEvent::ToggleFolder(l1.id), window, cx));
     });
     cx.run_until_parked();
-    cx.update(|_, cx| assert!(view.read(cx).collapsed_folders.contains(&folder.id)));
+    cx.update(|_, cx| assert!(view.read(cx).collapsed_folders.contains(&l1.id)));
     let l3_b = bounds(cx, format!("lists-item-list-{}", l3.id));
-    let folder_b = bounds(cx, format!("lists-folder-{}", folder.id));
+    let l1_b = bounds(cx, format!("lists-item-list-{}", l1.id));
     let modifiers = Modifiers::default();
     cx.simulate_mouse_move(l3_b.center(), None, modifiers);
     cx.simulate_mouse_down(l3_b.center(), MouseButton::Left, modifiers);
     cx.simulate_mouse_move(point(l3_b.center().x + px(6.), l3_b.center().y), Some(MouseButton::Left), modifiers);
-    cx.simulate_mouse_move(folder_b.center(), Some(MouseButton::Left), modifiers);
-    cx.background_executor.advance_clock(std::time::Duration::from_millis(950));
+    cx.simulate_mouse_move(l1_b.center(), Some(MouseButton::Left), modifiers);
+    cx.background_executor.advance_clock(std::time::Duration::from_millis(700));
     cx.run_until_parked();
-    cx.update(|_, cx| assert!(!view.read(cx).collapsed_folders.contains(&folder.id), "folder auto-expanded on drag hover"));
-    // Drop Gamma into the folder.
-    let folder_b = bounds(cx, format!("lists-folder-{}", folder.id));
-    cx.simulate_mouse_up(folder_b.center(), MouseButton::Left, modifiers);
+    cx.update(|_, cx| assert!(!view.read(cx).collapsed_folders.contains(&l1.id), "project auto-expanded on drag hover"));
+    let l1_b = bounds(cx, format!("lists-item-list-{}", l1.id));
+    cx.simulate_mouse_up(l1_b.center(), MouseButton::Left, modifiers);
     cx.run_until_parked();
-    assert_eq!(store.lists().unwrap().iter().find(|l| l.id == l3.id).unwrap().folder, Some(folder.id));
+    assert_eq!(store.lists().unwrap().iter().find(|l| l.id == l3.id).unwrap().parent_id, Some(l1.id));
+
+    let l3_b = bounds(cx, format!("lists-item-list-{}", l3.id));
+    let l2_b = bounds(cx, format!("lists-item-list-{}", l2.id));
+    drag(cx, l3_b.center(), l2_b.center());
+    assert_eq!(store.lists().unwrap().iter().find(|l| l.id == l3.id).unwrap().parent_id, Some(l2.id));
 
     // 8. Tag drag: nest `errands` into `work` (middle zone), then drag parent `work` after `home`.
     let errands_b = bounds(cx, "lists-item-tag-errands".into());
@@ -1569,7 +1575,7 @@ fn dismiss_transient_clears_timeline_tz_column_add_and_new_section(cx: &mut Test
             // 2. Kanban column quick-add input
             let col_input = cx.new(|cx| TextInput::new(crate::text_input::Mode::SingleLine, "Add", cx));
             window.focus(&col_input.focus_handle(cx), cx);
-            v.kanban.column_add = Some((0, DropTarget::Section(None), col_input));
+            v.kanban.column_add = Some((0, DropTarget::Section { list: None, section: None }, col_input));
             assert!(v.dismiss_transient(window, cx));
             assert!(v.kanban.column_add.is_none());
             assert!(v.list_focus.is_focused(window));
@@ -1933,22 +1939,10 @@ fn horizons_embedded_view_quick_add_due_picker_and_feature_toggle(cx: &mut TestA
     assert_eq!(saved.horizon, Some(cur_month));
     assert_eq!(saved.due_date, None);
 
-    // 2. Unified Tasks sidebar shows Horizons entry; clicking it embeds HorizonsView beside the sidebar.
-    let horizons_nav = cx
-        .debug_bounds("lists-item-view-Horizons")
-        .expect("Horizons smart list must appear when horizons_enabled");
-    cx.simulate_click(horizons_nav.center(), Modifiers::default());
-    cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |v, _| v.view.clone()), View::Horizons);
-    assert!(cx.debug_bounds("horizons-view").is_some());
-    assert!(cx.debug_bounds("horizons-top-strip").is_some());
+    // 2. Horizons lives in the left rail rather than the Tasks sidebar.
+    assert!(cx.debug_bounds("lists-item-view-Horizons").is_none());
 
-    // 3. dev_horizons_mode switches the embedded view cleanly to Weeks strip.
-    cx.update(|_, cx| view.update(cx, |v, cx| v.dev_horizons_mode("weeks", cx)));
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("horizons-pager-next").is_some());
-
-    // 4. Right-click menu SetHorizon updates task horizon cleanly.
+    // 3. Right-click menu SetHorizon updates task horizon cleanly.
     let menu_task = store.add_task("Menu horizon task").unwrap();
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
@@ -1989,18 +1983,13 @@ fn horizons_embedded_view_quick_add_due_picker_and_feature_toggle(cx: &mut TestA
     assert_eq!(after_picker.horizon, Some(cur_week));
     assert_eq!(after_picker.due_date, None);
 
-    // 6. Disabling horizons_enabled hides sidebar entry, exits View::Horizons, hides DuePicker chips,
+    // 5. Disabling horizons_enabled hides DuePicker chips
     //    and makes Quick Add treat horizon words as plain text.
-    cx.update(|_, cx| view.update(cx, |v, cx| v.set_view(View::Horizons, cx)));
-    cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |v, _| v.view.clone()), View::Horizons);
-
     cx.update(|_, cx| {
         desktop_common::ActivePreferences::update(cx, |p| p.horizons_enabled = false);
         view.update(cx, |v, cx| v.reload(cx));
     });
     cx.run_until_parked();
-    assert_eq!(view.read_with(cx, |v, _| v.view.clone()), View::Today);
     assert!(cx.debug_bounds("lists-item-view-Horizons").is_none());
 
     let plain_task = cx.update(|_, cx| {
@@ -2306,7 +2295,7 @@ fn escape_in_filter_modal_and_kanban_quick_add_clears_or_restores_focus(cx: &mut
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
             v.toggle_kanban_quick_add(cx);
-            v.start_column_add(0, DropTarget::Section(Some(sec.id)), window, cx);
+            v.start_column_add(0, DropTarget::Section { list: Some(list.id), section: Some(sec.id) }, window, cx);
             assert!(v.kanban.column_add.is_some());
         });
     });
@@ -2316,4 +2305,939 @@ fn escape_in_filter_modal_and_kanban_quick_add_clears_or_restores_focus(cx: &mut
         assert!(v.kanban.column_add.is_none());
         assert!(v.list_focus.is_focused(window));
     });
+}
+
+#[gpui::test]
+fn postpone_overdue_quick_add_and_column_drops_keep_do_date_and_deadline_separate(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = TodoView::today();
+    let yesterday = today - Duration::days(1);
+    let tomorrow = today + Duration::days(1);
+    let in_5_days = today + Duration::days(5);
+
+    let overdue = store.add_task("Overdue with safe deadline").unwrap();
+    store.set_due(overdue.id, Some(yesterday), None).unwrap();
+    store.set_deadline(overdue.id, Some(in_5_days)).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::Today, cx);
+        view
+    });
+    cx.run_until_parked();
+
+    // 1. Postpone Overdue moves due_date to today and NEVER touches deadline.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| v.postpone_overdue(Some(today), cx));
+    });
+    let after_postpone = store.task(overdue.id).unwrap().unwrap();
+    assert_eq!(after_postpone.due_date, Some(today));
+    assert_eq!(after_postpone.deadline, Some(in_5_days), "postpone_overdue must preserve deadline");
+
+    // 2. Quick-add with `{YYYY-MM-DD}` sets both due_date and deadline.
+    let dl_str = in_5_days.format("%Y-%m-%d").to_string();
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.set_view(View::Inbox, cx);
+            v.submit_new_task(&format!("Ship release tomorrow {{{dl_str}}}"), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let created = store
+        .tasks()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.title == "Ship release")
+        .expect("quick-added task exists");
+    assert_eq!(created.due_date, Some(tomorrow));
+    assert_eq!(created.deadline, Some(in_5_days));
+
+    // 3. Dropping on Due column moves due_date only; dropping on Deadline column moves deadline only.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.drop_on_column(created.id, DropTarget::Due(Some(today)), cx);
+        });
+    });
+    let after_due_drop = store.task(created.id).unwrap().unwrap();
+    assert_eq!(after_due_drop.due_date, Some(today));
+    assert_eq!(after_due_drop.deadline, Some(in_5_days));
+
+    let new_dl = today + Duration::days(10);
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.drop_on_column(created.id, DropTarget::Deadline(Some(new_dl)), cx);
+        });
+    });
+    let after_dl_drop = store.task(created.id).unwrap().unwrap();
+    assert_eq!(after_dl_drop.due_date, Some(today));
+    assert_eq!(after_dl_drop.deadline, Some(new_dl));
+}
+
+#[gpui::test]
+fn nested_projects_inline_canvas_collapse_quick_add_and_cross_project_dnd(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let root = store.create_list("Root").unwrap();
+    let sub_a = store.create_list("Sprint").unwrap();
+    let sub_b = store.create_list("Sprint").unwrap();
+    let grand = store.create_list("Deep").unwrap();
+    store.set_list_parent(sub_a.id, Some(root.id)).unwrap();
+    store.set_list_parent(sub_b.id, Some(root.id)).unwrap();
+    store.set_list_parent(grand.id, Some(sub_a.id)).unwrap();
+
+    let sec_a = store.add_list_section(Some(sub_a.id), "Doing").unwrap();
+    let sec_b = store.add_list_section(Some(sub_b.id), "Doing").unwrap();
+
+    let t_root = store.add_task("Root task").unwrap();
+    store.set_list(t_root.id, Some(root.id)).unwrap();
+    let t_a = store.add_task("Task in A").unwrap();
+    store.set_list(t_a.id, Some(sub_a.id)).unwrap();
+    store.set_section(t_a.id, Some(sec_a.id)).unwrap();
+    let t_b = store.add_task("Task in B").unwrap();
+    store.set_list(t_b.id, Some(sub_b.id)).unwrap();
+    store.set_section(t_b.id, Some(sec_b.id)).unwrap();
+    let t_grand = store.add_task("Task in Deep").unwrap();
+    store.set_list(t_grand.id, Some(grand.id)).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::List(root.id), cx);
+        view
+    });
+    cx.run_until_parked();
+
+    // 1. All subprojects & tasks appear inline, with ProjectNotes at index 0.
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(matches!(v.list_entries.first(), Some(ListEntry::ProjectNotes { id, .. }) if *id == root.id));
+        let rows = v.rows(i18n::t(cx), cx);
+        let sub_ids: Vec<Id> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Subproject { list, .. } => Some(list.id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sub_ids, vec![sub_a.id, grand.id, sub_b.id]);
+        let visible_task_ids: Vec<Id> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Task { task, .. } => Some(task.id),
+                _ => None,
+            })
+            .collect();
+        assert!(visible_task_ids.contains(&t_root.id));
+        assert!(visible_task_ids.contains(&t_a.id));
+        assert!(visible_task_ids.contains(&t_b.id));
+        assert!(visible_task_ids.contains(&t_grand.id));
+    });
+
+    // 2. Collapsing sub_a's "Doing" section does NOT collapse sub_b's identically named "Doing" section.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.toggle_group(
+                task_rows::CollapseKey::Section { list: Some(sub_a.id), section: Some(sec_a.id) },
+                cx,
+            );
+            let rows = v.rows(i18n::t(cx), cx);
+            let task_ids: Vec<Id> = rows
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Task { task, .. } => Some(task.id),
+                    _ => None,
+                })
+                .collect();
+            assert!(!task_ids.contains(&t_a.id), "sub_a section task should fold");
+            assert!(task_ids.contains(&t_b.id), "sub_b same-named section task must stay visible");
+        });
+    });
+
+    // 3. Collapsing sub_a hides its grandchild Deep too, while sub_b (same name "Sprint") stays open.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.toggle_group(task_rows::CollapseKey::Subproject(sub_a.id), cx);
+            let rows = v.rows(i18n::t(cx), cx);
+            let has_grand = rows.iter().any(|r| matches!(r, Row::Subproject { list, .. } if list.id == grand.id));
+            let has_t_grand = rows.iter().any(|r| matches!(r, Row::Task { task, .. } if task.id == t_grand.id));
+            let has_t_b = rows.iter().any(|r| matches!(r, Row::Task { task, .. } if task.id == t_b.id));
+            assert!(!has_grand && !has_t_grand, "collapsed subproject must hide nested subprojects");
+            assert!(has_t_b, "sibling subproject with identical name must stay expanded");
+            // Re-expand sub_a for subsequent checks.
+            v.toggle_group(task_rows::CollapseKey::Subproject(sub_a.id), cx);
+            v.toggle_group(
+                task_rows::CollapseKey::Section { list: Some(sub_a.id), section: Some(sec_a.id) },
+                cx,
+            );
+        });
+    });
+
+    // 4. Selecting an inline subproject routes quick-add directly into that subproject.
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.active_inline_project = Some(sub_b.id);
+            v.submit_new_task("Quick task for B", window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let quick_b = store
+        .tasks()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.title == "Quick task for B")
+        .expect("quick task created");
+    assert_eq!(quick_b.list_id, Some(sub_b.id));
+
+    // 5. Cross-project task drop into sub_a's section sets list_id FIRST, then section_id;
+    //    and dropping back onto t_root (group_drop: None) moves it back to Root and clears section_id.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.apply_task_drop(
+                t_root.id,
+                task_rows::TaskDropPlan {
+                    target_id: t_a.id,
+                    after: true,
+                    new_parent: None,
+                    target_level: 0,
+                    order_target: Some((t_a.id, true)),
+                    expand_parent: None,
+                    group_drop: Some(DropTarget::Section { list: Some(sub_a.id), section: Some(sec_a.id) }),
+                },
+                cx,
+            );
+        });
+    });
+    let moved_into_a = store.task(t_root.id).unwrap().unwrap();
+    assert_eq!(moved_into_a.list_id, Some(sub_a.id));
+    assert_eq!(moved_into_a.section_id, Some(sec_a.id));
+
+    // Put another root task so we can drop back onto it with group_drop: None.
+    let anchor_root = store.add_task("Anchor root").unwrap();
+    store.set_list(anchor_root.id, Some(root.id)).unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.reload(cx);
+            v.apply_task_drop(
+                t_root.id,
+                task_rows::TaskDropPlan {
+                    target_id: anchor_root.id,
+                    after: true,
+                    new_parent: None,
+                    target_level: 0,
+                    order_target: Some((anchor_root.id, true)),
+                    expand_parent: None,
+                    group_drop: None,
+                },
+                cx,
+            );
+        });
+    });
+    let moved_back_root = store.task(t_root.id).unwrap().unwrap();
+    assert_eq!(moved_back_root.list_id, Some(root.id));
+    assert_eq!(moved_back_root.section_id, None);
+
+    // 6. Disabling show_subprojects_in_list hides subproject rows and tasks.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.save_preferences(|p| p.show_subprojects_in_list = false, cx);
+            v.reload(cx);
+            let rows = v.rows(i18n::t(cx), cx);
+            assert!(!rows.iter().any(|r| matches!(r, Row::Subproject { .. })));
+            assert!(!rows.iter().any(|r| matches!(r, Row::Task { task, .. } if task.id == t_b.id)));
+        });
+    });
+}
+
+#[gpui::test]
+fn project_indent_outdent_undo_notes_delete_strategies_and_kanban_guard(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let p1 = store.create_list("Alpha").unwrap();
+    let p2 = store.create_list("Beta").unwrap();
+    let p3 = store.create_list("Gamma").unwrap();
+    store.set_list_parent(p3.id, Some(p2.id)).unwrap();
+
+    let t_p2 = store.add_task("Beta direct").unwrap();
+    store.set_list(t_p2.id, Some(p2.id)).unwrap();
+    let t_p3 = store.add_task("Gamma task").unwrap();
+    store.set_list(t_p3.id, Some(p3.id)).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::List(p2.id), cx);
+        view
+    });
+    cx.run_until_parked();
+
+    // 1. Indent p2 under p1, then Undo restores root, then Redo re-nests, then Outdent returns to root.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| v.indent_project(p2.id, cx));
+    });
+    let p2_after_indent = store.lists().unwrap().into_iter().find(|l| l.id == p2.id).unwrap();
+    assert_eq!(p2_after_indent.parent_id, Some(p1.id));
+
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| v.apply_undo(cx));
+    });
+    let p2_after_undo = store.lists().unwrap().into_iter().find(|l| l.id == p2.id).unwrap();
+    assert_eq!(p2_after_undo.parent_id, None);
+
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| v.indent_project(p2.id, cx));
+        view.update(cx, |v, cx| v.outdent_project(p2.id, cx));
+    });
+    let p2_after_outdent = store.lists().unwrap().into_iter().find(|l| l.id == p2.id).unwrap();
+    assert_eq!(p2_after_outdent.parent_id, None);
+
+    // 2. Inline project notes edit saves and supports Undo.
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.start_project_notes_edit(p2.id, window, cx);
+            if let Some((_, input, _, _)) = &v.project_notes_edit {
+                input.update(cx, |inp, cx| inp.set_text("Project roadmap notes", cx));
+            }
+            v.finish_project_notes_edit(true, cx);
+        });
+    });
+    let p2_notes = store.lists().unwrap().into_iter().find(|l| l.id == p2.id).unwrap().notes;
+    assert_eq!(p2_notes, "Project roadmap notes");
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| v.apply_undo(cx));
+    });
+    let p2_notes_undone = store.lists().unwrap().into_iter().find(|l| l.id == p2.id).unwrap().notes;
+    assert_eq!(p2_notes_undone, "");
+
+    // 3. Kanban board splits root's sections from subproject's own column; archived parent blocks kanban subsection drop.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.set_layout(true, false, cx);
+            let cols = v.board_columns(i18n::t(cx), cx);
+            let sub_col = cols.iter().find(|c| c.drop == Some(DropTarget::List(Some(p3.id))));
+            assert!(sub_col.is_some(), "subproject with tasks gets its own kanban column");
+            assert_eq!(sub_col.unwrap().open_count(), 1);
+        });
+    });
+    store.set_list_archived(p2.id, true).unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.set_view(View::List(p3.id), cx);
+            assert!(v.is_current_view_archived_list(), "child of archived parent is transitively read-only");
+            v.drop_on_kanban_subsection(t_p3.id, None, kanban::KanbanSub::Pinned, cx);
+        });
+    });
+    assert!(
+        store.task(t_p3.id).unwrap().unwrap().pinned_at.is_none(),
+        "drop_on_kanban_subsection must block mutations on transitively archived tasks"
+    );
+    store.set_list_archived(p2.id, false).unwrap();
+
+    // 4. Delete confirmation distinguishes leaf vs parent-with-children, and deleting parent while viewing child redirects to Inbox.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.reload(cx);
+            v.request_delete_list(p3.id, cx);
+            assert!(matches!(v.overlays.confirm_delete, Some(ConfirmDeleteTarget::List(id, _)) if id == p3.id));
+            v.request_delete_list(p2.id, cx);
+            assert!(matches!(v.overlays.confirm_delete, Some(ConfirmDeleteTarget::ListWithChildren(id, _, 1)) if id == p2.id));
+            // Promote children strategy keeps p3 alive at root.
+            v.execute_delete_list_promoting(p2.id, cx);
+        });
+    });
+    assert!(store.lists().unwrap().iter().any(|l| l.id == p3.id && l.parent_id.is_none()));
+    assert!(!store.lists().unwrap().iter().any(|l| l.id == p2.id));
+
+    // Re-nest p3 under p1, view p3, delete p1 recursively -> redirects cleanly to Inbox.
+    store.set_list_parent(p3.id, Some(p1.id)).unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.reload(cx);
+            v.set_view(View::List(p3.id), cx);
+            v.execute_confirmed_delete(ConfirmDeleteTarget::ListWithChildren(p1.id, "Alpha".into(), 1), cx);
+            assert_eq!(v.view, View::Inbox);
+        });
+    });
+    assert!(!store.lists().unwrap().iter().any(|l| l.id == p1.id || l.id == p3.id));
+}
+
+#[gpui::test]
+fn project_breadcrumbs_cover_depth_1_2_and_8_on_a_single_line(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let mut chain = Vec::new();
+    for depth in 0..=8 {
+        let name = if depth == 0 { "Root".to_owned() } else { format!("Level {depth}") };
+        let parent_id = chain.last().map(|l: &List| l.id);
+        let list = store
+            .add_list(&fern_core::ListDraft { name, parent_id, ..Default::default() })
+            .unwrap();
+        chain.push(list);
+    }
+
+    let all_lists = store.lists().unwrap();
+    // Depth 0: no breadcrumbs.
+    assert!(list_render::project_breadcrumb_segments(&all_lists, chain[0].id).is_empty());
+    // Depth 1: immediate parent (Root) is preserved.
+    assert_eq!(
+        list_render::project_breadcrumb_segments(&all_lists, chain[1].id),
+        vec![list_render::BreadcrumbSegment::Project(chain[0].id, "Root".into())]
+    );
+    // Depth 2: Root / Level 1.
+    assert_eq!(
+        list_render::project_breadcrumb_segments(&all_lists, chain[2].id),
+        vec![
+            list_render::BreadcrumbSegment::Project(chain[0].id, "Root".into()),
+            list_render::BreadcrumbSegment::Project(chain[1].id, "Level 1".into()),
+        ]
+    );
+    // Depth 8: Root / … / Level 6 / Level 7 (never drops immediate parent Level 7).
+    let expected_full = "Root / Level 1 / Level 2 / Level 3 / Level 4 / Level 5 / Level 6 / Level 7 / Level 8";
+    assert_eq!(
+        list_render::project_breadcrumb_segments(&all_lists, chain[8].id),
+        vec![
+            list_render::BreadcrumbSegment::Project(chain[0].id, "Root".into()),
+            list_render::BreadcrumbSegment::Ellipsis { full_path: expected_full.into() },
+            list_render::BreadcrumbSegment::Project(chain[6].id, "Level 6".into()),
+            list_render::BreadcrumbSegment::Project(chain[7].id, "Level 7".into()),
+        ]
+    );
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::List(chain[0].id), cx);
+        view
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("project-breadcrumbs").is_none());
+
+    // Depth 1 renders Root breadcrumb and clicking it navigates to Root.
+    cx.update(|_, cx| view.update(cx, |v, cx| v.set_view(View::List(chain[1].id), cx)));
+    cx.run_until_parked();
+    let root_sel = format!("breadcrumb-{}", chain[0].id).leak();
+    let root_crumb = cx.debug_bounds(root_sel).expect("depth-1 must show immediate parent breadcrumb");
+    cx.simulate_click(root_crumb.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(view.read(cx).view, View::List(chain[0].id)));
+
+    // Depth 2 renders Root and Level 1 on the same single line.
+    cx.update(|_, cx| view.update(cx, |v, cx| v.set_view(View::List(chain[2].id), cx)));
+    cx.run_until_parked();
+    let l1_sel = format!("breadcrumb-{}", chain[1].id).leak();
+    let b0 = cx.debug_bounds(root_sel).expect("Root breadcrumb");
+    let b1 = cx.debug_bounds(l1_sel).expect("Level 1 breadcrumb");
+    assert_eq!(b0.top(), b1.top(), "depth-2 breadcrumbs stay on one line");
+    assert!(b0.right() < b1.left());
+
+    // Depth 8 collapses middle levels to Root / … / Level 6 / Level 7 on one single line.
+    cx.update(|_, cx| view.update(cx, |v, cx| v.set_view(View::List(chain[8].id), cx)));
+    cx.run_until_parked();
+    let row_b = cx.debug_bounds("project-breadcrumbs").expect("depth-8 breadcrumb bar");
+    assert!(row_b.size.height <= px(24.), "depth-8 breadcrumbs must not wrap: {row_b:?}");
+    let ell_b = cx.debug_bounds("breadcrumb-ellipsis").expect("ellipsis rendered for >4 ancestors");
+    let l6_sel = format!("breadcrumb-{}", chain[6].id).leak();
+    let l7_sel = format!("breadcrumb-{}", chain[7].id).leak();
+    let b_root = cx.debug_bounds(root_sel).expect("Root rendered");
+    let b_l6 = cx.debug_bounds(l6_sel).expect("Grandparent Level 6 rendered");
+    let b_l7 = cx.debug_bounds(l7_sel).expect("Immediate parent Level 7 rendered");
+    assert!(cx.debug_bounds(l1_sel).is_none(), "collapsed middle ancestor must not render");
+    assert_eq!(b_root.top(), ell_b.top());
+    assert_eq!(ell_b.top(), b_l6.top());
+    assert_eq!(b_l6.top(), b_l7.top());
+    assert!(b_root.right() < ell_b.left() && ell_b.right() < b_l6.left() && b_l6.right() < b_l7.left());
+    cx.simulate_click(b_l7.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(view.read(cx).view, View::List(chain[7].id)));
+}
+
+#[gpui::test]
+fn project_notes_remeasures_list_height_after_save_undo_and_sync(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let proj = store.create_list("Briefed Project").unwrap();
+    let task = store.add_task("First task under brief").unwrap();
+    store.set_list(task.id, Some(proj.id)).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::List(proj.id), cx);
+        view
+    });
+    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
+    cx.run_until_parked();
+
+    let notes_sel = format!("project-notes-{}", proj.id).leak();
+    let task_sel = format!("task-title-{}", task.id).leak();
+    let initial_notes = cx.debug_bounds(notes_sel).expect("initial project notes bounds");
+    let initial_task = cx.debug_bounds(task_sel).expect("initial task bounds");
+    assert!(initial_task.top() >= initial_notes.bottom());
+
+    // Save a 6-line project description and exit edit mode: row 0 must remeasure cleanly.
+    let multiline = "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6";
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.start_project_notes_edit(proj.id, window, cx);
+            if let Some((_, input, _, _)) = &v.project_notes_edit {
+                input.update(cx, |inp, cx| inp.set_text(multiline, cx));
+            }
+            v.finish_project_notes_edit(true, cx);
+        });
+    });
+    cx.run_until_parked();
+    let expanded_notes = cx.debug_bounds(notes_sel).expect("expanded project notes bounds");
+    let shifted_task = cx.debug_bounds(task_sel).expect("shifted task bounds");
+    assert!(
+        expanded_notes.size.height > initial_notes.size.height + px(60.),
+        "multi-line notes should grow row height: initial={initial_notes:?}, expanded={expanded_notes:?}"
+    );
+    assert!(
+        shifted_task.top() >= expanded_notes.bottom(),
+        "task row must not overlap multi-line notes: notes={expanded_notes:?}, task={shifted_task:?}"
+    );
+
+    // Undo restores empty description and shrinks row height back down.
+    cx.update(|_, cx| view.update(cx, |v, cx| v.apply_undo(cx)));
+    cx.run_until_parked();
+    let undone_notes = cx.debug_bounds(notes_sel).expect("undone project notes bounds");
+    let restored_task = cx.debug_bounds(task_sel).expect("restored task bounds");
+    assert!(
+        undone_notes.size.height < expanded_notes.size.height - px(40.),
+        "undo should shrink project notes row back: undone={undone_notes:?}, expanded={expanded_notes:?}"
+    );
+    assert!(restored_task.top() < shifted_task.top() - px(40.));
+
+    // External sync update directly in SQLite + reload_external also remeasures row height.
+    store.set_list_notes(proj.id, multiline).unwrap();
+    cx.update(|_, cx| view.update(cx, |v, cx| v.reload_external(cx)));
+    cx.run_until_parked();
+    let synced_notes = cx.debug_bounds(notes_sel).expect("synced project notes bounds");
+    let synced_task = cx.debug_bounds(task_sel).expect("synced task bounds");
+    assert!(synced_notes.size.height > initial_notes.size.height + px(60.));
+    assert!(synced_task.top() >= synced_notes.bottom());
+}
+
+#[gpui::test]
+fn active_inline_project_revalidates_on_delete_archive_reparent_and_hide(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let root = store.create_list("Root").unwrap();
+    let sub_a = store
+        .add_list(&fern_core::ListDraft { name: "Sub A".into(), parent_id: Some(root.id), ..Default::default() })
+        .unwrap();
+    let grand = store
+        .add_list(&fern_core::ListDraft { name: "Grand".into(), parent_id: Some(sub_a.id), ..Default::default() })
+        .unwrap();
+    let sub_b = store
+        .add_list(&fern_core::ListDraft { name: "Sub B".into(), parent_id: Some(root.id), ..Default::default() })
+        .unwrap();
+    let other = store.create_list("Other").unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::List(root.id), cx);
+        view
+    });
+    cx.run_until_parked();
+
+    let select_inline = |cx: &mut gpui::VisualTestContext, sub_id: Id, expected_name: &str| {
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.active_inline_project = Some(sub_id);
+                v.sync_input_placeholder(cx);
+                assert!(
+                    v.quick_add.input.read(cx).placeholder().contains(expected_name),
+                    "placeholder should reference selected subproject {expected_name}"
+                );
+            });
+        });
+    };
+    let assert_cleared = |cx: &mut gpui::VisualTestContext, reason: &str| {
+        cx.update(|_, cx| {
+            let v = view.read(cx);
+            assert_eq!(v.active_inline_project, None, "{reason}: active_inline_project must clear");
+            assert_eq!(
+                v.quick_add.input.read(cx).placeholder(),
+                i18n::t(cx).add_task,
+                "{reason}: placeholder must reset to default"
+            );
+        });
+    };
+
+    // 1. Reparenting selected inline subproject outside the open root clears selection & placeholder.
+    select_inline(cx, grand.id, "Grand");
+    store.set_list_parent(grand.id, Some(other.id)).unwrap();
+    cx.update(|_, cx| view.update(cx, |v, cx| v.reload(cx)));
+    assert_cleared(cx, "reparented outside root");
+
+    // 2. Archiving intermediate ancestor clears selection of descendant.
+    store.set_list_parent(grand.id, Some(sub_a.id)).unwrap();
+    cx.update(|_, cx| view.update(cx, |v, cx| v.reload(cx)));
+    select_inline(cx, grand.id, "Grand");
+    store.set_list_archived(sub_a.id, true).unwrap();
+    cx.update(|_, cx| view.update(cx, |v, cx| v.reload(cx)));
+    assert_cleared(cx, "intermediate ancestor archived");
+
+    // 3. Archiving the open root itself clears inline selection.
+    store.set_list_archived(sub_a.id, false).unwrap();
+    cx.update(|_, cx| view.update(cx, |v, cx| v.reload(cx)));
+    select_inline(cx, sub_a.id, "Sub A");
+    store.set_list_archived(root.id, true).unwrap();
+    cx.update(|_, cx| view.update(cx, |v, cx| v.reload(cx)));
+    assert_cleared(cx, "open root archived");
+
+    // 4. Deleting selected inline subproject clears selection & placeholder.
+    store.set_list_archived(root.id, false).unwrap();
+    cx.update(|_, cx| view.update(cx, |v, cx| v.reload(cx)));
+    select_inline(cx, sub_b.id, "Sub B");
+    store.delete_list(sub_b.id).unwrap();
+    cx.update(|_, cx| view.update(cx, |v, cx| v.reload(cx)));
+    assert_cleared(cx, "subproject deleted");
+
+    // 5. Turning off show_subprojects_in_list clears inline selection & placeholder.
+    select_inline(cx, sub_a.id, "Sub A");
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.save_preferences(|p| p.show_subprojects_in_list = false, cx);
+            v.reload(cx);
+        });
+    });
+    assert_cleared(cx, "inline subprojects disabled");
+}
+
+#[gpui::test]
+fn sidebar_project_chevrons_stay_inside_rows_with_breathing_room_across_depths_0_to_8(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let mut chain = Vec::new();
+    for depth in 0..=8 {
+        let parent_id = chain.last().map(|l: &List| l.id);
+        let list = store
+            .add_list(&fern_core::ListDraft {
+                name: format!("Node {depth}"),
+                parent_id,
+                ..Default::default()
+            })
+            .unwrap();
+        chain.push(list);
+    }
+    let root_leaf = store.create_list("Root Leaf").unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::List(chain[0].id), cx);
+        view
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(900.)));
+    cx.run_until_parked();
+
+    for (depth, node) in chain.iter().enumerate().take(8) {
+        let id = node.id;
+        let row_sel = format!("lists-item-list-{id}").leak();
+        let fold_sel = format!("project-fold-{id}").leak();
+        let ring_sel = format!("project-ring-{id}").leak();
+        let row = cx.debug_bounds(row_sel).unwrap_or_else(|| panic!("row missing at depth {depth}"));
+        let fold = cx.debug_bounds(fold_sel).unwrap_or_else(|| panic!("chevron missing at depth {depth}"));
+        let ring = cx.debug_bounds(ring_sel).unwrap_or_else(|| panic!("ring missing at depth {depth}"));
+        assert!(
+            fold.left() >= row.left() + px(4.) && fold.right() <= row.right(),
+            "depth {depth}: chevron {fold:?} must sit cleanly inside row pill {row:?}"
+        );
+        assert!(
+            fold.right() + px(3.) <= ring.left(),
+            "depth {depth}: chevron {fold:?} must have visible breathing room from ring {ring:?}"
+        );
+    }
+    // Root parent and root leaf align their ProjectRings in the same vertical column.
+    let root_ring = cx.debug_bounds(format!("project-ring-{}", chain[0].id).leak()).unwrap();
+    let leaf_ring = cx.debug_bounds(format!("project-ring-{}", root_leaf.id).leak()).unwrap();
+    assert_eq!(root_ring.left(), leaf_ring.left(), "sibling rings must align vertically");
+
+    // Clicking the depth-0 chevron folds and unfolds without switching away from the open view.
+    let fold0 = cx.debug_bounds(format!("project-fold-{}", chain[0].id).leak()).unwrap();
+    cx.simulate_click(fold0.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(v.collapsed_folders.contains(&chain[0].id));
+        assert_eq!(v.view, View::List(chain[0].id));
+    });
+    assert!(cx.debug_bounds(format!("lists-item-list-{}", chain[1].id).leak()).is_none());
+    cx.simulate_click(fold0.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(!view.read(cx).collapsed_folders.contains(&chain[0].id)));
+    assert!(cx.debug_bounds(format!("lists-item-list-{}", chain[1].id).leak()).is_some());
+}
+
+#[gpui::test]
+fn project_indent_outdent_order_and_expand_collapse_all_subprojects(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let a = store.create_list("A").unwrap();
+    let b = store.create_list("B").unwrap();
+    let c = store.create_list("C").unwrap();
+    let a1 = store
+        .add_list(&fern_core::ListDraft { name: "A1".into(), parent_id: Some(a.id), ..Default::default() })
+        .unwrap();
+    let a2 = store
+        .add_list(&fern_core::ListDraft { name: "A2".into(), parent_id: Some(a.id), ..Default::default() })
+        .unwrap();
+    let a1_deep = store
+        .add_list(&fern_core::ListDraft { name: "A1 Deep".into(), parent_id: Some(a1.id), ..Default::default() })
+        .unwrap();
+
+    let siblings = |parent: Option<Id>| -> Vec<Id> {
+        store
+            .lists()
+            .unwrap()
+            .into_iter()
+            .filter(|l| !l.archived && l.parent_id == parent)
+            .map(|l| l.id)
+            .collect()
+    };
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::List(a.id), cx);
+        view
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(700.)));
+    cx.run_until_parked();
+
+    // 1. Indent middle root B under A -> Undo restores exact root order [A, B, C] -> Redo puts B back under A.
+    cx.update(|_, cx| view.update(cx, |v, cx| v.indent_project(b.id, cx)));
+    assert_eq!(siblings(None), vec![a.id, c.id]);
+    assert_eq!(siblings(Some(a.id)), vec![a1.id, a2.id, b.id]);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.apply_undo(cx)));
+    assert_eq!(siblings(None), vec![a.id, b.id, c.id]);
+    assert_eq!(siblings(Some(a.id)), vec![a1.id, a2.id]);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.apply_redo(cx)));
+    assert_eq!(siblings(None), vec![a.id, c.id]);
+    assert_eq!(siblings(Some(a.id)), vec![a1.id, a2.id, b.id]);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.apply_undo(cx)));
+    assert_eq!(siblings(None), vec![a.id, b.id, c.id]);
+
+    // 2. Outdent first child A1 -> Undo restores A1 BEFORE A2 ([A1, A2]), Redo restores [A, A1, B, C].
+    cx.update(|_, cx| view.update(cx, |v, cx| v.outdent_project(a1.id, cx)));
+    assert_eq!(siblings(None), vec![a.id, a1.id, b.id, c.id]);
+    assert_eq!(siblings(Some(a.id)), vec![a2.id]);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.apply_undo(cx)));
+    assert_eq!(siblings(Some(a.id)), vec![a1.id, a2.id]);
+    assert_eq!(siblings(None), vec![a.id, b.id, c.id]);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.apply_redo(cx)));
+    assert_eq!(siblings(None), vec![a.id, a1.id, b.id, c.id]);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.apply_undo(cx)));
+    assert_eq!(siblings(Some(a.id)), vec![a1.id, a2.id]);
+
+    // 3. Header/context menu "Collapse all subprojects" / "Expand all subprojects".
+    // Leaf project B shows neither action.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.overlays.list_menu = Some((ListMenuTarget::List(b.id), point(px(120.), px(120.))));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("list-menu-collapse-all").is_none());
+    assert!(cx.debug_bounds("list-menu-expand-all").is_none());
+
+    // Parent project A (currently all expanded) shows Collapse all only.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.overlays.list_menu = None;
+            v.overlays.header_menu_open = true;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let collapse_btn = cx.debug_bounds("list-menu-collapse-all").expect("collapse all shown when expanded");
+    assert!(cx.debug_bounds("list-menu-expand-all").is_none());
+    cx.simulate_click(collapse_btn.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(v.collapsed_folders.contains(&a.id));
+        assert!(v.collapsed_folders.contains(&a1.id));
+        assert!(v.collapsed_days.contains(&task_rows::CollapseKey::Subproject(a1.id)));
+        assert!(v.collapsed_days.contains(&task_rows::CollapseKey::Subproject(a1_deep.id)));
+        assert!(v.collapsed_days.contains(&task_rows::CollapseKey::Subproject(a2.id)));
+    });
+    let persisted = store.setting("collapsed_folders").unwrap().unwrap_or_default();
+    assert!(persisted.contains(&a.id.to_string()) && persisted.contains(&a1.id.to_string()));
+
+    // Now all collapsed -> header menu shows Expand all only.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.overlays.header_menu_open = true;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    let expand_btn = cx.debug_bounds("list-menu-expand-all").expect("expand all shown when collapsed");
+    assert!(cx.debug_bounds("list-menu-collapse-all").is_none());
+    cx.simulate_click(expand_btn.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(!v.collapsed_folders.contains(&a.id));
+        assert!(!v.collapsed_folders.contains(&a1.id));
+        assert!(!v.collapsed_days.contains(&task_rows::CollapseKey::Subproject(a1.id)));
+        assert!(!v.collapsed_days.contains(&task_rows::CollapseKey::Subproject(a1_deep.id)));
+        assert!(!v.collapsed_days.contains(&task_rows::CollapseKey::Subproject(a2.id)));
+    });
+
+    // Mixed state (A expanded, A1 collapsed) -> shows BOTH Expand all and Collapse all.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.collapsed_folders.insert(a1.id);
+            v.overlays.header_menu_open = true;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("list-menu-expand-all").is_some());
+    assert!(cx.debug_bounds("list-menu-collapse-all").is_some());
+}
+
+#[gpui::test]
+fn inline_subproject_hierarchy_indents_nested_levels_and_sidebar_horizontal_drag_nests(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let root = store.create_list("Root").unwrap();
+    let sub1 = store
+        .add_list(&fern_core::ListDraft {
+            name: "Sub 1".into(),
+            parent_id: Some(root.id),
+            ..Default::default()
+        })
+        .unwrap();
+    let sub2 = store
+        .add_list(&fern_core::ListDraft {
+            name: "Sub 2".into(),
+            parent_id: Some(sub1.id),
+            ..Default::default()
+        })
+        .unwrap();
+    let sibling = store.create_list("Sibling").unwrap();
+
+    let add_in = |title: &str, list_id: Id| {
+        let t = store.add_task(title).unwrap();
+        store.set_list(t.id, Some(list_id)).unwrap();
+        t
+    };
+    let t_root = add_in("Root task", root.id);
+    let t_sub1 = add_in("Sub1 task", sub1.id);
+    let t_sub1_done = add_in("Sub1 done", sub1.id);
+    store.set_completed(t_sub1_done.id, true).unwrap();
+    let t_sub2 = add_in("Sub2 task", sub2.id);
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::List(root.id), cx);
+        view
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(760.)));
+    cx.run_until_parked();
+
+    // 1. SingularityApp inline layout: all subproject headers share one left edge,
+    //    while tasks inside any subproject sit indented cleanly under their subproject title.
+    let root_task_b = cx.debug_bounds(format!("task-row-{}", t_root.id).leak()).unwrap();
+    let sub1_hdr_b = cx.debug_bounds(format!("subproject-row-{}", sub1.id).leak()).unwrap();
+    let sub1_task_b = cx.debug_bounds(format!("task-row-{}", t_sub1.id).leak()).unwrap();
+    let sub2_hdr_b = cx.debug_bounds(format!("subproject-row-{}", sub2.id).leak()).unwrap();
+    let sub2_task_b = cx.debug_bounds(format!("task-row-{}", t_sub2.id).leak()).unwrap();
+
+    assert_eq!(
+        sub1_hdr_b.left(),
+        sub2_hdr_b.left(),
+        "nested and deeply nested subproject headers align on the same left edge: {sub1_hdr_b:?} vs {sub2_hdr_b:?}"
+    );
+    assert!(
+        sub1_task_b.left() >= root_task_b.left() + px(10.),
+        "subproject tasks sit visibly indented relative to root tasks: {sub1_task_b:?} vs {root_task_b:?}"
+    );
+    assert_eq!(
+        sub2_task_b.left(),
+        sub1_task_b.left(),
+        "all subproject task blocks share one consistent indent: {sub2_task_b:?} vs {sub1_task_b:?}"
+    );
+
+    // 2. Horizontal sidebar drag inside vacant slot: drag Sibling right to nest under Root, then left to outdent.
+    // Collapse Root first so Sibling sits directly below Root at depth 0.
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| v.panel_event(lists_panel::PanelEvent::ToggleFolder(root.id), window, cx));
+    });
+    cx.run_until_parked();
+
+    let modifiers = Modifiers::default();
+    let sib_b = cx.debug_bounds(format!("lists-item-list-{}", sibling.id).leak()).unwrap();
+    cx.simulate_mouse_move(sib_b.center(), None, modifiers);
+    cx.simulate_mouse_down(sib_b.center(), MouseButton::Left, modifiers);
+    // Start drag (+6 px) then slide right (+28 px) while staying vertically inside the vacant slot.
+    cx.simulate_mouse_move(point(sib_b.center().x + px(6.), sib_b.center().y), Some(MouseButton::Left), modifiers);
+    cx.run_until_parked();
+    cx.simulate_mouse_move(point(sib_b.center().x + px(30.), sib_b.center().y), Some(MouseButton::Left), modifiers);
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let sib = view.read(cx).lists.iter().find(|l| l.id == sibling.id).unwrap();
+        assert_eq!(sib.parent_id, Some(root.id), "horizontal right drag should nest Sibling under Root");
+    });
+
+    // Release -> persisted under Root.
+    cx.simulate_mouse_up(point(sib_b.center().x + px(30.), sib_b.center().y), MouseButton::Left, modifiers);
+    cx.run_until_parked();
+    assert_eq!(
+        store.lists().unwrap().iter().find(|l| l.id == sibling.id).unwrap().parent_id,
+        Some(root.id)
+    );
+
+    // Drag Sibling left (-30 px) inside its own row -> outdents back to root.
+    let sib_nested_b = cx.debug_bounds(format!("lists-item-list-{}", sibling.id).leak()).unwrap();
+    cx.simulate_mouse_move(sib_nested_b.center(), None, modifiers);
+    cx.simulate_mouse_down(sib_nested_b.center(), MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(point(sib_nested_b.center().x - px(6.), sib_nested_b.center().y), Some(MouseButton::Left), modifiers);
+    cx.run_until_parked();
+    cx.simulate_mouse_move(point(sib_nested_b.center().x - px(30.), sib_nested_b.center().y), Some(MouseButton::Left), modifiers);
+    cx.run_until_parked();
+    cx.simulate_mouse_up(point(sib_nested_b.center().x - px(30.), sib_nested_b.center().y), MouseButton::Left, modifiers);
+    cx.run_until_parked();
+    assert_eq!(
+        store.lists().unwrap().iter().find(|l| l.id == sibling.id).unwrap().parent_id,
+        None,
+        "horizontal left drag should outdent Sibling back to root"
+    );
 }

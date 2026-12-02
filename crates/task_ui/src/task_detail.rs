@@ -41,6 +41,7 @@ pub use window::PopupWindow;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Popup {
     Due,
+    Deadline,
     Priority,
     Tags,
     InlineTags,
@@ -1023,7 +1024,11 @@ const ACTIVITY_KINDS: [&str; 12] = [
 
 /// What the activity log says for a kind: "created the task".
 pub fn activity_text<'a>(kind: &'a str, strings: &'static Strings) -> &'a str {
-    ACTIVITY_KINDS.iter().position(|k| *k == kind).map_or(kind, |i| strings.activity_kinds[i])
+    match kind {
+        "deadline" => strings.activity_deadline,
+        "deadline_cleared" => strings.activity_deadline_cleared,
+        _ => ACTIVITY_KINDS.iter().position(|k| *k == kind).map_or(kind, |i| strings.activity_kinds[i]),
+    }
 }
 
 /// Whether a list's name matches the list menu's search, ignoring case.

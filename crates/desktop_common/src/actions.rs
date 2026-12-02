@@ -63,6 +63,9 @@ actions!(
         ViewList,
         ViewKanban,
         ViewTimeline,
+        IndentProject,
+        OutdentProject,
+        NewSubproject,
         Undo,
         Redo,
     ]

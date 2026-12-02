@@ -2037,3 +2037,67 @@ fn json_to_js_enforces_max_depth() -> Result<()> {
         Ok::<_, anyhow::Error>(())
     })
 }
+
+#[test]
+fn js_create_with_parent_and_batch_checklists() -> Result<()> {
+    let env = TestEnv::new()?;
+    env.write_plugin(
+        "com.test.hostapi",
+        r#"{
+            "api_version": 1,
+            "id": "com.test.hostapi",
+            "name": "Host API Test",
+            "version": "1.0.0",
+            "entry": "index.js",
+            "permissions": ["tasks:read", "tasks:write"],
+            "activation_events": ["onCommand:run"],
+            "contributions": { "commands": [{ "id": "run", "title": "Run" }] }
+        }"#,
+        &[(
+            "index.js",
+            r#"
+            import fern from "fern";
+            export function activate() {
+                fern.commands.register("run", () => {
+                    const parent = fern.tasks.create({
+                        title: "Parent",
+                        dueDate: "2026-11-23",
+                        dueTime: "10:00",
+                        endTime: "11:30",
+                        checklist: ["One", { title: "Two", completed: true }],
+                    });
+                    const child = fern.tasks.create({
+                        title: "Child",
+                        parentId: parent.id,
+                    });
+                    const done = fern.tasks.create({ title: "Done" });
+                    fern.tasks.complete(done.id);
+                    const open = fern.tasks.list({ completed: false, includeDeleted: false });
+                    const cl = fern.tasks.checklists([parent.id, child.id]);
+                    return {
+                        parentEndDate: parent.endDate,
+                        parentEndTime: parent.endTime,
+                        childParentId: child.parentId,
+                        parentId: parent.id,
+                        openCount: open.length,
+                        parentChecklistLen: cl[parent.id].length,
+                        childChecklistLen: cl[child.id].length,
+                    };
+                });
+            }
+            "#,
+        )],
+    )?;
+
+    let (mgr, _rx) = PluginManager::spawn(env.engine_config())?;
+    mgr.approve_permissions("com.test.hostapi")?;
+    let out = mgr.run_command("com.test.hostapi", "run", None)?;
+    assert_eq!(out["parentEndDate"], JsonValue::Null);
+    assert_eq!(out["parentEndTime"], "11:30");
+    assert_eq!(out["childParentId"], out["parentId"]);
+    assert_eq!(out["openCount"], 2);
+    assert_eq!(out["parentChecklistLen"], 2);
+    assert_eq!(out["childChecklistLen"], 0);
+    mgr.shutdown();
+    Ok(())
+}

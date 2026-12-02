@@ -52,6 +52,7 @@ fn field_name(field: Field, strings: &Strings) -> &'static str {
         Field::Lists => strings.filter_lists,
         Field::Tags => strings.tags,
         Field::Date => strings.filter_date,
+        Field::Deadline => strings.deadline,
         Field::Priority => strings.filter_priority,
         Field::Include => strings.filter_include,
         Field::Type => strings.filter_type,
@@ -342,13 +343,14 @@ impl TodoView {
                     .into_any_element();
             }
         };
-        let shown = draft.preview(&edit.all_tasks, today, self.preferences.week_start);
+        let tree = fern_core::ListTree::build(&self.lists);
+        let shown = draft.preview_with_lists(&edit.all_tasks, today, self.preferences.week_start, Some(&tree));
         let lists: Vec<(Option<Id>, SharedString)> =
             std::iter::once((None, SharedString::new_static(strings.inbox)))
                 .chain(
-                    self.lists
-                        .iter()
-                        .map(|l| (Some(l.id), l.name.clone().into())),
+                    tree.flatten_with_depth(|_| true)
+                        .into_iter()
+                        .map(|(l, _)| (Some(l.id), tree.path_label(l.id, " / ").into())),
                 )
                 .collect();
         let mut body = v_flex()
@@ -495,8 +497,20 @@ impl TodoView {
         let id = |part: &str| format!("filter-{i}-{part}");
         let content = match &condition.value {
             Value::Lists(selected) => {
+                let tree = fern_core::ListTree::build(&self.lists);
                 let options: Vec<_> = std::iter::once((None, strings.inbox.to_owned()))
-                    .chain(self.lists.iter().map(|l| (Some(l.id), l.name.clone())))
+                    .chain(
+                        tree.flatten_active_with_depth(|_| true)
+                            .into_iter()
+                            .map(|(l, depth)| {
+                                let label = if depth > 0 {
+                                    tree.path_label(l.id, " / ")
+                                } else {
+                                    l.name.clone()
+                                };
+                                (Some(l.id), label)
+                            }),
+                    )
                     .collect();
                 h_flex()
                     .flex_wrap()
@@ -580,7 +594,7 @@ impl TodoView {
                     }))
                 }))
                 .into_any_element(),
-            Value::Date(dates) => {
+            Value::Date(dates) | Value::Deadline(dates) => {
                 let days = dates.iter().any(|d| matches!(d, DateRule::NextDays(_)));
                 let span = dates.iter().any(|d| matches!(d, DateRule::Span { .. }));
                 v_flex()
@@ -603,7 +617,7 @@ impl TodoView {
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.update_condition(i, cx, |c| {
-                                        if let Value::Date(values) = &mut c.value {
+                                        if let Value::Date(values) | Value::Deadline(values) = &mut c.value {
                                             c.legacy_matching = false;
                                             if rule == DateRule::All {
                                                 values.clear();

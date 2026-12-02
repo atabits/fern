@@ -128,6 +128,7 @@ pub enum IconName {
     Sun,
     Sunrise,
     Tag,
+    Target,
     Timer,
     ToggleRight,
     Trash,

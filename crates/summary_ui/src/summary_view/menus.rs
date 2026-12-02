@@ -426,7 +426,13 @@ impl SummaryView {
             options.habits,
             Box::new(|this, _, cx| this.update(cx, |o| o.habits = !o.habits)),
         ));
-        let choices = std::iter::once((None, strings.inbox.to_owned())).chain(lists.iter().map(|l| (Some(l.id), l.name.clone())));
+        let list_tree = fern_core::ListTree::build(lists);
+        let choices = std::iter::once((None, strings.inbox.to_owned())).chain(
+            list_tree
+                .flatten_active_with_depth(|_| true)
+                .into_iter()
+                .map(|(l, depth)| (Some(l.id), format!("{}{}", "  ".repeat(depth.min(6)), l.name))),
+        );
         list_options.extend(choices.map(|(id, name)| {
             let selected = options.lists.as_ref().is_some_and(|chosen| chosen.contains(&id));
             let pick: Pick = Box::new(move |this, _, cx| {

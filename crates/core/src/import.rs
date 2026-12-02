@@ -254,37 +254,52 @@ impl Store {
             validated.extend(seen);
         }
         let mut summary = ImportSummary::default();
-        let mut folders: HashMap<String, Id> = self.list_folders()?.into_iter().map(|f| (f.name.to_lowercase(), f.id)).collect();
-        let mut lists: HashMap<(Option<Id>, String), Id> = self.lists()?.into_iter()
-            .filter(|l| !l.archived).map(|l| ((l.folder, l.name.to_lowercase()), l.id)).collect();
+        let existing_lists = self.lists()?;
+        // Map lowercased root project names (and legacy folder names) to their project/folder ID.
+        let mut parent_projects: HashMap<String, Id> = self
+            .list_folders()?
+            .into_iter()
+            .map(|f| (f.name.to_lowercase(), f.id))
+            .collect();
+        for l in existing_lists.iter().filter(|l| !l.archived && l.parent_id.is_none() && l.folder.is_none()) {
+            parent_projects.entry(l.name.to_lowercase()).or_insert(l.id);
+        }
+        let mut lists: HashMap<(Option<Id>, String), Id> = existing_lists
+            .iter()
+            .filter(|l| !l.archived)
+            .map(|l| ((l.parent_id.or(l.folder), l.name.to_lowercase()), l.id))
+            .collect();
         let mut sections: HashMap<(Option<Id>, String), Id> = HashMap::new();
         let mut imported_columns: Vec<_> = backup.iter().filter(|item| !item.column.is_empty()).collect();
         imported_columns.sort_by_key(|item| item.column_order);
-        // Resolve lists in file order, then sections in their explicit column order below.
+        // Resolve projects in file order (`Folder Name` becomes parent project, `List Name` becomes subproject),
+        // then sections in their explicit column order below.
         for item in &backup {
             if is_inbox_name(&item.list) { continue; }
-            let folder = if item.folder.is_empty() { None } else {
+            let parent_id = if item.folder.is_empty() { None } else {
                 let key = item.folder.to_lowercase();
-                Some(match folders.get(&key) {
+                Some(match parent_projects.get(&key) {
                     Some(id) => *id,
                     None => {
-                        let folder = self.add_list_folder(&item.folder)?;
-                        folders.insert(key, folder.id);
-                        folder.id
+                        let parent = self.add_list(&crate::model::ListDraft { name: item.folder.clone(), ..Default::default() })?;
+                        parent_projects.insert(key, parent.id);
+                        lists.insert((None, item.folder.to_lowercase()), parent.id);
+                        summary.lists += 1;
+                        parent.id
                     }
                 })
             };
-            let key = (folder, item.list.to_lowercase());
+            let key = (parent_id, item.list.to_lowercase());
             if let std::collections::hash_map::Entry::Vacant(entry) = lists.entry(key) {
-                let list = self.add_list(&crate::model::ListDraft { name: item.list.clone(), folder, ..Default::default() })?;
+                let list = self.add_list(&crate::model::ListDraft { name: item.list.clone(), parent_id, ..Default::default() })?;
                 entry.insert(list.id);
                 summary.lists += 1;
             }
         }
         let list_for = |item: &BackupTask| {
             if is_inbox_name(&item.list) { return None; }
-            let folder = folders.get(&item.folder.to_lowercase()).copied();
-            lists.get(&(folder, item.list.to_lowercase())).copied()
+            let parent_id = parent_projects.get(&item.folder.to_lowercase()).copied();
+            lists.get(&(parent_id, item.list.to_lowercase())).copied()
         };
         for item in imported_columns {
             let list = list_for(item);

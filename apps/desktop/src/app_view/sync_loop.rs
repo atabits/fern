@@ -385,35 +385,45 @@ impl AppView {
                 match bg_store.sync_mode()? {
                     SyncMode::Off => Ok(BgSyncOutcome::Off),
                     SyncMode::Cloud(meta) => {
-                        let session = desktop_sync::cloud::load_current_session(&meta.user_id)?;
-                        let e2ee_key = session.e2ee_key()?;
-                        let request = bg_store.sync_request_with_key(Some(&e2ee_key))?;
-                        let (answer, latest_session) =
-                            desktop_sync::cloud::post_sync_current(&meta.user_id, &request.body)?;
-                        if bg_store.cloud_meta().ok().flatten().as_ref() != Some(&meta) {
-                            return Ok(BgSyncOutcome::Off);
-                        }
-                        let outcome = bg_store.finish_sync_detailed_with_key(
-                            &request,
-                            &answer,
+                        let initial_session = desktop_sync::cloud::load_current_session(&meta.user_id)?;
+                        let e2ee_key = initial_session.e2ee_key()?;
+                        let mut latest_session = initial_session;
+                        let user_id = meta.user_id.clone();
+                        let outcome = run_sync_exchange(
+                            &bg_store,
                             Some(&e2ee_key),
+                            |body| {
+                                let (answer, refreshed) =
+                                    desktop_sync::cloud::post_sync_current(&user_id, body)?;
+                                latest_session = refreshed;
+                                Ok(answer)
+                            },
+                            |store| store.cloud_meta().ok().flatten().as_ref() == Some(&meta),
                         )?;
-                        Ok(BgSyncOutcome::Done {
-                            target: SyncTarget::Cloud(Box::new(latest_session)),
-                            outcome,
-                        })
+                        match outcome {
+                            Some(outcome) => Ok(BgSyncOutcome::Done {
+                                target: SyncTarget::Cloud(Box::new(latest_session)),
+                                outcome,
+                            }),
+                            None => Ok(BgSyncOutcome::Off),
+                        }
                     }
                     SyncMode::SelfHosted(config) => {
-                        let request = bg_store.sync_request()?;
-                        let answer = crate::sync::post(&config, &request.body)?;
-                        if bg_store.sync_config().ok().flatten().as_ref() != Some(&config) {
-                            return Ok(BgSyncOutcome::Off);
+                        let e2ee_key = bg_store.sync_passphrase_key()?;
+                        let post_cfg = config.clone();
+                        let outcome = run_sync_exchange(
+                            &bg_store,
+                            e2ee_key.as_ref(),
+                            |body| crate::sync::post(&post_cfg, body),
+                            |store| store.sync_config().ok().flatten().as_ref() == Some(&config),
+                        )?;
+                        match outcome {
+                            Some(outcome) => Ok(BgSyncOutcome::Done {
+                                target: SyncTarget::SelfHosted(config),
+                                outcome,
+                            }),
+                            None => Ok(BgSyncOutcome::Off),
                         }
-                        let outcome = bg_store.finish_sync_detailed(&request, &answer)?;
-                        Ok(BgSyncOutcome::Done {
-                            target: SyncTarget::SelfHosted(config),
-                            outcome,
-                        })
                     }
                 }
             });
@@ -726,4 +736,96 @@ impl AppView {
             format!("{}\n{status}", strings.sync)
         }
     }
+}
+
+const MAX_SYNC_PULL_PAGES: usize = 64;
+const MAX_SYNC_OUTBOUND_BATCHES: usize = 64;
+
+/// Runs a Protocol v3 sync exchange with:
+/// 1. Batched outbound push capped at [`fern_core::sync::DEFAULT_SYNC_BATCH_BYTES`] to prevent HTTP 413,
+/// 2. Paginated inbound pull applied atomically inside `finish_paginated_sync_with_key`.
+pub(super) fn run_sync_exchange<F>(
+    bg_store: &Store,
+    e2ee_key: Option<&fern_core::e2ee::E2eeKey>,
+    mut post: F,
+    still_valid: impl Fn(&Store) -> bool,
+) -> anyhow::Result<Option<fern_core::sync::SyncOutcome>>
+where
+    F: FnMut(&serde_json::Value) -> anyhow::Result<serde_json::Value>,
+{
+    let mut total = fern_core::sync::SyncOutcome::default();
+
+    // Batched outbound push + paginated inbound pull.
+    for _ in 0..MAX_SYNC_OUTBOUND_BATCHES {
+        let (batch_req, has_more_outbound) = bg_store.sync_request_batched_with_key(
+            e2ee_key,
+            fern_core::sync::DEFAULT_SYNC_BATCH_BYTES,
+        )?;
+        let answer = post(&batch_req.body)?;
+        let Some(outcome) = drain_paginated_answer(
+            bg_store,
+            e2ee_key,
+            batch_req.sent(),
+            answer,
+            &mut post,
+            &still_valid,
+        )?
+        else {
+            return Ok(None);
+        };
+        total.applied += outcome.applied;
+        total.conflicts_preserved += outcome.conflicts_preserved;
+        if !has_more_outbound {
+            break;
+        }
+    }
+
+    Ok(Some(total))
+}
+
+fn drain_paginated_answer<F>(
+    bg_store: &Store,
+    e2ee_key: Option<&fern_core::e2ee::E2eeKey>,
+    request_sent: i64,
+    first_answer: serde_json::Value,
+    post: &mut F,
+    still_valid: &impl Fn(&Store) -> bool,
+) -> anyhow::Result<Option<fern_core::sync::SyncOutcome>>
+where
+    F: FnMut(&serde_json::Value) -> anyhow::Result<serde_json::Value>,
+{
+    if !still_valid(bg_store) {
+        return Ok(None);
+    }
+    let (mut all_changes, mut all_superseded, mut position, mut has_more) =
+        fern_core::sync::parse_sync_answer_changes(&first_answer)?;
+    let mut pages = 1usize;
+    while has_more && pages < MAX_SYNC_PULL_PAGES {
+        let page_req = bg_store.sync_pull_request(Some(position), None)?;
+        let page_ans = post(&page_req.body)?;
+        if !still_valid(bg_store) {
+            return Ok(None);
+        }
+        let (changes, superseded, next_pos, next_more) =
+            fern_core::sync::parse_sync_answer_changes(&page_ans)?;
+        all_changes.extend(changes);
+        all_superseded.extend(superseded);
+        if next_pos <= position && !next_more {
+            break;
+        }
+        position = next_pos;
+        has_more = next_more;
+        pages += 1;
+    }
+    if !still_valid(bg_store) {
+        return Ok(None);
+    }
+    let outcome = bg_store.finish_paginated_sync_with_key(
+        request_sent,
+        position,
+        &all_changes,
+        &all_superseded,
+        e2ee_key,
+    )?;
+    Ok(Some(outcome))
 }

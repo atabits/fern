@@ -228,6 +228,11 @@ fn setup_env_with_keymap(cx: &mut TestAppContext) {
         cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
         let errors = desktop_common::keymap::load_default(&assets::Assets, cx).unwrap();
         assert!(errors.is_empty(), "default keymap errors: {errors:?}");
+        cx.bind_keys([gpui::KeyBinding::new(
+            "s",
+            desktop_common::actions::OpenWhen,
+            Some("ThingsView && !TextInput"),
+        )]);
     });
 }
 

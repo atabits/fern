@@ -1058,3 +1058,22 @@ fn legacy_list_with_folder_id_promotes_existing_list_folder_across_separate_sync
     assert_eq!(child.parent_id, Some(folder_id));
     Ok(())
 }
+
+#[test]
+fn changes_since_skips_unknown_sync_log_entities_and_advances_position() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let task = store.add_task("Keep syncing")?;
+    let before = store.sync_position()?;
+    store.conn.execute(
+        "INSERT INTO sync_log (entity, key, at) VALUES ('notes', 'legacy-note-1', 1000)",
+        [],
+    )?;
+    let after = store.sync_position()?;
+    assert!(after > before);
+
+    let (changes, pos) = store.changes_since(0)?;
+    assert_eq!(pos, after, "position must advance past skipped unknown entities");
+    assert!(changes.iter().any(|c| c.entity == "tasks" && c.key == task.id.to_string()));
+    assert!(changes.iter().all(|c| c.entity != "notes"));
+    Ok(())
+}

@@ -713,6 +713,10 @@ impl Store {
         let mut used_bytes: usize = 256;
         let mut has_more = false;
         for (idx, (entity, key, at, seq)) in logged.iter().enumerate() {
+            if keys_of(entity).is_err() {
+                position = position.max(*seq);
+                continue;
+            }
             let row = self.sync_row(entity, key)?;
             let raw_est = row
                 .as_ref()

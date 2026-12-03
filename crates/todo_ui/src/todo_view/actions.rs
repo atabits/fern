@@ -302,7 +302,6 @@ impl TodoView {
         self.section_rename = None;
         self.title_edit = None;
         self.active_inline_project = None;
-        self.project_notes_edit = None;
         self.kanban.pan = None;
         self.clear_kanban_quick_adds();
         self.kanban.col_scrolls.clear();
@@ -328,7 +327,6 @@ impl TodoView {
         self.list_activity = None;
         if self.view != view {
             self.finish_title_edit(true, cx);
-            self.finish_project_notes_edit(true, cx);
             self.reset_view_transients(cx);
             self.view = view;
             self.reload_inner(true, false, cx);
@@ -343,7 +341,6 @@ impl TodoView {
         self.list_activity = None;
         if self.view != View::All {
             self.finish_title_edit(true, cx);
-            self.finish_project_notes_edit(true, cx);
             self.reset_view_transients(cx);
             self.view = View::All;
             self.list_state = Self::new_list_state();
@@ -367,7 +364,6 @@ impl TodoView {
             return;
         }
         self.finish_title_edit(true, cx);
-        self.finish_project_notes_edit(true, cx);
         self.view = View::Search(query);
         if let Some(tasks) = self.check(self.store.tasks_in(&self.view, Self::today())) {
             self.tasks = tasks;
@@ -521,7 +517,7 @@ impl TodoView {
     }
 
     fn indent_active_project(&mut self, _: &IndentProject, _: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() || self.project_notes_edit.is_some() {
+        if self.title_edit.is_some() {
             return;
         }
         if let Some(id) = self.target_project_id() {
@@ -530,7 +526,7 @@ impl TodoView {
     }
 
     fn outdent_active_project(&mut self, _: &OutdentProject, _: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() || self.project_notes_edit.is_some() {
+        if self.title_edit.is_some() {
             return;
         }
         if let Some(id) = self.target_project_id() {
@@ -539,7 +535,7 @@ impl TodoView {
     }
 
     fn new_subproject_action(&mut self, _: &NewSubproject, window: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() || self.project_notes_edit.is_some() {
+        if self.title_edit.is_some() {
             return;
         }
         let parent = self.target_project_id().filter(|id| !self.is_list_archived(*id));
@@ -859,7 +855,7 @@ impl TodoView {
     }
 
     fn toggle_all_groups(&mut self, _: &ToggleAllGroups, _: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() || self.project_notes_edit.is_some() {
+        if self.title_edit.is_some() {
             return;
         }
         let strings = i18n::t(cx);

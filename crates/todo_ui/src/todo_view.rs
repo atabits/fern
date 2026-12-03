@@ -223,7 +223,7 @@ pub struct TodoView {
     list_rows: Rc<Vec<Row>>,
     rows_version: u64,
     cached_rows: RefCell<Option<(RowsCacheKey, Rc<Vec<Row>>)>>,
-    synced_list_key: Option<(RowsCacheKey, bool, bool, bool, Option<Id>)>,
+    synced_list_key: Option<(RowsCacheKey, bool, bool, Option<Id>)>,
     list_entry_bounds: Rc<RefCell<HashMap<usize, gpui::Bounds<Pixels>>>>,
     list_colors: HashMap<Id, Hsla>,
     archived_list_ids: HashSet<Id>,
@@ -247,7 +247,6 @@ pub struct TodoView {
     all_sections: HashMap<Option<Id>, Vec<fern_core::ListSection>>,
     project_progress: HashMap<Id, fern_core::things::ProjectProgress>,
     active_inline_project: Option<Id>,
-    project_notes_edit: Option<(Id, Entity<TextInput>, String, gpui::Subscription)>,
     new_section: Option<Entity<TextInput>>,
     new_section_index: Option<usize>,
     suggestions_open: Option<bool>,
@@ -489,7 +488,6 @@ impl TodoView {
             all_sections: HashMap::new(),
             project_progress: HashMap::new(),
             active_inline_project: None,
-            project_notes_edit: None,
             new_section: None,
             new_section_index: None,
             suggestions_open: None,
@@ -763,7 +761,6 @@ impl TodoView {
         }
         if switched {
             self.active_inline_project = None;
-            self.project_notes_edit = None;
         } else {
             let list_tree = fern_core::ListTree::build(&self.lists);
             if let Some(active_sub) = self.active_inline_project {
@@ -775,11 +772,6 @@ impl TodoView {
                 if !valid {
                     self.active_inline_project = None;
                 }
-            }
-            if let Some((notes_id, _, _, _)) = &self.project_notes_edit
-                && (list_tree.get(*notes_id).is_none() || list_tree.is_effectively_archived(*notes_id))
-            {
-                self.project_notes_edit = None;
             }
         }
         self.sync_subview_active(cx);

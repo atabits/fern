@@ -476,11 +476,6 @@ impl TodoView {
             window.focus(&self.list_focus, cx);
             return true;
         }
-        if self.project_notes_edit.is_some() {
-            self.finish_project_notes_edit(false, cx);
-            window.focus(&self.list_focus, cx);
-            return true;
-        }
         if let Some((_, _, input)) = self.kanban.column_add.take() {
             if input.focus_handle(cx).is_focused(window) {
                 window.focus(&self.list_focus, cx);

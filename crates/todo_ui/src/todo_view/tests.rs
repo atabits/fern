@@ -2415,10 +2415,9 @@ fn nested_projects_inline_canvas_collapse_quick_add_and_cross_project_dnd(cx: &m
     });
     cx.run_until_parked();
 
-    // 1. All subprojects & tasks appear inline, with ProjectNotes at index 0.
+    // 1. All subprojects & tasks appear inline.
     cx.update(|_, cx| {
         let v = view.read(cx);
-        assert!(matches!(v.list_entries.first(), Some(ListEntry::ProjectNotes { id, .. }) if *id == root.id));
         let rows = v.rows(i18n::t(cx), cx);
         let sub_ids: Vec<Id> = rows
             .iter()
@@ -2601,25 +2600,7 @@ fn project_indent_outdent_undo_notes_delete_strategies_and_kanban_guard(cx: &mut
     let p2_after_outdent = store.lists().unwrap().into_iter().find(|l| l.id == p2.id).unwrap();
     assert_eq!(p2_after_outdent.parent_id, None);
 
-    // 2. Inline project notes edit saves and supports Undo.
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.start_project_notes_edit(p2.id, window, cx);
-            if let Some((_, input, _, _)) = &v.project_notes_edit {
-                input.update(cx, |inp, cx| inp.set_text("Project roadmap notes", cx));
-            }
-            v.finish_project_notes_edit(true, cx);
-        });
-    });
-    let p2_notes = store.lists().unwrap().into_iter().find(|l| l.id == p2.id).unwrap().notes;
-    assert_eq!(p2_notes, "Project roadmap notes");
-    cx.update(|_, cx| {
-        view.update(cx, |v, cx| v.apply_undo(cx));
-    });
-    let p2_notes_undone = store.lists().unwrap().into_iter().find(|l| l.id == p2.id).unwrap().notes;
-    assert_eq!(p2_notes_undone, "");
-
-    // 3. Kanban board splits root's sections from subproject's own column; archived parent blocks kanban subsection drop.
+    // 2. Kanban board splits root's sections from subproject's own column; archived parent blocks kanban subsection drop.
     cx.update(|_, cx| {
         view.update(cx, |v, cx| {
             v.set_layout(true, false, cx);
@@ -2763,76 +2744,6 @@ fn project_breadcrumbs_cover_depth_1_2_and_8_on_a_single_line(cx: &mut TestAppCo
     cx.simulate_click(b_l7.center(), Modifiers::default());
     cx.run_until_parked();
     cx.update(|_, cx| assert_eq!(view.read(cx).view, View::List(chain[7].id)));
-}
-
-#[gpui::test]
-fn project_notes_remeasures_list_height_after_save_undo_and_sync(cx: &mut TestAppContext) {
-    let store = Rc::new(Store::open_in_memory().unwrap());
-    let proj = store.create_list("Briefed Project").unwrap();
-    let task = store.add_task("First task under brief").unwrap();
-    store.set_list(task.id, Some(proj.id)).unwrap();
-
-    cx.update(|cx| {
-        theme::init(cx);
-        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
-        crate::keymap::load_default(&assets::Assets, cx).unwrap();
-    });
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        let mut view = TodoView::new(store.clone(), window, cx);
-        view.set_view(View::List(proj.id), cx);
-        view
-    });
-    cx.simulate_resize(gpui::size(px(1000.), px(700.)));
-    cx.run_until_parked();
-
-    let notes_sel = format!("project-notes-{}", proj.id).leak();
-    let task_sel = format!("task-title-{}", task.id).leak();
-    let initial_notes = cx.debug_bounds(notes_sel).expect("initial project notes bounds");
-    let initial_task = cx.debug_bounds(task_sel).expect("initial task bounds");
-    assert!(initial_task.top() >= initial_notes.bottom());
-
-    // Save a 6-line project description and exit edit mode: row 0 must remeasure cleanly.
-    let multiline = "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6";
-    cx.update(|window, cx| {
-        view.update(cx, |v, cx| {
-            v.start_project_notes_edit(proj.id, window, cx);
-            if let Some((_, input, _, _)) = &v.project_notes_edit {
-                input.update(cx, |inp, cx| inp.set_text(multiline, cx));
-            }
-            v.finish_project_notes_edit(true, cx);
-        });
-    });
-    cx.run_until_parked();
-    let expanded_notes = cx.debug_bounds(notes_sel).expect("expanded project notes bounds");
-    let shifted_task = cx.debug_bounds(task_sel).expect("shifted task bounds");
-    assert!(
-        expanded_notes.size.height > initial_notes.size.height + px(60.),
-        "multi-line notes should grow row height: initial={initial_notes:?}, expanded={expanded_notes:?}"
-    );
-    assert!(
-        shifted_task.top() >= expanded_notes.bottom(),
-        "task row must not overlap multi-line notes: notes={expanded_notes:?}, task={shifted_task:?}"
-    );
-
-    // Undo restores empty description and shrinks row height back down.
-    cx.update(|_, cx| view.update(cx, |v, cx| v.apply_undo(cx)));
-    cx.run_until_parked();
-    let undone_notes = cx.debug_bounds(notes_sel).expect("undone project notes bounds");
-    let restored_task = cx.debug_bounds(task_sel).expect("restored task bounds");
-    assert!(
-        undone_notes.size.height < expanded_notes.size.height - px(40.),
-        "undo should shrink project notes row back: undone={undone_notes:?}, expanded={expanded_notes:?}"
-    );
-    assert!(restored_task.top() < shifted_task.top() - px(40.));
-
-    // External sync update directly in SQLite + reload_external also remeasures row height.
-    store.set_list_notes(proj.id, multiline).unwrap();
-    cx.update(|_, cx| view.update(cx, |v, cx| v.reload_external(cx)));
-    cx.run_until_parked();
-    let synced_notes = cx.debug_bounds(notes_sel).expect("synced project notes bounds");
-    let synced_task = cx.debug_bounds(task_sel).expect("synced task bounds");
-    assert!(synced_notes.size.height > initial_notes.size.height + px(60.));
-    assert!(synced_task.top() >= synced_notes.bottom());
 }
 
 #[gpui::test]

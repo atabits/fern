@@ -63,17 +63,6 @@ pub(super) fn project_breadcrumb_segments(lists: &[List], list_id: Id) -> Vec<Br
 #[derive(Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)]
 pub(super) enum ListEntry {
-    /// Editable project description right under the project header (`View::List`).
-    /// Includes notes content, edit state, and archived/read-only state so `sync_list`
-    /// always remeasures row height after saving, cancelling, undoing, or syncing notes.
-    ProjectNotes {
-        id: Id,
-        notes: String,
-        editing: bool,
-        read_only: bool,
-    },
-    /// Empty-state hint rendered inside the project list right under `ProjectNotes`.
-    EmptyProject,
     /// The field for a new section's name.
     NewSection,
     /// Today's habits.
@@ -177,11 +166,8 @@ impl TodoView {
                 self.list_state.remeasure_items(start..start + inserted);
             }
         }
-        let editing_notes = self.project_notes_edit.is_some();
         for (ix, entry) in entries.iter().enumerate() {
-            if matches!(entry, ListEntry::Habits | ListEntry::Countdowns)
-                || (editing_notes && matches!(entry, ListEntry::ProjectNotes { .. }))
-            {
+            if matches!(entry, ListEntry::Habits | ListEntry::Countdowns) {
                 self.list_state.remeasure_items(ix..ix + 1);
             }
         }
@@ -193,44 +179,20 @@ impl TodoView {
     pub(super) fn sync_list_entries(&mut self, strings: &Strings, cx: &App) -> bool {
         let rows = self.rows_rc(strings, cx);
         let rows_empty = rows.is_empty();
-        let is_project_view = matches!(self.view, View::List(_));
         let list_key = (
             self.rows_cache_key(strings, cx),
             self.new_section.is_some(),
             self.view == View::Next7Days,
-            self.project_notes_edit.is_some(),
             self.active_inline_project,
         );
         if self.synced_list_key.as_ref() == Some(&list_key) && !self.list_entries.is_empty() {
-            let editing_notes = self.project_notes_edit.is_some();
             for (ix, entry) in self.list_entries.iter().enumerate() {
-                if matches!(entry, ListEntry::Habits | ListEntry::Countdowns)
-                    || (editing_notes && matches!(entry, ListEntry::ProjectNotes { .. }))
-                {
+                if matches!(entry, ListEntry::Habits | ListEntry::Countdowns) {
                     self.list_state.remeasure_items(ix..ix + 1);
                 }
             }
         } else {
-            let mut entries = Vec::with_capacity(rows.len() + 5);
-            if let View::List(root_id) = self.view {
-                let notes = self
-                    .lists
-                    .iter()
-                    .find(|l| l.id == root_id)
-                    .map(|l| l.notes.clone())
-                    .unwrap_or_default();
-                let editing = self
-                    .project_notes_edit
-                    .as_ref()
-                    .is_some_and(|(id, ..)| *id == root_id);
-                let read_only = self.is_list_archived(root_id);
-                entries.push(ListEntry::ProjectNotes {
-                    id: root_id,
-                    notes,
-                    editing,
-                    read_only,
-                });
-            }
+            let mut entries = Vec::with_capacity(rows.len() + 3);
             if self.new_section.is_some() {
                 entries.push(ListEntry::NewSection);
             }
@@ -238,11 +200,7 @@ impl TodoView {
             if self.view == View::Next7Days {
                 entries.push(ListEntry::Habits);
             }
-            if rows_empty && is_project_view {
-                entries.push(ListEntry::EmptyProject);
-            } else {
-                entries.extend(rows.iter().cloned().map(ListEntry::Row));
-            }
+            entries.extend(rows.iter().cloned().map(ListEntry::Row));
             if self.view != View::Next7Days {
                 entries.push(ListEntry::Habits);
             }
@@ -250,7 +208,7 @@ impl TodoView {
             self.sync_list(entries, rows);
             self.synced_list_key = Some(list_key);
         }
-        rows_empty && !is_project_view
+        rows_empty
     }
 
     pub(super) fn render_entry(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -282,12 +240,6 @@ impl TodoView {
         let strings = i18n::t(cx);
         let empty = || div().into_any_element();
         match self.list_entries.get(ix).cloned() {
-            Some(ListEntry::ProjectNotes { id: list_id, .. }) => self.render_project_notes(list_id, strings, cx),
-            Some(ListEntry::EmptyProject) => div()
-                .w_full()
-                .pt(px(48.))
-                .child(self.render_empty_state(strings, &cx.theme().clone(), px(12.)))
-                .into_any_element(),
             Some(ListEntry::NewSection) => match self.new_section.clone() {
                 Some(input) => h_flex()
                     .h(px(32.))
@@ -350,89 +302,6 @@ impl TodoView {
             }
             None => empty(),
         }
-    }
-
-    pub(super) fn render_project_notes(
-        &self,
-        list_id: Id,
-        strings: &'static Strings,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(list) = self.lists.iter().find(|l| l.id == list_id) else {
-            return div().into_any_element();
-        };
-        let theme = cx.theme().clone();
-        let read_only = self.is_list_archived(list_id);
-        let editing = self
-            .project_notes_edit
-            .as_ref()
-            .filter(|(id, _, _, _)| *id == list_id)
-            .map(|(_, input, _, _)| input.clone());
-
-        if let Some(input) = editing {
-            return div()
-                .id(SharedString::from(format!("project-notes-edit-{list_id}")))
-                .debug_selector(|| "project-notes-editor".to_owned())
-                .pl(px(GUTTER))
-                .pr(px(12.))
-                .py(px(4.))
-                .child(
-                    div()
-                        .min_h(px(36.))
-                        .px_2p5()
-                        .py_1p5()
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(theme.colors().accent)
-                        .bg(theme.colors().surface_background)
-                        .child(input),
-                )
-                .into_any_element();
-        }
-
-        let notes = list.notes.trim();
-        if notes.is_empty() && read_only {
-            return div().into_any_element();
-        }
-
-        h_flex()
-            .id(SharedString::from(format!("project-notes-{list_id}")))
-            .debug_selector(move || format!("project-notes-{list_id}"))
-            .pl(px(GUTTER))
-            .pr(px(12.))
-            .py(px(4.))
-            .gap_2()
-            .items_start()
-            .child(
-                div()
-                    .id(SharedString::from(format!("project-notes-body-{list_id}")))
-                    .flex_1()
-                    .min_w_0()
-                    .px_1()
-                    .py_0p5()
-                    .rounded(px(6.))
-                    .when(!read_only, |el| {
-                        el.cursor(gpui::CursorStyle::IBeam)
-                            .hover(|s| s.bg(theme.colors().ghost_element_hover))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.start_project_notes_edit(list_id, window, cx);
-                            }))
-                    })
-                    .child(if notes.is_empty() {
-                        Label::new(strings.project_description)
-                            .size(LabelSize::Small)
-                            .color(Color::Placeholder)
-                            .into_any_element()
-                    } else {
-                        div()
-                            .text_size(px(13.))
-                            .line_height(px(19.))
-                            .text_color(theme.colors().text_muted)
-                            .child(notes.to_owned())
-                            .into_any_element()
-                    }),
-            )
-            .into_any_element()
     }
 
     pub(super) fn render_inline_subproject(
@@ -600,62 +469,6 @@ impl TodoView {
                 )
             })
             .into_any_element()
-    }
-
-    pub(super) fn start_project_notes_edit(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_list_archived(id) {
-            return;
-        }
-        self.finish_project_notes_edit(true, cx);
-        let Some(list) = self.lists.iter().find(|l| l.id == id) else {
-            return;
-        };
-        let orig_notes = list.notes.clone();
-        let strings = i18n::t(cx);
-        let input = cx.new(|cx| {
-            let mut input = TextInput::new(Mode::MultiLine, strings.project_description, cx);
-            input.set_text(orig_notes.clone(), cx);
-            input
-        });
-        cx.subscribe_in(&input, window, |this, _, _: &Cancelled, window, cx| {
-            this.finish_project_notes_edit(false, cx);
-            window.focus(&this.list_focus, cx);
-        })
-        .detach();
-        let focus = input.focus_handle(cx);
-        let blur = cx.on_blur(&focus, window, |this, _, cx| {
-            this.finish_project_notes_edit(true, cx);
-        });
-        self.project_notes_edit = Some((id, input, orig_notes, blur));
-        window.focus(&focus, cx);
-        self.invalidate_rows();
-        cx.notify();
-    }
-
-    pub(super) fn finish_project_notes_edit(&mut self, save: bool, cx: &mut Context<Self>) {
-        let Some((id, input, orig_notes, _blur)) = self.project_notes_edit.take() else {
-            return;
-        };
-        let next_notes = input.read(cx).text().trim().to_owned();
-        if save && next_notes != orig_notes {
-            let result = self.store.set_list_notes(id, &next_notes);
-            if self.check(result).is_some() {
-                let label = i18n::t(cx).project_description.to_owned();
-                self.offer_undo(
-                    crate::undo::UndoAction::RestoreProjectNotes {
-                        id,
-                        before: orig_notes,
-                        after: next_notes,
-                    },
-                    label,
-                    cx,
-                );
-                self.reload(cx);
-                return;
-            }
-        }
-        self.invalidate_rows();
-        cx.notify();
     }
 
     pub(super) fn invalidate_rows(&mut self) {

@@ -778,34 +778,65 @@ fn render_markdown_blocks(
                     .bg(sticky_tokens.map_or(theme.colors().border, |t| t.border))
                     .into_any_element(),
                 BlockKind::Image(_) if !show_images => body.text_color(muted).into_any_element(),
-                // An image line shows the image at most as wide as the panel, as the original; a
-                // relative address is a file among the attachments.
+                // An image line shows the image at most as wide as the panel, capped in height so
+                // tall screenshots do not bury the rest of the detail pane; a relative address is
+                // a file among the attachments. Clicking an available image opens it instead of
+                // switching the notes block into edit mode.
                 BlockKind::Image(url) => {
-                    let source: gpui::ImageSource = if url.starts_with("http://") || url.starts_with("https://") {
-                        gpui::SharedUri::from(url).into()
-                    } else {
-                        let path = std::path::PathBuf::from(url.strip_prefix("file://").unwrap_or(&url));
-                        let path = if path.is_relative() {
-                            crate::attachments_dir()
-                                .map(|dir| dir.join(&path))
-                                .unwrap_or(path)
+                    enum ImageTarget {
+                        Url(String),
+                        File(std::path::PathBuf),
+                    }
+                    let (source, open_target): (gpui::ImageSource, Option<ImageTarget>) =
+                        if url.starts_with("http://") || url.starts_with("https://") {
+                            let target = ImageTarget::Url(url.clone());
+                            (gpui::SharedUri::from(url).into(), Some(target))
                         } else {
-                            path
+                            let path = std::path::PathBuf::from(url.strip_prefix("file://").unwrap_or(&url));
+                            let path = if path.is_relative() {
+                                crate::attachments_dir()
+                                    .map(|dir| dir.join(&path))
+                                    .unwrap_or(path)
+                            } else {
+                                path
+                            };
+                            let target = path.exists().then(|| ImageTarget::File(path.clone()));
+                            (path.into(), target)
                         };
-                        path.into()
-                    };
                     let alt = SharedString::from(block.text);
                     // In a block of its own, as Zed's Markdown wraps its images, so that the
                     // column does not squeeze it to nothing.
                     div()
                         .flex_none()
+                        .flex()
+                        .min_w_0()
+                        .max_w_full()
                         .child(
-                            gpui::img(source)
-                                .id(("md-image", ix))
+                            div()
+                                .id(("md-image-wrap", ix))
                                 .min_w_0()
                                 .max_w_full()
-                                .rounded_md()
-                                .with_fallback(move || div().text_color(muted).child(alt.clone()).into_any_element()),
+                                .when_some(open_target, |el, target| {
+                                    el.cursor_pointer().on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        match &target {
+                                            ImageTarget::Url(url) => cx.open_url(url),
+                                            ImageTarget::File(path) => cx.open_with_system(path),
+                                        }
+                                    })
+                                })
+                                .child(
+                                    gpui::img(source)
+                                        .id(("md-image", ix))
+                                        .min_w_0()
+                                        .max_w_full()
+                                        .max_h(px(360.))
+                                        .object_fit(gpui::ObjectFit::Contain)
+                                        .rounded_md()
+                                        .with_fallback(move || {
+                                            div().text_color(muted).child(alt.clone()).into_any_element()
+                                        }),
+                                ),
                         )
                         .into_any_element()
                 }

@@ -385,7 +385,9 @@ impl TaskDetail {
                                 .size(px(26.))
                                 .icon_size(IconSize::Small)
                                 .icon_color(meta.muted)
-                                .tip(strings.set_deadline, TipSide::Below)
+                                .when(self.session.popup != Some(Popup::Deadline), |b| {
+                                    b.tip(strings.set_deadline, TipSide::Below)
+                                })
                                 .on_click(cx.listener(|this, _, window, cx| this.open_popup_from_ui(Popup::Deadline, window, cx))),
                         )
                         .when(self.sticky_style.is_none() && self.session.popup == Some(Popup::Deadline), |el| {
@@ -453,7 +455,9 @@ impl TaskDetail {
                             },
                         )
                         .icon_color(priority_color)
-                        .tip(strings.summary_priority, TipSide::Below)
+                        .when(self.session.popup != Some(Popup::Priority), |b| {
+                            b.tip(strings.summary_priority, TipSide::Below)
+                        })
                         .on_click(cx.listener(|this, _, _, cx| this.open_popup(Popup::Priority, cx)))
                         .into_any_element()
                     })
@@ -729,7 +733,7 @@ impl TaskDetail {
                         bar.child(
                             IconButton::new("format", IconName::Baseline)
                                 .toggle_state(self.format_bar)
-                                .tip(strings.text_format, TipSide::Above)
+                                .when(!self.format_bar, |b| b.tip(strings.text_format, TipSide::Above))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.format_bar = !this.format_bar;
                                     this.format_headings = false;
@@ -739,7 +743,7 @@ impl TaskDetail {
                         .child(
                             IconButton::new("comments", IconName::MessageSquareText)
                                 .toggle_state(self.comment_open)
-                                .tip(strings.comment_tip, TipSide::Above)
+                                .when(!self.comment_open, |b| b.tip(strings.comment_tip, TipSide::Above))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.comment_open = !this.comment_open;
                                     if this.comment_open {
@@ -764,9 +768,20 @@ impl TaskDetail {
                                             .icon_color(muted)
                                             .hover_color(button_hover)
                                     })
-                                    .when(!sticky && !matches!(self.session.popup, Some(Popup::More | Popup::Tags)), |b| {
-                                        b.tip(strings.more, TipSide::Above)
-                                    })
+                                    .when(
+                                        !sticky
+                                            && !matches!(
+                                                self.session.popup,
+                                                Some(
+                                                    Popup::More
+                                                        | Popup::Tags
+                                                        | Popup::Templates
+                                                        | Popup::Estimate
+                                                        | Popup::LinkParent
+                                                )
+                                            ),
+                                        |b| b.tip(strings.more, TipSide::Above),
+                                    )
                                     .on_click(cx.listener(|this, _, _, cx| this.open_popup(Popup::More, cx))),
                             )
                             .when(self.sticky_style.is_none() && self.session.popup == Some(Popup::More), |el| {

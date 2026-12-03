@@ -147,7 +147,13 @@ pub(super) fn change_line(text: String, delta: i64) -> impl IntoElement {
     h_flex()
         .gap_0p5()
         .child(Label::new(text).size(LabelSize::XSmall).color(Color::Muted))
-        .child(Icon::new(if delta < 0 { IconName::ArrowDown } else { IconName::ArrowUp }).size(IconSize::XSmall).color(if delta < 0 { Color::Error } else { Color::Success }))
+        .when(delta != 0, |el| {
+            el.child(
+                Icon::new(if delta < 0 { IconName::ArrowDown } else { IconName::ArrowUp })
+                    .size(IconSize::XSmall)
+                    .color(if delta < 0 { Color::Error } else { Color::Success }),
+            )
+        })
 }
 
 impl FocusView {

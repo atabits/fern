@@ -369,7 +369,17 @@ impl TodoView {
                 h_flex()
                     .h(px(30.))
                     .px_3()
-                    .child(div().w(px(LABEL_WIDTH - 12.)).flex_none().child(Label::new(strings.months_short[from.month0() as usize]).size(LabelSize::Small).color(Color::Muted)))
+                    .child(
+                        div()
+                            .w(px(LABEL_WIDTH - 12.))
+                            .flex_none()
+                            .child(
+                                Label::new(strings.months[from.month0() as usize])
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                    )
                     // A month's name above its first day, for the scales that cross months.
                     .child(h_flex().flex_1().mr(px(8.)).children(days.iter().map(|date| {
                         div().flex_1().when(scale > 0 && date.day() == 1 && *date != from, |el| {

@@ -643,8 +643,39 @@ impl CalendarView {
         match self.mode {
             CalendarMode::Month | CalendarMode::Year => self.month,
             CalendarMode::Agenda => calendar::month_start(self.agenda_start()),
-            CalendarMode::Week | CalendarMode::MultiWeek(_) => calendar::week_of(self.anchor, cx)[0],
+            CalendarMode::Week | CalendarMode::MultiWeek(_) => calendar::week_of(self.anchor, cx)[3],
             _ => self.anchor,
+        }
+    }
+
+    pub(super) fn toolbar_title(&self, strings: &fern_i18n::Strings, cx: &App) -> String {
+        let range_title = |start: NaiveDate, end: NaiveDate| -> String {
+            if start.year() == end.year() && start.month() == end.month() {
+                calendar::month_title(start, strings)
+            } else if start.year() == end.year() {
+                let start_m = strings.months[start.month0() as usize];
+                let end_title = calendar::month_title(end, strings);
+                format!("{start_m} – {end_title}")
+            } else {
+                format!(
+                    "{} – {}",
+                    calendar::month_title(start, strings),
+                    calendar::month_title(end, strings),
+                )
+            }
+        };
+        match self.mode {
+            CalendarMode::Year => self.month.year().to_string(),
+            CalendarMode::Week => {
+                let week = calendar::week_of(self.anchor, cx);
+                range_title(week[0], week[6])
+            }
+            CalendarMode::MultiDay(n) => {
+                let span = i64::from(n.saturating_sub(1));
+                let end = self.anchor + chrono::Duration::days(span);
+                range_title(self.anchor, end)
+            }
+            _ => calendar::month_title(self.toolbar_month(cx), strings),
         }
     }
 }

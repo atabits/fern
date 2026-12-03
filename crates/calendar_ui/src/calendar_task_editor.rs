@@ -118,14 +118,12 @@ pub(super) fn month_picker(
     let today = Local::now().date_naive();
     let shift = Rc::new(shift);
     let pick = Rc::new(pick);
-    let short_title = format!("{} {}", strings.months_short[month.month0() as usize], month.year());
     let mut header_cfg = desktop_common::month_calendar::MonthHeaderConfig::surface(
         month,
         strings,
         "calendar-picker-prev",
         "calendar-picker-next",
     );
-    header_cfg.custom_title = Some(short_title);
     header_cfg.today_id = Some("calendar-picker-today");
     header_cfg.today_tooltip = Some(strings.today);
     header_cfg.sidebar_palette = true;

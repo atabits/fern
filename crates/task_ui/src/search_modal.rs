@@ -920,6 +920,7 @@ impl SearchModal {
                     .map(str::to_owned);
                 v_flex()
                     .id(SharedString::from(format!("search-task-{id}")))
+                    .w_full()
                     .px_2()
                     .py_1()
                     .rounded(px(6.))
@@ -928,6 +929,7 @@ impl SearchModal {
                     .hover(|s| s.bg(theme.colors().ghost_element_hover))
                     .child(
                         h_flex()
+                            .w_full()
                             .h(px(24.))
                             .gap_2()
                             .child(if task.kind == Kind::Note {

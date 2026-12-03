@@ -159,6 +159,7 @@ impl MatrixView {
                             })),
                     )
                     .when(!read_only && !is_note, |el| {
+                        let theme = cx.theme().clone();
                         el.child(
                             h_flex().px_2().py_1().gap_1().children(
                                 [
@@ -169,20 +170,37 @@ impl MatrixView {
                                 ]
                                 .map(|(p, tip)| {
                                     let active = task.priority == p;
-                                    IconButton::new(SharedString::from(format!("mctx-p-{}", p.to_i64())), IconName::FlagFilled)
+                                    let flag_color = task_rows::priority_color(p, &theme)
+                                        .map(Color::Custom)
+                                        .unwrap_or(Color::Muted);
+                                    div()
+                                        .id(SharedString::from(format!("mctx-p-{}", p.to_i64())))
                                         .size(px(26.))
-                                        .icon_size(IconSize::Small)
-                                        .icon_color(task_rows::priority_color(p, cx.theme()).map(Color::Custom).unwrap_or(Color::Muted))
-                                        .toggle_state(active)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(px(6.))
+                                        .cursor_pointer()
+                                        .when(active, |el| el.bg(theme.colors().element_selected))
+                                        .hover(|s| s.bg(theme.colors().element_hover))
                                         .tooltip(Tooltip::text(tip))
+                                        .child(
+                                            Icon::new(if p == Priority::None {
+                                                IconName::Flag
+                                            } else {
+                                                IconName::FlagFilled
+                                            })
+                                            .size(IconSize::Small)
+                                            .color(flag_color),
+                                        )
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.task_menu = None;
                                             let _ = this.store.set_priority(id, p);
                                             desktop_common::data_version::data_changed_scoped(
-                        cx.entity_id(),
-                        desktop_common::data_version::DataScope::PREFS,
-                        cx,
-                    );
+                                                cx.entity_id(),
+                                                desktop_common::data_version::DataScope::TASKS,
+                                                cx,
+                                            );
                                             this.reload(cx);
                                         }))
                                 }),
@@ -199,10 +217,10 @@ impl MatrixView {
                                     this.task_menu = None;
                                     let _ = this.store.move_dates(id, today);
                                     desktop_common::data_version::data_changed_scoped(
-                        cx.entity_id(),
-                        desktop_common::data_version::DataScope::PREFS,
-                        cx,
-                    );
+                                        cx.entity_id(),
+                                        desktop_common::data_version::DataScope::TASKS,
+                                        cx,
+                                    );
                                     this.reload(cx);
                                 })),
                         )
@@ -215,10 +233,10 @@ impl MatrixView {
                                     this.task_menu = None;
                                     let _ = this.store.move_dates(id, today + Duration::days(1));
                                     desktop_common::data_version::data_changed_scoped(
-                        cx.entity_id(),
-                        desktop_common::data_version::DataScope::PREFS,
-                        cx,
-                    );
+                                        cx.entity_id(),
+                                        desktop_common::data_version::DataScope::TASKS,
+                                        cx,
+                                    );
                                     this.reload(cx);
                                 })),
                         )
@@ -231,10 +249,10 @@ impl MatrixView {
                                     this.task_menu = None;
                                     let _ = this.store.set_due(id, None, None);
                                     desktop_common::data_version::data_changed_scoped(
-                        cx.entity_id(),
-                        desktop_common::data_version::DataScope::PREFS,
-                        cx,
-                    );
+                                        cx.entity_id(),
+                                        desktop_common::data_version::DataScope::TASKS,
+                                        cx,
+                                    );
                                     this.reload(cx);
                                 })),
                         )

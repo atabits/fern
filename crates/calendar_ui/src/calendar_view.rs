@@ -925,11 +925,7 @@ impl Render for CalendarView {
 
         let arrange = self.arrange.map(|tab| self.render_arrange(tab, window, cx));
         let shown_month = self.toolbar_month(cx);
-        let title_text = match self.mode {
-            // The original's Year shows just the year.
-            CalendarMode::Year => self.month.year().to_string(),
-            _ => calendar::month_title(shown_month, strings),
-        };
+        let title_text = self.toolbar_title(strings, cx);
         let can_pick_month = self.mode != CalendarMode::Year;
         let toolbar = h_flex()
             .debug_selector(|| "calendar-toolbar".to_owned())

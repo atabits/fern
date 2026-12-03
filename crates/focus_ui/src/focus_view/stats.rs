@@ -518,17 +518,30 @@ impl FocusView {
                                     .bg(theme.colors().surface_background)
                                     .min_h(px(CARD_HEIGHT))
                                     .child(self.render_record_header(false, cx))
-                                    .child(
-                                        v_scroll(
-                                            "stats-focus-record-scroll",
-                                            v_flex()
-                                                .id("stats-focus-record")
-                                                .pr(px(14.))
-                                                .children(self.render_record(strings, cx)),
-                                        )
-                                        .max_h(px(200.))
-                                        .compact(),
-                                    ),
+                                    .child({
+                                        let records = self.render_record(strings, cx);
+                                        if records.is_empty() {
+                                            div()
+                                                .flex_1()
+                                                .w_full()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(ui::EmptyState::new(IconName::Timer, strings.focus_no_record))
+                                                .into_any_element()
+                                        } else {
+                                            v_scroll(
+                                                "stats-focus-record-scroll",
+                                                v_flex()
+                                                    .id("stats-focus-record")
+                                                    .pr(px(14.))
+                                                    .children(records),
+                                            )
+                                            .max_h(px(200.))
+                                            .compact()
+                                            .into_any_element()
+                                        }
+                                    }),
                             ),
                     )
                     .child(h_flex().items_start().gap_4().child(trends).child(timeline))

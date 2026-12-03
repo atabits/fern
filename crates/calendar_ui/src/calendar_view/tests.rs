@@ -1922,3 +1922,39 @@ fn calendar_reload_precomputes_expanded_lists_for_subproject_filter(cx: &mut Tes
         assert!(!cal.tasks.iter().any(|t| t.id == other_task.id), "parent filter must exclude unrelated list task");
     });
 }
+
+#[gpui::test]
+fn week_toolbar_title_spans_cross_month_and_cross_year_ranges(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        let prefs = fern_core::Preferences {
+            week_start: chrono::Weekday::Mon,
+            ..Default::default()
+        };
+        desktop_common::ActivePreferences::sync_from_preferences(&prefs, false, cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| CalendarView::new(store.clone(), window, cx));
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        let strings = i18n::t(cx);
+        view.update(cx, |cal, cx| {
+            cal.set_mode(CalendarMode::Week, cx);
+
+            // Mon Nov 30 .. Sun Dec 6, 2026: majority month is December, range spans Nov – Dec.
+            cal.anchor = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+            assert_eq!(cal.toolbar_month(cx).month(), 12);
+            assert_eq!(cal.toolbar_title(strings, cx), "November – December 2026");
+
+            // Mon Dec 28, 2026 .. Sun Jan 3, 2027: spans across year boundary.
+            cal.anchor = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+            assert_eq!(cal.toolbar_title(strings, cx), "December 2026 – January 2027");
+
+            // Mon Dec 7 .. Sun Dec 13, 2026: single month.
+            cal.anchor = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+            assert_eq!(cal.toolbar_title(strings, cx), "December 2026");
+        });
+    });
+}

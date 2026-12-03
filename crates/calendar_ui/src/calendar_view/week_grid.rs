@@ -303,7 +303,11 @@ impl CalendarView {
 
         // Time axis labels and hour lines.
         let hour_label = |hour: u32| -> SharedString {
-            if hour == 12 { strings.noon.into() } else { calendar::format_hour(hour, strings, cx).into() }
+            if hour == 12 && calendar::hour12(cx) {
+                strings.noon.into()
+            } else {
+                calendar::format_hour(hour, strings, cx).into()
+            }
         };
         let tz_hour_label = |hour: u32, tz: &str| -> String {
             let (h, m, delta) = week_axis::hour_in_timezone(axis_ref_day, hour, tz);

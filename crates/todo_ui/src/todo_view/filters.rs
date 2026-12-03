@@ -595,12 +595,17 @@ impl TodoView {
                 }))
                 .into_any_element(),
             Value::Date(dates) | Value::Deadline(dates) => {
+                let is_deadline = matches!(&condition.value, Value::Deadline(_));
                 let days = dates.iter().any(|d| matches!(d, DateRule::NextDays(_)));
                 let span = dates.iter().any(|d| matches!(d, DateRule::Span { .. }));
                 v_flex()
                     .gap_2()
                     .child(h_flex().flex_wrap().gap_1().children(
-                        DateRule::OPTIONS.into_iter().enumerate().map(|(n, rule)| {
+                        DateRule::OPTIONS
+                            .into_iter()
+                            .enumerate()
+                            .filter(move |(_, rule)| !is_deadline || *rule != DateRule::Recurring)
+                            .map(|(n, rule)| {
                             let selected = if rule == DateRule::All {
                                 dates.is_empty() || dates.contains(&rule)
                             } else {

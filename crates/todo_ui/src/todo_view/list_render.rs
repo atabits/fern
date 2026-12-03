@@ -1676,7 +1676,13 @@ impl TodoView {
                             div()
                                 .relative()
                                 .debug_selector(|| "task-sort-menu-trigger".to_owned())
-                                .child(IconButton::new("sort", IconName::ArrowDownUp).tip(strings.group_and_sort, ui::TipSide::Below).on_click(cx.listener(|this, _, window, cx| this.open_sort_menu(window, cx))))
+                                .child(
+                                    IconButton::new("sort", IconName::ArrowDownUp)
+                                        .when(self.overlays.sort_menu.is_none(), |b| {
+                                            b.tip(strings.group_and_sort, ui::TipSide::Below)
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| this.open_sort_menu(window, cx))),
+                                )
                                 .when_some(self.overlays.sort_menu, |el, expanded| {
                                     el.child(PopoverAttachment::new(Placement::BelowRight, self.render_sort_menu(expanded, strings, cx)))
                                 }),
@@ -1685,12 +1691,16 @@ impl TodoView {
                     .when(self.view != View::Trash && !closed_header, |el| el.child(
                         div()
                             .relative()
-                            .child(IconButton::new("more", IconName::Ellipsis).tip(strings.more, ui::TipSide::Below).on_click(cx.listener(
-                                |this, _, _, cx| {
-                                    this.overlays.header_menu_open = true;
-                                    cx.notify();
-                                },
-                            )))
+                            .child(
+                                IconButton::new("more", IconName::Ellipsis)
+                                    .when(!self.overlays.header_menu_open, |b| {
+                                        b.tip(strings.more, ui::TipSide::Below)
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.overlays.header_menu_open = true;
+                                        cx.notify();
+                                    })),
+                            )
                             .when(self.overlays.header_menu_open, |el| {
                                 el.child(PopoverAttachment::new(
                                     Placement::BelowRight,

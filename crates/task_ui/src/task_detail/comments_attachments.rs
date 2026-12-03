@@ -5,16 +5,11 @@ use ui::{Placement, PopoverAttachment, popover};
 
 use crate::i18n::{self, Strings};
 
+use super::image_preview::{
+    self, ATTACHMENT_PREVIEW_MAX_HEIGHT, FittedImage, STICKY_ATTACHMENT_PREVIEW_MAX_HEIGHT,
+    is_previewable_image,
+};
 use super::{PendingDelete, TaskDetail, TaskUpdated, format_size};
-
-fn is_previewable_image(name: &str) -> bool {
-    name.rsplit('.').next().is_some_and(|ext| {
-        matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg"
-        )
-    })
-}
 
 fn comment_delete_preview(text: &str) -> String {
     const MAX_CHARS: usize = 80;
@@ -211,6 +206,11 @@ impl TaskDetail {
         let row_border = sticky.map_or(theme.colors().border_variant, |t| t.border);
         let muted_color = sticky.map_or(Color::Muted, |t| Color::Custom(t.muted));
         let delete_hover_color = sticky.map_or(theme.status().error, |t| t.error);
+        let preview_max_h = if sticky.is_some() {
+            STICKY_ATTACHMENT_PREVIEW_MAX_HEIGHT
+        } else {
+            ATTACHMENT_PREVIEW_MAX_HEIGHT
+        };
         v_flex().gap_1p5().children(self.session.attachments.iter().map(|attachment| {
             let path = match &self.session.draft {
                 Some(draft) => draft.attachments.iter().find(|prepared| prepared.metadata().id == attachment.id).map(|prepared| prepared.path().to_owned()),
@@ -226,41 +226,29 @@ impl TaskDetail {
             v_flex()
                 .id(group_name.clone())
                 .debug_selector(|| "task-attachment".to_owned())
-                .group(group_name)
+                .group(group_name.clone())
                 .rounded(px(6.))
                 .border_1()
                 .border_color(row_border)
                 .overflow_hidden()
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when_some(preview_path, |el, img_path| {
-                    el.child(
-                        div()
-                            .w_full()
-                            .bg(preview_bg)
-                            .p_1()
-                            .flex()
-                            .justify_center()
-                            .when(cfg!(test), |el| {
-                                el.debug_selector(|| "task-attachment-preview".to_owned())
-                            })
-                            .child(
-                                gpui::img(img_path)
-                                    .id(SharedString::from(format!("attachment-img-{att_id}")))
-                                    .min_w_0()
-                                    .max_w_full()
-                                    .max_h(px(220.))
-                                    .object_fit(gpui::ObjectFit::Contain)
-                                    .rounded(px(4.))
-                                    .with_fallback(|| div().into_any_element()),
-                            ),
-                    )
+                    el.child(FittedImage::attachment_preview(
+                        att_id,
+                        &display_name,
+                        img_path,
+                        preview_max_h,
+                        preview_bg,
+                        row_border,
+                    ))
                 })
                 .child(
                     h_flex()
                         .h(px(36.))
                         .px_2()
                         .gap_2()
+                        .group_hover(group_name, move |s| s.bg(hover_bg))
                         .child(
                             Icon::new(if is_image { IconName::Image } else { IconName::Paperclip })
                                 .size(IconSize::Small)
@@ -299,6 +287,9 @@ impl TaskDetail {
                                                     return;
                                                 }
                                                 if let Some(draft) = &mut this.session.draft {
+                                                    if let Some(prepared) = draft.attachments.iter().find(|prepared| prepared.metadata().id == removed.id) {
+                                                        image_preview::evict_image_asset(prepared.path(), cx);
+                                                    }
                                                     draft.attachments.retain(|prepared| prepared.metadata().id != removed.id);
                                                     this.sync_attachments();
                                                     cx.notify();
@@ -316,26 +307,11 @@ impl TaskDetail {
                 )
                 .on_click(move |_, _, cx| {
                     if let Some(path) = &path {
-                        cx.open_with_system(path);
+                        image_preview::open_path_with_system(path, cx);
                     } else if let Some(bridge) = cx.try_global::<desktop_common::sync::CloudAttachmentBridge>().cloned() {
                         (bridge.open)(storage_name.clone(), display_name.clone(), cx);
                     }
                 })
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_previewable_image;
-
-    #[test]
-    fn recognizes_previewable_image_extensions_case_insensitively() {
-        for name in ["photo.png", "SHOT.JPG", "pic.jpeg", "anim.gif", "hero.WebP", "raw.bmp", "icon.svg"] {
-            assert!(is_previewable_image(name), "expected {name} to be previewable");
-        }
-        for name in ["report.pdf", "archive.zip", "notes.txt", "README"] {
-            assert!(!is_previewable_image(name), "expected {name} not to be previewable");
-        }
     }
 }

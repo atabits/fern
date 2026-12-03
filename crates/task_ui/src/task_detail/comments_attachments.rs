@@ -7,6 +7,15 @@ use crate::i18n::{self, Strings};
 
 use super::{PendingDelete, TaskDetail, TaskUpdated, format_size};
 
+fn is_previewable_image(name: &str) -> bool {
+    name.rsplit('.').next().is_some_and(|ext| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg"
+        )
+    })
+}
+
 fn comment_delete_preview(text: &str) -> String {
     const MAX_CHARS: usize = 80;
     let trimmed = text.trim();
@@ -198,10 +207,11 @@ impl TaskDetail {
         let strings = i18n::t(cx);
         let read_only = self.is_read_only();
         let hover_bg = sticky.map_or(theme.colors().element_hover, |t| t.surface);
+        let preview_bg = sticky.map_or(theme.colors().surface_background, |t| t.surface);
         let row_border = sticky.map_or(theme.colors().border_variant, |t| t.border);
         let muted_color = sticky.map_or(Color::Muted, |t| Color::Custom(t.muted));
         let delete_hover_color = sticky.map_or(theme.status().error, |t| t.error);
-        v_flex().gap_1().children(self.session.attachments.iter().map(|attachment| {
+        v_flex().gap_1p5().children(self.session.attachments.iter().map(|attachment| {
             let path = match &self.session.draft {
                 Some(draft) => draft.attachments.iter().find(|prepared| prepared.metadata().id == attachment.id).map(|prepared| prepared.path().to_owned()),
                 None => self.session.attachments_dir.as_ref().map(|dir| attachment.path(dir)),
@@ -211,75 +221,99 @@ impl TaskDetail {
             let display_name = attachment.name.clone();
             let att_id = attachment.id;
             let group_name = SharedString::from(format!("attachment-{att_id}"));
-            let is_image = attachment
-                .name
-                .rsplit('.')
-                .next()
-                .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg"));
-            h_flex()
+            let is_image = is_previewable_image(&attachment.name);
+            let preview_path = if is_image { path.clone() } else { None };
+            v_flex()
                 .id(group_name.clone())
                 .debug_selector(|| "task-attachment".to_owned())
                 .group(group_name)
-                .h(px(36.))
-                .px_2()
-                .gap_2()
                 .rounded(px(6.))
                 .border_1()
                 .border_color(row_border)
+                .overflow_hidden()
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
-                .child(
-                    Icon::new(if is_image { IconName::Image } else { IconName::Paperclip })
-                        .size(IconSize::Small)
-                        .color(muted_color),
-                )
-                .child(
-                    div().flex_1().min_w_0().child(
-                        Label::new(attachment.name.clone())
-                            .size(LabelSize::Small)
-                            .when_some(sticky, |l, t| l.color(t.ink))
-                            .truncate(),
-                    ),
-                )
-                .child(
-                    Label::new(format_size(attachment.size))
-                        .size(LabelSize::XSmall)
-                        .color(muted_color),
-                )
-                .when(!read_only, |el| {
+                .when_some(preview_path, |el, img_path| {
                     el.child(
                         div()
+                            .w_full()
+                            .bg(preview_bg)
+                            .p_1()
+                            .flex()
+                            .justify_center()
                             .when(cfg!(test), |el| {
-                                el.debug_selector(|| "task-attachment-delete".to_owned())
+                                el.debug_selector(|| "task-attachment-preview".to_owned())
                             })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                IconButton::new(SharedString::from(format!("attachment-delete-{att_id}")), IconName::X)
-                                    .size(px(20.))
-                                    .icon_size(IconSize::XSmall)
-                                    .when_some(sticky, |b, t| b.icon_color(t.muted).hover_color(t.surface))
-                                    .hover_icon_color(delete_hover_color)
-                                    .tooltip(Tooltip::text(strings.delete))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        if this.is_read_only() {
-                                            return;
-                                        }
-                                        if let Some(draft) = &mut this.session.draft {
-                                            draft.attachments.retain(|prepared| prepared.metadata().id != removed.id);
-                                            this.sync_attachments();
-                                            cx.notify();
-                                            return;
-                                        }
-                                        this.request_delete(
-                                            PendingDelete::Attachment(removed.clone()),
-                                            window,
-                                            cx,
-                                        );
-                                    })),
+                                gpui::img(img_path)
+                                    .id(SharedString::from(format!("attachment-img-{att_id}")))
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .max_h(px(220.))
+                                    .object_fit(gpui::ObjectFit::Contain)
+                                    .rounded(px(4.))
+                                    .with_fallback(|| div().into_any_element()),
                             ),
                     )
                 })
+                .child(
+                    h_flex()
+                        .h(px(36.))
+                        .px_2()
+                        .gap_2()
+                        .child(
+                            Icon::new(if is_image { IconName::Image } else { IconName::Paperclip })
+                                .size(IconSize::Small)
+                                .color(muted_color),
+                        )
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Label::new(attachment.name.clone())
+                                    .size(LabelSize::Small)
+                                    .when_some(sticky, |l, t| l.color(t.ink))
+                                    .truncate(),
+                            ),
+                        )
+                        .child(
+                            Label::new(format_size(attachment.size))
+                                .size(LabelSize::XSmall)
+                                .color(muted_color),
+                        )
+                        .when(!read_only, |el| {
+                            el.child(
+                                div()
+                                    .when(cfg!(test), |el| {
+                                        el.debug_selector(|| "task-attachment-delete".to_owned())
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .child(
+                                        IconButton::new(SharedString::from(format!("attachment-delete-{att_id}")), IconName::X)
+                                            .size(px(20.))
+                                            .icon_size(IconSize::XSmall)
+                                            .when_some(sticky, |b, t| b.icon_color(t.muted).hover_color(t.surface))
+                                            .hover_icon_color(delete_hover_color)
+                                            .tooltip(Tooltip::text(strings.delete))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                if this.is_read_only() {
+                                                    return;
+                                                }
+                                                if let Some(draft) = &mut this.session.draft {
+                                                    draft.attachments.retain(|prepared| prepared.metadata().id != removed.id);
+                                                    this.sync_attachments();
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                this.request_delete(
+                                                    PendingDelete::Attachment(removed.clone()),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                            )
+                        }),
+                )
                 .on_click(move |_, _, cx| {
                     if let Some(path) = &path {
                         cx.open_with_system(path);
@@ -288,5 +322,20 @@ impl TaskDetail {
                     }
                 })
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_previewable_image;
+
+    #[test]
+    fn recognizes_previewable_image_extensions_case_insensitively() {
+        for name in ["photo.png", "SHOT.JPG", "pic.jpeg", "anim.gif", "hero.WebP", "raw.bmp", "icon.svg"] {
+            assert!(is_previewable_image(name), "expected {name} to be previewable");
+        }
+        for name in ["report.pdf", "archive.zip", "notes.txt", "README"] {
+            assert!(!is_previewable_image(name), "expected {name} not to be previewable");
+        }
     }
 }

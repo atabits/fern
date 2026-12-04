@@ -408,8 +408,12 @@ impl TaskDetail {
         match pending {
             PendingDelete::Attachment(att) => {
                 if let Some(dir) = &self.session.attachments_dir {
+                    let removed_path = att.path(dir);
                     match self.session.store.delete_attachment(&att, dir) {
-                        Ok(()) => cx.emit(TaskUpdated),
+                        Ok(()) => {
+                            super::image_preview::evict_image_asset(&removed_path, cx);
+                            cx.emit(TaskUpdated);
+                        }
                         Err(err) => {
                             desktop_common::logging::log_error("task_detail", format!("failed to remove the attachment: {err:#}"));
                         }

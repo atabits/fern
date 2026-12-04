@@ -154,6 +154,7 @@ impl TaskDetail {
                     .child(render_markdown_interactive(
                         &task.notes,
                         self.sticky_style,
+                        self.session.attachments_dir.as_deref(),
                         Rc::new(|_, _, _| {}),
                         cx,
                     ))
@@ -172,6 +173,7 @@ impl TaskDetail {
                 .child(render_markdown_interactive(
                     &task.notes,
                     self.sticky_style,
+                    self.session.attachments_dir.as_deref(),
                     {
                         let view = cx.entity().downgrade();
                         Rc::new(move |line_index, _, cx| {
@@ -571,12 +573,21 @@ pub fn render_markdown(
     sticky: Option<crate::sticky_settings::StickySettings>,
     cx: &App,
 ) -> AnyElement {
-    render_markdown_blocks(fern_core::markdown::blocks(text), sticky, true, None, cx)
+    let attachments_dir = crate::attachments_dir().ok();
+    render_markdown_blocks(
+        fern_core::markdown::blocks(text),
+        sticky,
+        true,
+        attachments_dir.as_deref(),
+        None,
+        cx,
+    )
 }
 
 fn render_markdown_interactive(
     text: &str,
     sticky: Option<crate::sticky_settings::StickySettings>,
+    attachments_dir: Option<&std::path::Path>,
     on_toggle_check: MarkdownCheckToggle,
     cx: &App,
 ) -> AnyElement {
@@ -584,6 +595,7 @@ fn render_markdown_interactive(
         fern_core::markdown::blocks(text),
         sticky,
         true,
+        attachments_dir,
         Some(on_toggle_check),
         cx,
     )
@@ -626,13 +638,14 @@ pub fn render_release_markdown(text: &str, cx: &App) -> AnyElement {
             reflowed.push(block);
         }
     }
-    render_markdown_blocks(reflowed, None, false, None, cx)
+    render_markdown_blocks(reflowed, None, false, None, None, cx)
 }
 
 fn render_markdown_blocks(
     blocks: Vec<fern_core::markdown::Block>,
     sticky: Option<crate::sticky_settings::StickySettings>,
     show_images: bool,
+    attachments_dir: Option<&std::path::Path>,
     on_toggle_check: Option<MarkdownCheckToggle>,
     cx: &App,
 ) -> AnyElement {
@@ -778,36 +791,26 @@ fn render_markdown_blocks(
                     .bg(sticky_tokens.map_or(theme.colors().border, |t| t.border))
                     .into_any_element(),
                 BlockKind::Image(_) if !show_images => body.text_color(muted).into_any_element(),
-                // An image line shows the image at most as wide as the panel, as the original; a
-                // relative address is a file among the attachments.
+                // An image line shows the image at most as wide as the panel, capped in height and
+                // preserving exact aspect ratio (no letterboxing); a relative address is a file
+                // among the attachments. Clicking a decoded image opens it instead of switching
+                // the notes block into edit mode.
                 BlockKind::Image(url) => {
-                    let source: gpui::ImageSource = if url.starts_with("http://") || url.starts_with("https://") {
-                        gpui::SharedUri::from(url).into()
-                    } else {
-                        let path = std::path::PathBuf::from(url.strip_prefix("file://").unwrap_or(&url));
-                        let path = if path.is_relative() {
-                            crate::attachments_dir()
-                                .map(|dir| dir.join(&path))
-                                .unwrap_or(path)
-                        } else {
-                            path
-                        };
-                        path.into()
-                    };
                     let alt = SharedString::from(block.text);
-                    // In a block of its own, as Zed's Markdown wraps its images, so that the
-                    // column does not squeeze it to nothing.
-                    div()
-                        .flex_none()
-                        .child(
-                            gpui::img(source)
-                                .id(("md-image", ix))
-                                .min_w_0()
-                                .max_w_full()
-                                .rounded_md()
-                                .with_fallback(move || div().text_color(muted).child(alt.clone()).into_any_element()),
-                        )
-                        .into_any_element()
+                    let max_height = if sticky.is_some() {
+                        super::image_preview::STICKY_MARKDOWN_IMAGE_MAX_HEIGHT
+                    } else {
+                        super::image_preview::MARKDOWN_IMAGE_MAX_HEIGHT
+                    };
+                    super::image_preview::FittedImage::markdown_block(
+                        ix,
+                        &url,
+                        alt,
+                        muted,
+                        max_height,
+                        attachments_dir,
+                    )
+                    .into_any_element()
                 }
                 BlockKind::Paragraph => body.into_any_element(),
             }

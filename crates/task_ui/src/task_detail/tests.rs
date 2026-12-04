@@ -689,3 +689,395 @@ fn multi_day_due_badge_not_overdue_when_today_is_within_range(cx: &mut TestAppCo
         assert_eq!(ended_badge.color, Color::Error);
     });
 }
+
+#[cfg(debug_assertions)]
+fn write_test_png(path: &std::path::Path, width: u32, height: u32) {
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn adler32(bytes: &[u8]) -> u32 {
+        const MOD: u32 = 65521;
+        let (mut s1, mut s2) = (1u32, 0u32);
+        for &byte in bytes {
+            s1 = (s1 + u32::from(byte)) % MOD;
+            s2 = (s2 + s1) % MOD;
+        }
+        (s2 << 16) | s1
+    }
+
+    fn push_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let start = out.len();
+        out.extend_from_slice(tag);
+        out.extend_from_slice(data);
+        let crc = crc32(&out[start..]);
+        out.extend_from_slice(&crc.to_be_bytes());
+    }
+
+    // 8-bit grayscale scanlines (1 filter byte + `width` pixel bytes per row).
+    let row_len = 1 + width as usize;
+    let mut raw = vec![0u8; row_len * height as usize];
+    for y in 0..height as usize {
+        raw[y * row_len] = 0; // filter type None
+        for x in 0..width as usize {
+            raw[y * row_len + 1 + x] = 180;
+        }
+    }
+
+    // Valid zlib stream using uncompressed stored blocks (<= 65535 bytes each).
+    let mut zlib = vec![0x78, 0x01];
+    let chunks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let is_last = idx + 1 == chunks.len();
+        zlib.push(u8::from(is_last));
+        let len = chunk.len() as u16;
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(chunk);
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 0, 0, 0, 0]); // 8-bit grayscale, deflate, standard filter, no interlace
+
+    let mut out = vec![137, 80, 78, 71, 13, 10, 26, 10];
+    push_chunk(&mut out, b"IHDR", &ihdr);
+    push_chunk(&mut out, b"IDAT", &zlib);
+    push_chunk(&mut out, b"IEND", &[]);
+    std::fs::write(path, out).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn image_attachment_previews_preserve_aspect_ratio_and_skip_invalid_files(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("fern-img-preview-{}", uuid::Uuid::now_v7()));
+    let attachments_dir = dir.join("attachments");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let wide_src = dir.join("wide.png");
+    let tall_src = dir.join("tall.png");
+    let small_src = dir.join("small.png");
+    let svg_src = dir.join("vector.svg");
+    let broken_src = dir.join("broken.png");
+    let txt_src = dir.join("notes.txt");
+    let extless_src = dir.join("png");
+
+    write_test_png(&wide_src, 1200, 300);
+    write_test_png(&tall_src, 300, 1200);
+    write_test_png(&small_src, 48, 48);
+    std::fs::write(
+        &svg_src,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120" viewBox="0 0 240 120"><rect width="240" height="120" fill="#4f46e5"/></svg>"##,
+    )
+    .unwrap();
+    std::fs::write(&broken_src, b"not a valid png").unwrap();
+    std::fs::write(&txt_src, "plain text").unwrap();
+    std::fs::write(&extless_src, "no extension").unwrap();
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let attach_task = |title: &str, src: &std::path::Path| -> Task {
+        let task = store.add_task(title).unwrap();
+        let prepared = PreparedAttachment::copy(task.id, src, &attachments_dir).unwrap();
+        store.save_attachment(prepared, &attachments_dir).unwrap();
+        store.task(task.id).unwrap().unwrap()
+    };
+
+    let wide_task = attach_task("Wide", &wide_src);
+    let tall_task = attach_task("Tall", &tall_src);
+    let small_task = attach_task("Small", &small_src);
+    let svg_task = attach_task("Svg", &svg_src);
+    let broken_task = attach_task("Broken", &broken_src);
+    let txt_task = attach_task("Txt", &txt_src);
+    let extless_task = attach_task("Extless", &extless_src);
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(i18n::Locale::En));
+    });
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store.clone(), window, cx);
+        detail.session.attachments_dir = Some(attachments_dir.clone());
+        detail
+    });
+    cx.simulate_resize(gpui::size(px(420.), px(900.)));
+
+    let show_and_settle = |cx: &mut gpui::VisualTestContext, task: Task| {
+        cx.update(|_, cx| view.update(cx, |detail, cx| detail.show(Some(task), cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    };
+
+    // 1. Wide 1200x300 (4:1): fills panel width with exact 4:1 height (no 220px letterboxing).
+    show_and_settle(cx, wide_task);
+    let wide_wrap = cx.debug_bounds("task-attachment-preview").expect("wide preview wrapper");
+    let wide_img = cx.debug_bounds("task-attachment-preview-img").expect("wide preview image");
+    assert!(wide_img.size.width > px(300.), "wide image should fill panel width, got {:?}", wide_img.size);
+    assert!(wide_img.size.height < px(120.), "wide image must not letterbox to 220px, got {:?}", wide_img.size);
+    let wide_ratio = wide_img.size.width / wide_img.size.height;
+    assert!((wide_ratio - 4.0).abs() < 0.08, "expected ~4:1 aspect ratio, got {wide_ratio}");
+    assert!(
+        wide_wrap.size.height < wide_img.size.height + px(20.),
+        "wrapper must tightly hug wide image: wrap={:?} img={:?}",
+        wide_wrap.size,
+        wide_img.size
+    );
+
+    // 2. Tall 300x1200 (1:4): capped at 220px height and scaled down to 55px width.
+    show_and_settle(cx, tall_task);
+    let tall_img = cx.debug_bounds("task-attachment-preview-img").expect("tall preview image");
+    assert!((tall_img.size.height - px(220.)).abs() < px(1.5), "expected 220px height, got {:?}", tall_img.size);
+    assert!((tall_img.size.width - px(55.)).abs() < px(1.5), "expected 55px width, got {:?}", tall_img.size);
+
+    // Sticky note mode uses compact 140px max height.
+    cx.update(|_, cx| {
+        view.update(cx, |detail, cx| {
+            detail.set_sticky_style(crate::sticky_settings::StickySettings::default(), cx);
+        });
+    });
+    cx.run_until_parked();
+    let sticky_tall_img = cx.debug_bounds("task-attachment-preview-img").expect("sticky tall preview image");
+    assert!(
+        (sticky_tall_img.size.height - px(140.)).abs() < px(1.5),
+        "sticky note preview should cap at 140px, got {:?}",
+        sticky_tall_img.size
+    );
+    assert!((sticky_tall_img.size.width - px(35.)).abs() < px(1.5), "expected 35px width, got {:?}", sticky_tall_img.size);
+    cx.update(|_, cx| {
+        view.update(cx, |detail, cx| {
+            detail.sticky_style = None;
+            detail.sticky_surface = None;
+            cx.notify();
+        });
+    });
+
+    // 3. Small 48x48 icon: never upscaled or vertically stretched.
+    show_and_settle(cx, small_task);
+    let small_img = cx.debug_bounds("task-attachment-preview-img").expect("small preview image");
+    assert!((small_img.size.width - px(48.)).abs() < px(1.5), "expected 48px width, got {:?}", small_img.size);
+    assert!((small_img.size.height - px(48.)).abs() < px(1.5), "expected 48px height, got {:?}", small_img.size);
+
+    // 4. SVG 240x120: normalized by GPUI's 2x SVG rasterization scale factor, and scales down
+    //    proportionally when the panel shrinks narrower than 240px.
+    show_and_settle(cx, svg_task);
+    let svg_img = cx.debug_bounds("task-attachment-preview-img").expect("svg preview image");
+    assert!((svg_img.size.width - px(240.)).abs() < px(2.), "expected 240px SVG width, got {:?}", svg_img.size);
+    assert!((svg_img.size.height - px(120.)).abs() < px(2.), "expected 120px SVG height, got {:?}", svg_img.size);
+
+    cx.simulate_resize(gpui::size(px(200.), px(900.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let narrow_svg = cx.debug_bounds("task-attachment-preview-img").expect("narrow svg preview image");
+    assert!(narrow_svg.size.width < px(200.), "narrow SVG should shrink with panel: {:?}", narrow_svg.size);
+    let narrow_ratio = narrow_svg.size.width / narrow_svg.size.height;
+    assert!((narrow_ratio - 2.0).abs() < 0.08, "narrow SVG must keep 2:1 ratio, got {narrow_ratio}");
+    cx.simulate_resize(gpui::size(px(420.), px(900.)));
+
+    // 5. Broken PNG, plain text, and extensionless "png" render no preview wrapper at all.
+    for (label, task) in [("broken", broken_task), ("txt", txt_task), ("extless", extless_task)] {
+        show_and_settle(cx, task);
+        assert!(cx.debug_bounds("task-attachment").is_some(), "{label} row should still render");
+        assert!(
+            cx.debug_bounds("task-attachment-preview").is_none(),
+            "{label} must not render an empty preview strip"
+        );
+    }
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn attachment_preview_click_preserves_notes_focus_and_recovers_after_sync(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("fern-att-click-{}", uuid::Uuid::now_v7()));
+    let attachments_dir = dir.join("attachments");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let src = dir.join("sync_photo.png");
+    write_test_png(&src, 400, 200);
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Task with notes and image").unwrap();
+    store
+        .set_notes(task.id, "Formatted **notes** above the attachment.")
+        .unwrap();
+    let prepared = PreparedAttachment::copy(task.id, &src, &attachments_dir).unwrap();
+    let att = store.save_attachment(prepared, &attachments_dir).unwrap();
+    let att_path = att.path(&attachments_dir);
+    // Simulate a synced attachment row whose binary blob has not landed on disk yet.
+    std::fs::remove_file(&att_path).unwrap();
+    let task = store.task(task.id).unwrap().unwrap();
+
+    let opened = Rc::new(std::cell::RefCell::new(Vec::<PathBuf>::new()));
+    let opened_global = opened.clone();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(i18n::Locale::En));
+        cx.set_global(image_preview::TestOpenedPaths(opened_global));
+    });
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store.clone(), window, cx);
+        detail.session.attachments_dir = Some(attachments_dir.clone());
+        detail.show(Some(task.clone()), cx);
+        detail
+    });
+    cx.simulate_resize(gpui::size(px(420.), px(900.)));
+    cx.run_until_parked();
+
+    // Missing file produces no empty preview box.
+    assert!(cx.debug_bounds("task-attachment-preview").is_none());
+
+    // Once sync downloads the blob and refreshes TaskDetail, the failed cache entry is evicted
+    // and the preview appears automatically.
+    write_test_png(&att_path, 400, 200);
+    cx.update(|_, cx| view.update(cx, |detail, cx| detail.refresh(Some(task), cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    let preview_bounds = cx
+        .debug_bounds("task-attachment-preview-img")
+        .expect("preview should render after file arrives and detail refreshes");
+    assert!(cx.debug_bounds("task-notes-preview").is_some());
+
+    // Clicking the preview opens the file without focusing the notes editor.
+    cx.simulate_click(preview_bounds.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+
+    assert_eq!(opened.borrow().as_slice(), &[att_path]);
+    cx.update(|window, cx| {
+        assert!(
+            !view.read(cx).notes.focus_handle(cx).is_focused(window),
+            "clicking an attachment preview must not throw focus into the notes editor"
+        );
+    });
+    assert!(cx.debug_bounds("task-notes-preview").is_some());
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn markdown_images_fit_aspect_ratio_open_safely_and_fallback_clicks_edit_notes(
+    cx: &mut TestAppContext,
+) {
+    let dir = std::env::temp_dir().join(format!("fern-md-img-{}", uuid::Uuid::now_v7()));
+    let attachments_dir = dir.join("attachments");
+    std::fs::create_dir_all(&attachments_dir).unwrap();
+
+    let wide_path = attachments_dir.join("wide.png");
+    write_test_png(&wide_path, 1200, 300);
+    std::fs::write(attachments_dir.join("notes.txt"), "not an image").unwrap();
+    // Valid 1x1 GIF bytes stored under a `.html` filename (polyglot test).
+    let polyglot_path = attachments_dir.join("polyglot.html");
+    std::fs::write(
+        &polyglot_path,
+        b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;",
+    )
+    .unwrap();
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let valid_task = store.add_task("Valid MD image").unwrap();
+    store.set_notes(valid_task.id, "![wide](wide.png)").unwrap();
+    let valid_task = store.task(valid_task.id).unwrap().unwrap();
+
+    let broken_task = store.add_task("Broken MD image").unwrap();
+    store.set_notes(broken_task.id, "![missing](missing.png)").unwrap();
+    let broken_task = store.task(broken_task.id).unwrap().unwrap();
+
+    let polyglot_task = store.add_task("Polyglot MD image").unwrap();
+    store.set_notes(polyglot_task.id, "![poly](polyglot.html)").unwrap();
+    let polyglot_task = store.task(polyglot_task.id).unwrap().unwrap();
+
+    let opened = Rc::new(std::cell::RefCell::new(Vec::<PathBuf>::new()));
+    let opened_global = opened.clone();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(i18n::Locale::En));
+        cx.set_global(image_preview::TestOpenedPaths(opened_global));
+    });
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store.clone(), window, cx);
+        detail.session.attachments_dir = Some(attachments_dir.clone());
+        detail.show(Some(valid_task), cx);
+        detail
+    });
+    cx.simulate_resize(gpui::size(px(420.), px(900.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    // 1. Valid wide Markdown image fits 4:1 without 360px letterboxing and opens on click without editing notes.
+    let md_img = cx.debug_bounds("task-markdown-image").expect("markdown image bounds");
+    assert!(md_img.size.width > px(300.), "markdown image should fill width: {:?}", md_img.size);
+    assert!(md_img.size.height < px(120.), "markdown image must not letterbox to 360px: {:?}", md_img.size);
+    cx.simulate_click(md_img.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(opened.borrow().as_slice(), &[wide_path]);
+    cx.update(|window, cx| {
+        assert!(!view.read(cx).notes.focus_handle(cx).is_focused(window));
+    });
+
+    // 2. Polyglot `.html` file must never trigger open_with_system even if GIF bytes decoded.
+    opened.borrow_mut().clear();
+    cx.update(|_, cx| view.update(cx, |detail, cx| detail.show(Some(polyglot_task), cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    if let Some(poly_bounds) = cx.debug_bounds("task-markdown-image") {
+        cx.simulate_click(poly_bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+    assert!(opened.borrow().is_empty(), "polyglot .html must never call open_with_system");
+
+    // 3. Broken/missing Markdown image shows fallback text, and clicking it switches notes into edit mode.
+    cx.update(|window, cx| {
+        window.focus(&view.read(cx).title.focus_handle(cx), cx);
+        view.update(cx, |detail, cx| detail.show(Some(broken_task), cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert!(cx.debug_bounds("task-markdown-image").is_none());
+    let fallback_bounds = cx
+        .debug_bounds("task-markdown-image-fallback")
+        .expect("fallback alt text bounds");
+    cx.simulate_click(fallback_bounds.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(opened.borrow().is_empty(), "missing image must not call open_with_system");
+    cx.update(|window, cx| {
+        assert!(
+            view.read(cx).notes.focus_handle(cx).is_focused(window),
+            "clicking fallback alt text should enter notes edit mode"
+        );
+    });
+
+    std::fs::remove_dir_all(dir).unwrap();
+}

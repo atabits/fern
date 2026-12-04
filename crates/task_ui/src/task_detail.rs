@@ -26,6 +26,7 @@ use crate::text_input::{Cancelled, Changed, Mode, Submitted, TextInput};
 mod comments_attachments;
 mod draft;
 mod due_popup;
+mod image_preview;
 mod popup_actions;
 mod popups;
 mod render_body;
@@ -512,6 +513,11 @@ impl TaskDetail {
         self.show_checklist = !self.checklist.is_empty();
         self.sync_subtasks();
         self.sync_attachments();
+        image_preview::retry_failed_attachment_images(
+            &self.session.attachments,
+            self.session.attachments_dir.as_deref(),
+            cx,
+        );
         self.sync_comments();
         self.sync_sticky_inputs(cx);
         cx.notify();
@@ -792,6 +798,11 @@ impl TaskDetail {
                 self.show_checklist |= !self.checklist.is_empty();
                 self.sync_subtasks();
                 self.sync_attachments();
+                image_preview::retry_failed_attachment_images(
+                    &self.session.attachments,
+                    self.session.attachments_dir.as_deref(),
+                    cx,
+                );
                 self.sync_comments();
                 self.sync_sticky_inputs(cx);
                 cx.notify();

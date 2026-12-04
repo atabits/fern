@@ -18,6 +18,14 @@ use super::{ActiveConfirm, Menu, Page, ROW_HEIGHT, SettingsWindow};
 type SelectPick = Box<dyn Fn(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>)>;
 type SelectOption = (SharedString, bool, SelectPick);
 
+fn default_reminders_mut(prefs: &mut fern_core::Preferences, has_time: bool) -> &mut Vec<i64> {
+    if has_time {
+        &mut prefs.task_defaults.timed_reminders
+    } else {
+        &mut prefs.task_defaults.all_day_reminders
+    }
+}
+
 fn page_group(surface: Hsla) -> Div {
     v_flex().py_1p5().rounded(px(8.)).bg(surface)
 }
@@ -226,13 +234,6 @@ impl SettingsWindow {
         let value: SharedString = due_picker::reminder_label(current, has_time, strings, cx)
             .unwrap_or_else(|| strings.none_option.to_owned())
             .into();
-        let target_reminders = |prefs: &mut fern_core::Preferences| -> &mut Vec<i64> {
-            if has_time {
-                &mut prefs.task_defaults.timed_reminders
-            } else {
-                &mut prefs.task_defaults.all_day_reminders
-            }
-        };
         let dropdown = open.then(|| {
             let content: AnyElement = if let Some(custom) = self.custom_reminder {
                 self.render_default_custom_reminder(custom, has_time, strings, cx)
@@ -258,7 +259,7 @@ impl SettingsWindow {
                                 .when(current.is_empty(), |item| item.end_slot(check_mark()))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.update_keeping_menu(window, cx, move |p| {
-                                        target_reminders(p).clear();
+                                        default_reminders_mut(p, has_time).clear();
                                     });
                                 })),
                         )
@@ -279,7 +280,7 @@ impl SettingsWindow {
                                 .when(selected, |item| item.end_slot(check_mark()))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.update_keeping_menu(window, cx, move |p| {
-                                        let list = target_reminders(p);
+                                        let list = default_reminders_mut(p, has_time);
                                         if let Some(pos) = list.iter().position(|o| *o == offset) {
                                             list.remove(pos);
                                         } else {
@@ -300,7 +301,7 @@ impl SettingsWindow {
                             .end_slot(check_mark())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.update_keeping_menu(window, cx, move |p| {
-                                    target_reminders(p).retain(|o| *o != offset);
+                                    default_reminders_mut(p, has_time).retain(|o| *o != offset);
                                 });
                             }))
                         }))

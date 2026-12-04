@@ -631,7 +631,11 @@ impl MatrixView {
             .or_else(|| defaults.date.filter(|_| rule.dates.is_empty()).map(|date| date.date(today)))
             .or(parsed.due_date)
             .or_else(|| parsed.repeat.is_some().then_some(today));
-        let reminder = if parsed.due_time.is_some() { defaults.timed_reminder } else { defaults.all_day_reminder };
+        let reminders = if due_date.is_some() {
+            defaults.reminders_for(parsed.due_time.is_some()).to_vec()
+        } else {
+            Vec::new()
+        };
         Ok((
             TaskDraft {
                 title: title.to_owned(),
@@ -641,7 +645,7 @@ impl MatrixView {
                 due_date,
                 due_time: parsed.due_time,
                 repeat: parsed.repeat,
-                reminders: reminder.filter(|_| due_date.is_some()).into_iter().collect(),
+                reminders,
                 tags: parsed.tags,
                 ..Default::default()
             },

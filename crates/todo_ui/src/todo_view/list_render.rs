@@ -1107,44 +1107,51 @@ impl TodoView {
                         el.child(Icon::new(IconName::Pin).size(IconSize::XSmall).color(Color::Accent))
                     })
                     .child(
-                        v_flex().flex_1().min_w_0().debug_selector(|| format!("task-title-field-{id}")).child(if let Some(input) = title_input {
-                            input.into_any_element()
-                        } else {
-                            div()
-                                .id("task-title")
-                                .max_w_full()
-                                .min_w_0()
-                                .self_start()
-                                .child(Label::new(if task.title.is_empty() {
-                                    SharedString::new_static(strings.untitled)
-                                } else {
-                                    task.title.clone().into()
-                                })
-                                // As the original: closed tasks are muted, not struck through.
-                                .color(if done || wont_do || task.title.is_empty() { Color::Muted } else { Color::Default })
-                                .truncate())
-                                .debug_selector(|| format!("task-title-{id}"))
-                                .when(!read_only, |el| {
-                                    el.cursor(gpui::CursorStyle::IBeam).on_click(cx.listener(
-                                        move |this, event: &gpui::ClickEvent, window, cx| {
-                                            if cx.has_active_drag() {
-                                                return;
-                                            }
-                                            cx.stop_propagation();
-                                            if event.modifiers().shift || event.modifiers().secondary() {
-                                                this.handle_row_click(id, event.modifiers(), window, cx);
-                                                return;
-                                            }
-                                            this.start_title_edit(id, Some(event.position()), window, cx);
-                                        },
-                                    ))
-                                })
-                                .into_any_element()
-                        })
-                        // "Show Details": the first line of the notes under the title.
-                        .when_some(details.then(|| task.notes.lines().find(|l| !l.trim().is_empty())).flatten(), |el, line| {
-                            el.child(Label::new(line.trim().to_owned()).size(LabelSize::XSmall).color(Color::Muted).truncate())
-                        }),
+                        v_flex()
+                            .id("task-title-field")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .justify_center()
+                            .debug_selector(|| format!("task-title-field-{id}"))
+                            .when(!read_only && title_input.is_none(), |el| {
+                                el.cursor(gpui::CursorStyle::IBeam).on_click(cx.listener(
+                                    move |this, event: &gpui::ClickEvent, window, cx| {
+                                        if cx.has_active_drag() {
+                                            return;
+                                        }
+                                        cx.stop_propagation();
+                                        if event.modifiers().shift || event.modifiers().secondary() {
+                                            this.handle_row_click(id, event.modifiers(), window, cx);
+                                            return;
+                                        }
+                                        this.start_title_edit(id, Some(event.position()), window, cx);
+                                    },
+                                ))
+                            })
+                            .child(if let Some(input) = title_input {
+                                input.into_any_element()
+                            } else {
+                                div()
+                                    .id("task-title")
+                                    .max_w_full()
+                                    .min_w_0()
+                                    .self_start()
+                                    .child(Label::new(if task.title.is_empty() {
+                                        SharedString::new_static(strings.untitled)
+                                    } else {
+                                        task.title.clone().into()
+                                    })
+                                    // As the original: closed tasks are muted, not struck through.
+                                    .color(if done || wont_do || task.title.is_empty() { Color::Muted } else { Color::Default })
+                                    .truncate())
+                                    .debug_selector(|| format!("task-title-{id}"))
+                                    .into_any_element()
+                            })
+                            // "Show Details": the first line of the notes under the title.
+                            .when_some(details.then(|| task.notes.lines().find(|l| !l.trim().is_empty())).flatten(), |el, line| {
+                                el.child(Label::new(line.trim().to_owned()).size(LabelSize::XSmall).color(Color::Muted).truncate())
+                            }),
                     )
                     // A closed task's tags are muted with it, as the original's.
                     .children(task.tags.iter().map(|tag| {

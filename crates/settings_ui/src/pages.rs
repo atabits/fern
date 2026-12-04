@@ -4,12 +4,12 @@ use chrono::Datelike as _;
 use desktop_common::i18n::{self, Locale};
 use desktop_common::text_input::TextInput;
 use desktop_common::{calendar, paths, release_notes};
-use fern_core::reminder::{ALL_DAY_OFFSETS, TIMED_OFFSETS};
 use fern_core::{
     DURATIONS, DateFormat, DefaultDate, Priority, SmartList, Visibility, WEEK_STARTS,
     format_minutes,
 };
 use gpui::{Div, Entity, FontWeight, Hsla, Stateful};
+use task_ui::due_picker::{self, CustomReminder, ReminderUnit};
 use ui::prelude::*;
 use ui::{ConfirmDialog, Placement, PopoverAttachment, VerticalScrollbar, popover, v_scroll};
 
@@ -180,26 +180,6 @@ impl SettingsWindow {
                 )
             })
             .collect();
-        let reminder_options = |offsets: [i64; 5],
-                                names: [&'static str; 5],
-                                current: Option<i64>,
-                                set: fn(&mut fern_core::TaskDefaults, Option<i64>)| {
-            std::iter::once((None, strings.none_option))
-                .chain(offsets.into_iter().zip(names).map(|(o, n)| (Some(o), n)))
-                .map(|(offset, name)| {
-                    (
-                        SharedString::from(name),
-                        offset == current,
-                        pick(Box::new(move |t| set(t, offset))),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
-        let reminder_name = |offsets: [i64; 5], names: [&'static str; 5], current: Option<i64>| {
-            current
-                .and_then(|o| offsets.iter().position(|x| *x == o))
-                .map_or(strings.none_option, |i| names[i])
-        };
         page_group(cx.theme().colors().surface_background)
             .child(self.select_row(
                 None,
@@ -217,38 +197,336 @@ impl SettingsWindow {
                 durations,
                 cx,
             ))
-            .child(self.select_row(
-                None,
+            .child(self.reminder_row(
                 strings.default_timed_reminder,
-                reminder_name(TIMED_OFFSETS, strings.reminders_timed, defaults.timed_reminder)
-                    .into(),
                 Menu::TimedReminder,
-                reminder_options(
-                    TIMED_OFFSETS,
-                    strings.reminders_timed,
-                    defaults.timed_reminder,
-                    |t, o| t.timed_reminder = o,
-                ),
+                true,
+                &defaults.timed_reminders,
                 cx,
             ))
-            .child(self.select_row(
-                None,
+            .child(self.reminder_row(
                 strings.default_all_day_reminder,
-                reminder_name(
-                    ALL_DAY_OFFSETS,
-                    strings.reminders_all_day,
-                    defaults.all_day_reminder,
-                )
-                .into(),
                 Menu::AllDayReminder,
-                reminder_options(
-                    ALL_DAY_OFFSETS,
-                    strings.reminders_all_day,
-                    defaults.all_day_reminder,
-                    |t, o| t.all_day_reminder = o,
-                ),
+                false,
+                &defaults.all_day_reminders,
                 cx,
             ))
+    }
+
+    fn reminder_row(
+        &self,
+        label: &'static str,
+        menu: Menu,
+        has_time: bool,
+        current: &[i64],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let strings = i18n::t(cx);
+        let open = self.menu == Some(menu);
+        let value: SharedString = due_picker::reminder_label(current, has_time, strings, cx)
+            .unwrap_or_else(|| strings.none_option.to_owned())
+            .into();
+        let target_reminders = |prefs: &mut fern_core::Preferences| -> &mut Vec<i64> {
+            if has_time {
+                &mut prefs.task_defaults.timed_reminders
+            } else {
+                &mut prefs.task_defaults.all_day_reminders
+            }
+        };
+        let dropdown = open.then(|| {
+            let content: AnyElement = if let Some(custom) = self.custom_reminder {
+                self.render_default_custom_reminder(custom, has_time, strings, cx)
+            } else {
+                let presets = due_picker::reminder_options(has_time, strings, cx);
+                let check_mark = || {
+                    Icon::new(IconName::Check)
+                        .color(Color::Accent)
+                        .size(IconSize::Small)
+                };
+                let custom_selected: Vec<i64> = current
+                    .iter()
+                    .copied()
+                    .filter(|m| !presets.iter().any(|(o, _, _)| o == m))
+                    .collect();
+                v_scroll(
+                    SharedString::from(format!("settings-select-scroll-{menu:?}")),
+                    v_flex()
+                        .id(SharedString::from(format!("settings-select-list-{menu:?}")))
+                        .child(
+                            ListItem::new("default-reminder-none")
+                                .child(Label::new(strings.none_option))
+                                .when(current.is_empty(), |item| item.end_slot(check_mark()))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.update_keeping_menu(window, cx, move |p| {
+                                        target_reminders(p).clear();
+                                    });
+                                })),
+                        )
+                        .children(presets.into_iter().map(|(offset, preset_label, hint)| {
+                            let selected = current.contains(&offset);
+                            ListItem::new(SharedString::from(format!("default-reminder-{offset}")))
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .child(Label::new(preset_label))
+                                        .when(!hint.is_empty(), |el| {
+                                            el.child(
+                                                Label::new(format!("({hint})"))
+                                                    .color(Color::Muted),
+                                            )
+                                        }),
+                                )
+                                .when(selected, |item| item.end_slot(check_mark()))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.update_keeping_menu(window, cx, move |p| {
+                                        let list = target_reminders(p);
+                                        if let Some(pos) = list.iter().position(|o| *o == offset) {
+                                            list.remove(pos);
+                                        } else {
+                                            list.push(offset);
+                                            list.sort_unstable();
+                                            list.dedup();
+                                        }
+                                    });
+                                }))
+                        }))
+                        .children(custom_selected.into_iter().map(|offset| {
+                            ListItem::new(SharedString::from(format!(
+                                "default-reminder-custom-{offset}"
+                            )))
+                            .child(Label::new(due_picker::describe_reminder(
+                                offset, has_time, strings, cx,
+                            )))
+                            .end_slot(check_mark())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.update_keeping_menu(window, cx, move |p| {
+                                    target_reminders(p).retain(|o| *o != offset);
+                                });
+                            }))
+                        }))
+                        .child(div().py_1().child(Divider::horizontal()))
+                        .child(
+                            ListItem::new("default-reminder-custom-open")
+                                .child(Label::new(strings.repeat_custom))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.custom_reminder = Some(CustomReminder::new(has_time));
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .max_h(px(280.))
+                .compact()
+                .into_any_element()
+            };
+            PopoverAttachment::new(
+                Placement::BelowRight,
+                popover(cx)
+                    .when(cfg!(test), |el| {
+                        el.debug_selector(move || format!("settings-select-popover-{menu:?}"))
+                    })
+                    .min_w(px(220.))
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.set_menu(None, cx)))
+                    .child(content),
+            )
+        });
+        let hover_bg = cx.theme().colors().element_hover;
+        h_flex()
+            .debug_selector(|| format!("settings-row-{menu:?}"))
+            .h(px(ROW_HEIGHT))
+            .px_4()
+            .gap_2()
+            .child(div().flex_1().child(Label::new(label)))
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("settings-value-{label}")))
+                    .relative()
+                    .max_w(px(260.))
+                    .gap_1()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .when(open, |el| el.bg(hover_bg))
+                    .hover(move |s| s.bg(hover_bg))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .child(Label::new(value).color(Color::Muted).truncate()),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronsUpDown)
+                            .size(IconSize::XSmall)
+                            .color(Color::Muted),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_menu((!open).then_some(menu), cx)
+                    }))
+                    .children(dropdown),
+            )
+            .into_any_element()
+    }
+
+    fn render_default_custom_reminder(
+        &self,
+        custom: CustomReminder,
+        has_time: bool,
+        strings: &'static i18n::Strings,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let units: &[ReminderUnit] = if has_time {
+            &ReminderUnit::TIMED
+        } else {
+            &ReminderUnit::ALL_DAY
+        };
+        let offset = custom.offset(has_time);
+        let stepper_row =
+            |label: &'static str, value: String, minus: AnyElement, plus: AnyElement| {
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Label::new(label).size(LabelSize::Small)))
+                    .child(minus)
+                    .child(
+                        div()
+                            .min_w(px(44.))
+                            .flex()
+                            .justify_center()
+                            .child(Label::new(value).size(LabelSize::Small)),
+                    )
+                    .child(plus)
+            };
+        let small = |id: &'static str, icon: IconName| {
+            IconButton::new(id, icon)
+                .size(px(22.))
+                .icon_size(IconSize::XSmall)
+        };
+        let button = |id: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .when(primary, |el| {
+                    el.bg(theme.colors().accent).hover(|s| s.opacity(0.9))
+                })
+                .when(!primary, |el| {
+                    el.border_1()
+                        .border_color(theme.colors().border)
+                        .hover(|s| s.bg(theme.colors().element_hover))
+                })
+                .child(
+                    Label::new(label)
+                        .size(LabelSize::Small)
+                        .when(primary, |label| label.color(Color::OnAccent)),
+                )
+        };
+        v_flex()
+            .gap_2()
+            .p_2()
+            .child(h_flex().gap_1().children(units.iter().map(|&unit| {
+                let selected = unit == custom.unit;
+                div()
+                    .id(SharedString::from(format!("default-reminder-unit-{unit:?}")))
+                    .flex_1()
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .when(selected, |el| el.bg(theme.colors().element_selected))
+                    .hover(|s| s.bg(theme.colors().element_hover))
+                    .child(Label::new(unit.label(strings)).size(LabelSize::XSmall))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(c) = this.custom_reminder.as_mut() {
+                            c.unit = unit;
+                            cx.notify();
+                        }
+                    }))
+            })))
+            .child(stepper_row(
+                strings.reminder_in_advance,
+                custom.amount.to_string(),
+                small("default-reminder-fewer", IconName::Minus)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(c) = this.custom_reminder.as_mut() {
+                            c.amount = c.amount.saturating_sub(1);
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+                small("default-reminder-more", IconName::Plus)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(c) = this.custom_reminder.as_mut() {
+                            c.amount = (c.amount + 1).min(999);
+                            cx.notify();
+                        }
+                    }))
+                    .into_any_element(),
+            ))
+            .when(!has_time, |el| {
+                el.child(stepper_row(
+                    strings.reminder_at,
+                    calendar::format_time(custom.at, strings, cx),
+                    small("default-reminder-earlier", IconName::Minus)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(c) = this.custom_reminder.as_mut() {
+                                c.at -= chrono::Duration::minutes(30);
+                                cx.notify();
+                            }
+                        }))
+                        .into_any_element(),
+                    small("default-reminder-later", IconName::Plus)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(c) = this.custom_reminder.as_mut() {
+                                c.at += chrono::Duration::minutes(30);
+                                cx.notify();
+                            }
+                        }))
+                        .into_any_element(),
+                ))
+            })
+            .child(
+                Label::new(due_picker::describe_reminder(offset, has_time, strings, cx))
+                    .size(LabelSize::XSmall)
+                    .color(Color::Muted),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        button("default-reminder-cancel", strings.cancel, false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.custom_reminder = None;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        button("default-reminder-ok", strings.ok, true).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.custom_reminder = None;
+                                this.update_keeping_menu(window, cx, move |p| {
+                                    let list = if has_time {
+                                        &mut p.task_defaults.timed_reminders
+                                    } else {
+                                        &mut p.task_defaults.all_day_reminders
+                                    };
+                                    if !list.contains(&offset) {
+                                        list.push(offset);
+                                        list.sort_unstable();
+                                        list.dedup();
+                                    }
+                                });
+                            },
+                        )),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_priority_and_tag(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {

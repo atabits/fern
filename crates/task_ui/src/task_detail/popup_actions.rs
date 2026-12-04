@@ -466,11 +466,11 @@ impl TaskDetail {
                 && let Some(task_draft) = &self.session.draft
                 && (was_timed != timed || had_date != draft.date.is_some())
             {
-                draft.reminders = task_draft
-                    .default_reminder(timed)
-                    .filter(|_| draft.date.is_some())
-                    .into_iter()
-                    .collect();
+                draft.reminders = if draft.date.is_some() {
+                    task_draft.default_reminders(timed).to_vec()
+                } else {
+                    Vec::new()
+                };
             }
             cx.notify();
         }

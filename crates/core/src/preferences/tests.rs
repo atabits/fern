@@ -43,8 +43,8 @@ fn roundtrip() -> Result<()> {
         task_defaults: TaskDefaults {
             date: Some(DefaultDate::Tomorrow),
             duration: 30,
-            timed_reminder: None,
-            all_day_reminder: Some(24 * 60),
+            timed_reminders: Vec::new(),
+            all_day_reminders: vec![24 * 60],
             priority: Priority::High,
             tag: Some("work".into()),
             add_to_bottom: true,
@@ -101,7 +101,7 @@ fn default_dates() {
     assert_eq!(DefaultDate::NextWeek.date(sunday), NaiveDate::from_ymd_opt(2026, 10, 19).unwrap());
     let monday = NaiveDate::from_ymd_opt(2026, 10, 19).unwrap();
     assert_eq!(DefaultDate::NextWeek.date(monday), NaiveDate::from_ymd_opt(2026, 10, 26).unwrap());
-    assert_eq!(TaskDefaults::default().timed_reminder, Some(0));
+    assert_eq!(TaskDefaults::default().timed_reminders, vec![0]);
 
     // Canonical next_week_date & QuickDate respect week_start.
     assert_eq!(next_week_date(sunday, Weekday::Mon), monday);
@@ -113,6 +113,30 @@ fn default_dates() {
     assert_eq!(QuickDate::Tomorrow.resolve(sunday, Weekday::Mon), Some(monday));
     assert_eq!(QuickDate::NextWeek.resolve(sunday, Weekday::Mon), Some(monday));
     assert_eq!(QuickDate::NoDate.resolve(sunday, Weekday::Mon), None);
+}
+
+#[test]
+fn default_reminders_support_multiple_custom_offsets_and_legacy_values() -> Result<()> {
+    let store = Store::open_in_memory()?;
+
+    // Legacy single integer value still loads cleanly.
+    store.set_setting(DEFAULT_TIMED_REMINDER, "5")?;
+    store.set_setting(DEFAULT_ALL_DAY_REMINDER, "none")?;
+    let loaded = store.preferences()?;
+    assert_eq!(loaded.task_defaults.timed_reminders, vec![5]);
+    assert!(loaded.task_defaults.all_day_reminders.is_empty());
+
+    // Multiple custom offsets are deduplicated and sorted on save/load.
+    let mut prefs = loaded;
+    prefs.task_defaults.timed_reminders = vec![5, 1, 2, 1, 0];
+    prefs.task_defaults.all_day_reminders = vec![1440, 0];
+    store.save_preferences(&prefs)?;
+    let reloaded = store.preferences()?;
+    assert_eq!(reloaded.task_defaults.timed_reminders, vec![0, 1, 2, 5]);
+    assert_eq!(reloaded.task_defaults.all_day_reminders, vec![0, 1440]);
+    assert_eq!(reloaded.task_defaults.reminders_for(true), &[0, 1, 2, 5]);
+    assert_eq!(reloaded.task_defaults.reminders_for(false), &[0, 1440]);
+    Ok(())
 }
 
 #[test]

@@ -261,6 +261,7 @@ pub struct SettingsWindow {
     page: Page,
     page_scroll: gpui::ScrollHandle,
     menu: Option<Menu>,
+    custom_reminder: Option<task_ui::due_picker::CustomReminder>,
     focus_handle: FocusHandle,
     closing: bool,
     drag: WindowDragState,
@@ -411,6 +412,7 @@ impl SettingsWindow {
             page: Page::default(),
             page_scroll: gpui::ScrollHandle::new(),
             menu: None,
+            custom_reminder: None,
             focus_handle: cx.focus_handle(),
             closing: false,
             drag: WindowDragState::default(),
@@ -647,6 +649,7 @@ impl SettingsWindow {
 
     fn set_menu(&mut self, menu: Option<Menu>, cx: &mut Context<Self>) {
         self.menu = menu;
+        self.custom_reminder = None;
         cx.notify();
     }
 
@@ -657,6 +660,25 @@ impl SettingsWindow {
         change: impl FnOnce(&mut Preferences),
     ) {
         self.menu = None;
+        self.custom_reminder = None;
+        self.save_preferences_change(window, cx, change);
+    }
+
+    fn update_keeping_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Preferences),
+    ) {
+        self.save_preferences_change(window, cx, change);
+    }
+
+    fn save_preferences_change(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Preferences),
+    ) {
         match self.store.update_preferences(change) {
             Ok(preferences) => {
                 self.preferences = preferences;

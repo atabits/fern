@@ -244,14 +244,7 @@ impl TodoView {
         let reminders = if due_date.is_some() || deadline.is_some() {
             match draft.reminders.as_ref().filter(|_| from_picker) {
                 Some(reminders) => reminders.clone(),
-                None => {
-                    let reminder = if due_time.is_some() {
-                        defaults.timed_reminder
-                    } else {
-                        defaults.all_day_reminder
-                    };
-                    reminder.into_iter().collect()
-                }
+                None => defaults.reminders_for(due_time.is_some()).to_vec(),
             }
         } else {
             Vec::new()
@@ -383,9 +376,9 @@ impl TodoView {
             match draft.reminders.as_ref().filter(|_| from_picker) {
                 Some(reminders) => self.store.set_reminders(task.id, reminders)?,
                 None => {
-                    let reminder = if due_time.is_some() { defaults.timed_reminder } else { defaults.all_day_reminder };
-                    if let Some(offset) = reminder {
-                        self.store.set_reminders(task.id, &[offset])?;
+                    let reminders = defaults.reminders_for(due_time.is_some());
+                    if !reminders.is_empty() {
+                        self.store.set_reminders(task.id, reminders)?;
                     }
                 }
             }
@@ -394,10 +387,8 @@ impl TodoView {
         }
         if let Some(deadline) = parsed.deadline.or(draft.deadline) {
             self.store.set_deadline(task.id, Some(deadline))?;
-            if resolved_due.is_none()
-                && let Some(offset) = defaults.all_day_reminder
-            {
-                self.store.set_reminders(task.id, &[offset])?;
+            if resolved_due.is_none() && !defaults.all_day_reminders.is_empty() {
+                self.store.set_reminders(task.id, &defaults.all_day_reminders)?;
             }
         }
 

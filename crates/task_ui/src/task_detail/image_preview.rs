@@ -53,29 +53,34 @@ fn is_svg_uri(url: &str) -> bool {
 /// Resolves a local Markdown image target (`file://...`, absolute path, or attachment-relative
 /// path) into a filesystem [`PathBuf`].
 pub(super) fn resolve_markdown_image_path(url: &str, attachments_dir: Option<&Path>) -> PathBuf {
-    let raw = strip_file_scheme(url);
+    let (raw, had_file_scheme) = strip_file_scheme(url);
     let path = PathBuf::from(raw);
-    if path.is_relative() {
+    if !had_file_scheme && path.is_relative() && !has_windows_drive_prefix(raw) {
         attachments_dir.map(|dir| dir.join(&path)).unwrap_or(path)
     } else {
         path
     }
 }
 
-fn strip_file_scheme(url: &str) -> &str {
+fn has_windows_drive_prefix(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn strip_file_scheme(url: &str) -> (&str, bool) {
     let Some(rest) = url
         .get(..7)
         .filter(|prefix| prefix.eq_ignore_ascii_case("file://"))
         .map(|_| &url[7..])
     else {
-        return url;
+        return (url, false);
     };
     // Turn `file:///C:/path` into `C:/path` while preserving Unix `file:///tmp/a.png` -> `/tmp/a.png`.
     let bytes = rest.as_bytes();
     if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
-        &rest[1..]
+        (&rest[1..], true)
     } else {
-        rest
+        (rest, true)
     }
 }
 

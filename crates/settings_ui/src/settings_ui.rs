@@ -262,6 +262,7 @@ pub struct SettingsWindow {
     page_scroll: gpui::ScrollHandle,
     menu: Option<Menu>,
     custom_reminder: Option<task_ui::due_picker::CustomReminder>,
+    custom_reminder_amount: Entity<TextInput>,
     focus_handle: FocusHandle,
     closing: bool,
     drag: WindowDragState,
@@ -404,6 +405,27 @@ impl SettingsWindow {
             this.save_subscription_form(cx);
         })
         .detach();
+        let custom_reminder_amount = cx.new(|cx| TextInput::new(Mode::SingleLine, "0", cx));
+        cx.subscribe(
+            &custom_reminder_amount,
+            |this: &mut Self, input, _: &Changed, cx| {
+                if let Some(custom) = this.custom_reminder.as_mut() {
+                    let digits: String = input
+                        .read(cx)
+                        .text()
+                        .chars()
+                        .filter(char::is_ascii_digit)
+                        .collect();
+                    if let Ok(val) = digits.parse::<u32>() {
+                        custom.amount = val.min(999);
+                    } else if digits.is_empty() {
+                        custom.amount = 0;
+                    }
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         let installed_notes = release_notes::installed(&store).map(Rc::new);
         let mut this = Self {
             store,
@@ -413,6 +435,7 @@ impl SettingsWindow {
             page_scroll: gpui::ScrollHandle::new(),
             menu: None,
             custom_reminder: None,
+            custom_reminder_amount,
             focus_handle: cx.focus_handle(),
             closing: false,
             drag: WindowDragState::default(),

@@ -8,7 +8,7 @@ use fern_core::{
     DURATIONS, DateFormat, DefaultDate, Priority, SmartList, Visibility, WEEK_STARTS,
     format_minutes,
 };
-use gpui::{Div, Entity, FontWeight, Hsla, Stateful};
+use gpui::{Div, Entity, Focusable as _, FontWeight, Hsla, Stateful};
 use task_ui::due_picker::{self, CustomReminder, ReminderUnit};
 use ui::prelude::*;
 use ui::{ConfirmDialog, Placement, PopoverAttachment, VerticalScrollbar, popover, v_scroll};
@@ -309,8 +309,14 @@ impl SettingsWindow {
                         .child(
                             ListItem::new("default-reminder-custom-open")
                                 .child(Label::new(strings.repeat_custom))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.custom_reminder = Some(CustomReminder::new(has_time));
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let custom = CustomReminder::new(has_time);
+                                    this.custom_reminder = Some(custom);
+                                    this.custom_reminder_amount.update(cx, |input, cx| {
+                                        input.set_text(custom.amount.to_string(), cx);
+                                    });
+                                    let focus = this.custom_reminder_amount.focus_handle(cx);
+                                    window.focus(&focus, cx);
                                     cx.notify();
                                 })),
                         ),
@@ -449,26 +455,58 @@ impl SettingsWindow {
                         }
                     }))
             })))
-            .child(stepper_row(
-                strings.reminder_in_advance,
-                custom.amount.to_string(),
-                small("default-reminder-fewer", IconName::Minus)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(c) = this.custom_reminder.as_mut() {
-                            c.amount = c.amount.saturating_sub(1);
-                            cx.notify();
-                        }
-                    }))
-                    .into_any_element(),
-                small("default-reminder-more", IconName::Plus)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(c) = this.custom_reminder.as_mut() {
-                            c.amount = (c.amount + 1).min(999);
-                            cx.notify();
-                        }
-                    }))
-                    .into_any_element(),
-            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Label::new(strings.reminder_in_advance).size(LabelSize::Small)),
+                    )
+                    .child(
+                        small("default-reminder-fewer", IconName::Minus).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if let Some(c) = this.custom_reminder.as_mut() {
+                                    c.amount = c.amount.saturating_sub(1);
+                                    let text = c.amount.to_string();
+                                    this.custom_reminder_amount.update(cx, |input, cx| {
+                                        input.set_text(text, cx);
+                                    });
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .w(px(52.))
+                            .h(px(24.))
+                            .px_1p5()
+                            .flex()
+                            .items_center()
+                            .rounded(px(5.))
+                            .bg(theme.colors().background)
+                            .border_1()
+                            .border_color(theme.colors().border)
+                            .text_size(px(13.))
+                            .overflow_hidden()
+                            .child(self.custom_reminder_amount.clone()),
+                    )
+                    .child(
+                        small("default-reminder-more", IconName::Plus).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                if let Some(c) = this.custom_reminder.as_mut() {
+                                    c.amount = (c.amount + 1).min(999);
+                                    let text = c.amount.to_string();
+                                    this.custom_reminder_amount.update(cx, |input, cx| {
+                                        input.set_text(text, cx);
+                                    });
+                                    cx.notify();
+                                }
+                            },
+                        )),
+                    ),
+            )
             .when(!has_time, |el| {
                 el.child(stepper_row(
                     strings.reminder_at,

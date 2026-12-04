@@ -1045,6 +1045,7 @@ impl Store {
                 )?.execute(params![&change.entity, &change.key, change.at])?;
                 applied += 1;
             }
+            self.reconcile_sync_foreign_keys()?;
             self.conn.execute_batch("DELETE FROM sync_applying;")?;
             if !conflict_relogs.is_empty() {
                 let mut relog = self
@@ -1172,6 +1173,71 @@ impl Store {
             }
         }
         Ok(preserved)
+    }
+
+    /// Reconciles any dangling foreign keys left inside the deferred-FK sync transaction
+    /// (for example when a child row arrives from another device after its parent was deleted
+    /// or renamed). Nullable pointers (`tasks.list_id`, `tasks.parent_id`, `tasks.section_id`,
+    /// `focus_sessions.task_id`) are nulled to preserve the row; non-nullable cascade children
+    /// (`task_tags`, `checklist_items`, `list_sections`, etc.) are deleted so `COMMIT` never
+    /// fails with `SQLITE_CONSTRAINT_FOREIGNKEY` (787) and stalls sync permanently.
+    fn reconcile_sync_foreign_keys(&self) -> Result<()> {
+        let mut fk_from_cols: HashMap<String, HashMap<i64, String>> = HashMap::new();
+        for _ in 0..8 {
+            let violations: Vec<(String, Option<i64>, i64)> = {
+                let mut stmt = self.conn.prepare("PRAGMA foreign_key_check")?;
+                let rows = stmt.query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                })?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            if violations.is_empty() {
+                return Ok(());
+            }
+            let mut modified = false;
+            for (table, rowid, fkid) in violations {
+                let Some(rowid) = rowid else { continue };
+                if !is_identifier(&table) {
+                    continue;
+                }
+                let cols = match fk_from_cols.get(&table) {
+                    Some(map) => map,
+                    None => {
+                        let mut stmt = self.conn.prepare(&format!("PRAGMA foreign_key_list({table})"))?;
+                        let mut map = HashMap::new();
+                        let rows = stmt.query_map([], |row| {
+                            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(3)?))
+                        })?;
+                        for item in rows {
+                            let (id, from) = item?;
+                            map.entry(id).or_insert(from);
+                        }
+                        fk_from_cols.entry(table.clone()).or_insert(map)
+                    }
+                };
+                let from_col = cols.get(&fkid).map(String::as_str);
+                let nullable_preserve = matches!(
+                    (table.as_str(), from_col),
+                    ("tasks", Some("list_id" | "parent_id" | "section_id"))
+                        | ("focus_sessions", Some("task_id"))
+                );
+                if nullable_preserve && let Some(col) = from_col && is_identifier(col) {
+                    let sql = format!("UPDATE {table} SET {col} = NULL WHERE rowid = ?1");
+                    modified |= self.conn.prepare_cached(&sql)?.execute([rowid])? > 0;
+                } else {
+                    let sql = format!("DELETE FROM {table} WHERE rowid = ?1");
+                    modified |= self.conn.prepare_cached(&sql)?.execute([rowid])? > 0;
+                }
+            }
+            if !modified {
+                break;
+            }
+        }
+        Ok(())
     }
 }
 

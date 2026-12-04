@@ -1077,3 +1077,96 @@ fn changes_since_skips_unknown_sync_log_entities_and_advances_position() -> Resu
     assert!(changes.iter().all(|c| c.entity != "notes"));
     Ok(())
 }
+
+#[test]
+fn apply_changes_reconciles_dangling_foreign_keys_instead_of_failing_787() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let missing_list = uuid::Uuid::now_v7();
+    let missing_parent = uuid::Uuid::now_v7();
+    let missing_section = uuid::Uuid::now_v7();
+    let missing_task = uuid::Uuid::now_v7();
+    let live_task = uuid::Uuid::now_v7();
+    let orphan_section = uuid::Uuid::now_v7();
+    let orphan_check = uuid::Uuid::now_v7();
+    let focus_id = uuid::Uuid::now_v7();
+
+    let mut task_row = serde_json::Map::new();
+    task_row.insert("id".into(), serde_json::json!(live_task.to_string()));
+    task_row.insert("title".into(), serde_json::json!("Surviving task"));
+    task_row.insert("created_at".into(), serde_json::json!(now));
+    task_row.insert("modified_at".into(), serde_json::json!(now));
+    task_row.insert("list_id".into(), serde_json::json!(missing_list.to_string()));
+    task_row.insert("parent_id".into(), serde_json::json!(missing_parent.to_string()));
+    task_row.insert("section_id".into(), serde_json::json!(missing_section.to_string()));
+
+    let mut orphan_tag_row = serde_json::Map::new();
+    orphan_tag_row.insert("task_id".into(), serde_json::json!(live_task.to_string()));
+    orphan_tag_row.insert("tag".into(), serde_json::json!("deleted-tag"));
+
+    let mut orphan_check_row = serde_json::Map::new();
+    orphan_check_row.insert("id".into(), serde_json::json!(orphan_check.to_string()));
+    orphan_check_row.insert("task_id".into(), serde_json::json!(missing_task.to_string()));
+    orphan_check_row.insert("title".into(), serde_json::json!("Orphan checklist item"));
+    orphan_check_row.insert("sort_order".into(), serde_json::json!(0));
+    orphan_check_row.insert("created_at".into(), serde_json::json!(now));
+
+    let mut orphan_section_row = serde_json::Map::new();
+    orphan_section_row.insert("id".into(), serde_json::json!(orphan_section.to_string()));
+    orphan_section_row.insert("list_id".into(), serde_json::json!(missing_list.to_string()));
+    orphan_section_row.insert("name".into(), serde_json::json!("Orphan section"));
+    orphan_section_row.insert("sort_order".into(), serde_json::json!(0));
+    orphan_section_row.insert("created_at".into(), serde_json::json!(now));
+
+    let mut focus_row = serde_json::Map::new();
+    focus_row.insert("id".into(), serde_json::json!(focus_id.to_string()));
+    focus_row.insert("task_id".into(), serde_json::json!(missing_task.to_string()));
+    focus_row.insert("title".into(), serde_json::json!("Deleted task"));
+    focus_row.insert("started_at".into(), serde_json::json!(now));
+    focus_row.insert("ended_at".into(), serde_json::json!(now + 1_500_000));
+    focus_row.insert("duration_secs".into(), serde_json::json!(1500));
+
+    let changes = vec![
+        Change { entity: "tasks".into(), key: live_task.to_string(), at: now, row: Some(task_row) },
+        Change {
+            entity: "task_tags".into(),
+            key: format!("{live_task}\u{1f}deleted-tag"),
+            at: now,
+            row: Some(orphan_tag_row),
+        },
+        Change { entity: "checklist_items".into(), key: orphan_check.to_string(), at: now, row: Some(orphan_check_row) },
+        Change { entity: "list_sections".into(), key: orphan_section.to_string(), at: now, row: Some(orphan_section_row) },
+        Change { entity: "focus_sessions".into(), key: focus_id.to_string(), at: now, row: Some(focus_row) },
+    ];
+
+    let outcome = store.finish_paginated_sync_with_key(0, 42, &changes, &[], None)?;
+    assert_eq!(outcome.applied, 5);
+    assert_eq!(store.sync_seen_position()?, 42);
+
+    // Surviving task was preserved with its dangling nullable FKs nulled out.
+    let task = store.task(live_task)?.expect("task should survive FK reconciliation");
+    assert_eq!(task.list_id, None);
+    assert_eq!(task.parent_id, None);
+    assert_eq!(task.section_id, None);
+    assert!(task.tags.is_empty());
+
+    // Focus session survived with its dangling task_id nulled out.
+    let sessions = store.focus_sessions()?;
+    let session = sessions.iter().find(|s| s.id == focus_id).expect("focus session preserved");
+    assert_eq!(session.task_id, None);
+
+    // Non-nullable cascade orphans were dropped cleanly.
+    let orphan_check_count: i64 = store.conn.query_row(
+        "SELECT COUNT(*) FROM checklist_items WHERE id = ?1",
+        [orphan_check.to_string()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(orphan_check_count, 0);
+    let orphan_section_count: i64 = store.conn.query_row(
+        "SELECT COUNT(*) FROM list_sections WHERE id = ?1",
+        [orphan_section.to_string()],
+        |r| r.get(0),
+    )?;
+    assert_eq!(orphan_section_count, 0);
+    Ok(())
+}

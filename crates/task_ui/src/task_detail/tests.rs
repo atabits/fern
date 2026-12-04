@@ -563,3 +563,129 @@ fn text_edits_debounce_coalesce_and_flush_on_task_switch(cx: &mut gpui::TestAppC
     assert_eq!(store.task(second.id).unwrap().unwrap().notes, "hello");
     assert_eq!(flushed_ids.borrow().as_slice(), &[first.id, second.id]);
 }
+
+#[gpui::test]
+fn project_and_tag_pickers_display_collapsible_hierarchy_and_search_paths(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let work = store.create_list("Work").unwrap();
+    let backend = store
+        .add_list(&fern_core::ListDraft {
+            name: "Backend".into(),
+            parent_id: Some(work.id),
+            ..Default::default()
+        })
+        .unwrap();
+    store.add_tag("1", Some("#e15b64"), None).unwrap();
+    store.add_tag("11", Some("#4a90e2"), Some("1")).unwrap();
+    let task = store.add_task("Hierarchy task").unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store.clone(), window, cx);
+        detail.set_lists(store.lists().unwrap());
+        detail.show(Some(task.clone()), cx);
+        detail
+    });
+    cx.simulate_resize(gpui::size(px(460.), px(760.)));
+    cx.run_until_parked();
+
+    // 1. Project picker shows Work -> Backend, folds Backend via chevron, and search still finds it.
+    cx.update(|window, cx| {
+        view.update(cx, |detail, cx| detail.open_popup_from_ui(Popup::List, window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let backend_sel: &'static str = format!("move-to-{}", backend.id).leak();
+    let fold_proj_sel: &'static str = format!("project-picker-fold-{}", work.id).leak();
+    assert!(cx.debug_bounds(backend_sel).is_some(), "subproject visible before fold");
+    let fold_btn = cx.debug_bounds(fold_proj_sel).expect("parent project fold chevron").center();
+    cx.simulate_click(fold_btn, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(backend_sel).is_none(), "subproject hidden when parent folded");
+
+    cx.update(|_, cx| {
+        view.update(cx, |detail, cx| {
+            if let Some(search) = detail.list_search.as_ref() {
+                search.update(cx, |input, cx| input.set_text("Work / Back", cx));
+            }
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(backend_sel).is_some(), "filtering by Parent / Child finds folded subproject");
+
+    // 2. Tag picker shows 1 -> 11, folds 11 via chevron, search finds 11, and OK saves tag.
+    cx.update(|window, cx| {
+        view.update(cx, |detail, cx| detail.open_tags(Popup::Tags, window, cx));
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tag-option-1").is_some());
+    assert!(cx.debug_bounds("tag-option-11").is_some());
+    let fold_tag = cx.debug_bounds("tag-picker-fold-1").expect("parent tag fold chevron").center();
+    cx.simulate_click(fold_tag, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tag-option-11").is_none(), "child tag hidden when parent tag folded");
+
+    cx.update(|_, cx| {
+        view.update(cx, |detail, cx| {
+            detail.tag_input.update(cx, |input, cx| input.set_text("1 / 11", cx));
+        });
+    });
+    cx.run_until_parked();
+    let child_tag_row = cx.debug_bounds("tag-option-11").expect("search finds folded child tag").center();
+    cx.simulate_click(child_tag_row, gpui::Modifiers::default());
+    cx.run_until_parked();
+    let ok_btn = cx.debug_bounds("task-tags-ok").expect("tag picker OK button").center();
+    cx.simulate_click(ok_btn, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(store.task(task.id).unwrap().unwrap().tags, vec!["11".to_owned()]);
+}
+
+#[gpui::test]
+fn multi_day_due_badge_not_overdue_when_today_is_within_range(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+    let active = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "In range".into(),
+                due_date: Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap()),
+                end_date: Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 4).unwrap()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    let ended = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Past range".into(),
+                due_date: Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap()),
+                end_date: Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap()),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TaskDetail::new(store.clone(), window, cx));
+    cx.update(|_, cx| {
+        let detail = view.read(cx);
+        let active_badge = detail.due_badge(&active, active.kind, false, today, Color::Muted, cx);
+        assert_eq!(active_badge.text.as_ref(), "Dec 1 - Dec 4");
+        assert_eq!(active_badge.color, Color::Accent);
+
+        let ended_badge = detail.due_badge(&ended, ended.kind, false, today, Color::Muted, cx);
+        assert_eq!(ended_badge.text.as_ref(), "Dec 1 - Dec 2, 1d overdue");
+        assert_eq!(ended_badge.color, Color::Error);
+    });
+}

@@ -239,3 +239,21 @@ pub fn connect(
     })
     .detach();
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_monochrome_tray_icons_decode_to_valid_hicons() {
+        for light_taskbar in [false, true] {
+            let (hicon, owned) = platform::load_tray_icon_for_test(light_taskbar)
+                .expect("monochrome PNG must produce a valid Win32 HICON");
+            assert!(!hicon.is_invalid());
+            assert!(owned.is_some());
+            let mut slot = owned;
+            platform::destroy_owned_icon_for_test(&mut slot);
+            assert!(slot.is_none());
+        }
+    }
+}

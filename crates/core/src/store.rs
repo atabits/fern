@@ -389,17 +389,17 @@ impl Store {
                         .is_some_and(|at| at.with_timezone(&chrono::Local).date_naive() == today);
                     match view {
                         View::Today => {
-                            return task.due_date == Some(today)
+                            return task.occurs_on(today)
                                 || task.deadline == Some(today)
                                 || completed_today;
                         }
                         View::Tomorrow => {
                             let tomorrow = today + Duration::days(1);
-                            return task.due_date == Some(tomorrow)
+                            return task.occurs_on(tomorrow)
                                 || (task.due_date.is_none() && task.deadline == Some(tomorrow));
                         }
                         View::Next7Days => {
-                            return task.due_date.is_some_and(|d| d >= today && d < today + Duration::days(7))
+                            return task.overlaps_range(today, today + Duration::days(6))
                                 || task.deadline.is_some_and(|d| d >= today && d < today + Duration::days(7))
                                 || task.horizon.is_some_and(|h| {
                                     matches!(h, Horizon::Week { .. }) && h == Horizon::current_week(today)
@@ -442,7 +442,7 @@ impl Store {
             if in_today {
                 counts.today += 1;
             }
-            let in_tomorrow = task.due_date == Some(tomorrow)
+            let in_tomorrow = task.occurs_on(tomorrow)
                 || (task.due_date.is_none() && task.deadline == Some(tomorrow));
             if in_tomorrow {
                 counts.tomorrow += 1;
@@ -598,7 +598,7 @@ fn matches_view(task: &Task, view: &View, today: NaiveDate) -> bool {
         View::Tomorrow => {
             let tomorrow = today + Duration::days(1);
             !task.is_completed()
-                && (task.due_date == Some(tomorrow)
+                && (task.occurs_on(tomorrow)
                     || (task.due_date.is_none() && task.deadline == Some(tomorrow)))
         }
         View::Next7Days => {
@@ -615,7 +615,7 @@ fn matches_view(task: &Task, view: &View, today: NaiveDate) -> bool {
         View::Tag(tag) => task.tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase()),
         // Filters are matched in `Store::tasks_in`, which knows their conditions.
         View::Filter(_) | View::Summary => false,
-        View::Day(day) => task.due_date == Some(*day) || task.deadline == Some(*day),
+        View::Day(day) => task.occurs_on(*day) || task.deadline == Some(*day),
         View::Search(query) => {
             let query = query.trim().to_lowercase();
             !query.is_empty()

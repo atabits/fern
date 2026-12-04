@@ -404,13 +404,10 @@ impl TaskDetail {
                 let deadline_badge = task_rows::deadline_badge_with(subtask, today, countdown_dates, done, strings);
                 let merge_same_day = subtask.due_date.is_some()
                     && subtask.due_date == subtask.deadline
+                    && subtask.end_date.is_none_or(|e| Some(e) == subtask.due_date)
                     && subtask.due_time.is_none();
                 let due = (!merge_same_day)
-                    .then(|| {
-                        subtask
-                            .due_date
-                            .map(|date| task_rows::row_due_label(date, subtask.due_time, today, strings, countdown_dates, cx))
-                    })
+                    .then(|| task_rows::task_row_due_label(subtask, today, strings, countdown_dates, cx))
                     .flatten();
                 let due_tone = task_rows::overdue_due_tone(subtask, today);
                 let checkbox_id = SharedString::from(format!("subtask-checkbox-{id}"));

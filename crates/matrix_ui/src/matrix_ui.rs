@@ -815,9 +815,16 @@ impl MatrixView {
             return;
         };
         let today = Local::now().date_naive();
-        let archived = fern_core::ListTree::build(&self.lists).effectively_archived_ids();
+        let list_tree = fern_core::ListTree::build(&self.lists);
+        let archived = list_tree.effectively_archived_ids();
         let available_lists: Vec<Id> = self.lists.iter().filter(|l| !archived.contains(&l.id)).map(|l| l.id).collect();
-        match self.rules[quadrant].drop_changes(&task, today, &available_lists, &self.tag_families) {
+        match self.rules[quadrant].drop_changes_with_context(
+            &task,
+            today,
+            &available_lists,
+            &self.tag_families,
+            Some(&list_tree),
+        ) {
             DropOutcome::AlreadyMatches => {
                 if !task.is_completed() {
                     self.notice = Some(MatrixNotice::AlreadyInQuadrant);
@@ -843,8 +850,11 @@ impl MatrixView {
                     ok = false;
                 }
                 if let Some(due_date) = patch.due_date {
-                    let due_time = due_date.and(task.due_time);
-                    if let Err(err) = self.store.set_due(id, due_date, due_time) {
+                    let result = match due_date {
+                        Some(target_date) => self.store.move_dates(id, target_date),
+                        None => self.store.set_due(id, None, None),
+                    };
+                    if let Err(err) = result {
                         desktop_common::logging::log_error("matrix_ui", format!("failed to change due date: {err:#}"));
                         ok = false;
                     }

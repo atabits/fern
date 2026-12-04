@@ -1,5 +1,6 @@
 //! The task details panel on the right, modeled on TickTick's.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -126,6 +127,10 @@ pub struct TaskDetail {
     /// whose sections show in the side menu.
     list_search: Option<Entity<TextInput>>,
     list_submenu: Option<Option<Id>>,
+    /// Collapsed parent projects inside the task's project picker popup.
+    collapsed_list_picker: HashSet<Id>,
+    /// Collapsed parent tags (lowercased) inside the task's tag picker popup.
+    collapsed_tag_picker: HashSet<String>,
     /// The checklist is shown when it has items or the user asked to start one.
     show_checklist: bool,
     /// Shown as a task card (the calendar's or the board's), framed by the card instead of a
@@ -319,6 +324,8 @@ impl TaskDetail {
             link_search: None,
             list_search: None,
             list_submenu: None,
+            collapsed_list_picker: HashSet::new(),
+            collapsed_tag_picker: HashSet::new(),
             show_checklist: false,
             card: false,
             top_inset: false,

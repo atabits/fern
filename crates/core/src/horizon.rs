@@ -368,14 +368,15 @@ pub fn horizons_day_partition<'a>(
         if !is_visible_in_horizons(task, &hidden) {
             continue;
         }
-        let Some(effective_day) = task.due_date.or(task.start_date) else {
+        let Some(start) = task.due_date.or(task.start_date) else {
             continue;
         };
-        if effective_day == day {
+        let end = task.due_date.map_or(start, |d| task.end_date.unwrap_or(d).max(d));
+        if start <= day && day <= end {
             if include_completed || !task.is_completed() {
                 for_day.push(task);
             }
-        } else if collect_overdue && !task.is_completed() && effective_day < today {
+        } else if collect_overdue && !task.is_completed() && end < today {
             overdue.push(task);
         }
     }

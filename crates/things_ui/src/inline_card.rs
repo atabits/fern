@@ -10,7 +10,7 @@ use fern_core::{Id, List, ListFolder, ScheduleBucket, Tag, Task};
 use fern_i18n::Strings;
 use gpui::{AnyElement, Context, Entity, FontWeight, Hsla, Subscription, Window, div, px};
 use task_ui::drag::DraggedTask;
-use task_ui::{lists_panel, task_rows};
+use task_ui::{tag_picker, task_rows};
 use ui::prelude::*;
 use ui::{
     Button, ButtonSize, ButtonVariant, Checkbox, Chip, Divider, Icon, IconButton, IconName,
@@ -177,8 +177,7 @@ pub fn render_collapsed_row<V: 'static>(
         })
         .flatten();
 
-    let due_chip = task.due_date.map(|due| {
-        let (label, overdue) = task_rows::due_label(due, task.due_time, props.today, strings, cx);
+    let due_chip = task_rows::task_row_due_label(task, props.today, strings, false, cx).map(|(label, overdue)| {
         let overdue = overdue && !closed;
         let fg = if overdue { Color::Error } else { Color::Muted };
         let bg = if overdue { error_soft } else { element_hover };
@@ -434,13 +433,11 @@ pub fn render_expanded_card<V: 'static>(
         }
     };
 
-    let (deadline_label, deadline_overdue) = match task.due_date {
-        Some(d) => {
-            let (lbl, over) = task_rows::due_label(d, task.due_time, props.today, strings, cx);
-            (lbl, over && !closed)
-        }
-        None => (strings.things_deadline.to_owned(), false),
-    };
+    let (deadline_label, deadline_overdue) =
+        match task_rows::task_row_due_label(task, props.today, strings, false, cx) {
+            Some((lbl, over)) => (lbl, over && !closed),
+            None => (strings.things_deadline.to_owned(), false),
+        };
 
     let project_label = task
         .list_id
@@ -496,29 +493,33 @@ pub fn render_expanded_card<V: 'static>(
         .collect();
 
     let tags_popover = (state.active_popover == Some(CardPopover::Tags)).then(|| {
-        let query = state.tag_input.read(cx).text().trim().to_lowercase();
+        let query = state.tag_input.read(cx).text().trim().to_owned();
+        let filtering = !query.is_empty();
         let close_pop = act_close_pop.clone();
         let open_dialog = on_action.clone();
-        let tag_items: Vec<AnyElement> = props
-            .all_tags
-            .iter()
-            .filter(|t| query.is_empty() || t.name.to_lowercase().contains(&query))
-            .map(|tag| {
-                let name = tag.name.clone();
+        let options = if filtering {
+            tag_picker::filter_tag_options(props.all_tags, &[], &query)
+        } else {
+            tag_picker::ordered_tag_options(props.all_tags, &[], &std::collections::HashSet::new())
+        };
+        let tag_items: Vec<AnyElement> = options
+            .into_iter()
+            .map(|opt| {
+                let name = opt.name.clone();
                 let name_lower = name.to_lowercase();
                 let assigned = task.tags.iter().any(|t| t.to_lowercase() == name_lower);
-                let dot = lists_panel::color(tag.color.as_deref(), cx);
                 let toggle_act = on_action.clone();
                 ListItem::new(SharedString::from(format!("card-tag-opt-{name}")))
                     .height(px(28.))
                     .toggle_state(assigned)
-                    .start_slot(div().size(px(8.)).rounded_full().bg(dot))
-                    .child(
-                        Label::new(name.clone())
-                            .size(LabelSize::Small)
-                            .color(if assigned { Color::Accent } else { Color::Default })
-                            .truncate(),
-                    )
+                    .child(tag_picker::tag_option_label(
+                        &opt,
+                        assigned,
+                        filtering,
+                        IconSize::XSmall,
+                        LabelSize::Small,
+                        cx,
+                    ))
                     .when(assigned, |el| {
                         el.end_slot(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Accent))
                     })

@@ -1958,3 +1958,282 @@ fn week_toolbar_title_spans_cross_month_and_cross_year_ranges(cx: &mut TestAppCo
         });
     });
 }
+
+#[gpui::test]
+fn multi_day_task_renders_as_continuous_spanning_bar_in_month_and_week_views(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let tue = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    let wed = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+    let thu = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+
+    let sprint = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Sprint".into(),
+                due_date: Some(tue),
+                end_date: Some(thu),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    let standup = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Standup".into(),
+                due_date: Some(wed),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        let prefs = fern_core::Preferences {
+            week_start: chrono::Weekday::Mon,
+            ..Default::default()
+        };
+        desktop_common::ActivePreferences::sync_from_preferences(&prefs, false, cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut cal = CalendarView::new(store.clone(), window, cx);
+        cal.anchor = wed;
+        cal.month = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        cal.reload(cx);
+        cal
+    });
+    cx.simulate_resize(size(px(1200.), px(760.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    let sprint_sel: &'static str = format!("calendar-task-{}", sprint.id).leak();
+    let standup_sel: &'static str = format!("calendar-task-{}", standup.id).leak();
+
+    // 1. Month view: Sprint spans across 3 day columns continuously, Standup sits neatly below it.
+    let wed_cell = cx.debug_bounds("calendar-day-2026-12-02").expect("Wed cell");
+    let sprint_bar = cx.debug_bounds(sprint_sel).expect("Sprint spanning bar in month view");
+    let standup_bar = cx.debug_bounds(standup_sel).expect("Standup single-day bar in month view");
+    assert!(
+        sprint_bar.size.width > wed_cell.size.width * 2.5,
+        "3-day task must render as one continuous bar spanning 3 columns: bar={sprint_bar:?}, cell={wed_cell:?}"
+    );
+    assert!(
+        standup_bar.top() >= sprint_bar.bottom(),
+        "single-day task on Wed must sit cleanly below spanning bar without overlap: sprint={sprint_bar:?}, standup={standup_bar:?}"
+    );
+
+    // 2. Week view all-day strip: Sprint ALSO renders as one continuous 3-column bar.
+    cx.update(|_, cx| view.update(cx, |cal, cx| cal.set_mode(CalendarMode::Week, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let week_wed = cx.debug_bounds("week-allday-2026-12-02").expect("Week Wed all-day col");
+    let week_sprint = cx.debug_bounds(sprint_sel).expect("Sprint spanning bar in week view");
+    let week_standup = cx.debug_bounds(standup_sel).expect("Standup bar in week view");
+    assert!(
+        week_sprint.size.width > week_wed.size.width * 2.5,
+        "3-day all-day task must span continuously in week view: bar={week_sprint:?}, col={week_wed:?}"
+    );
+    assert!(
+        week_standup.top() >= week_sprint.bottom(),
+        "single-day all-day task must sit below spanning bar in week view: sprint={week_sprint:?}, standup={week_standup:?}"
+    );
+}
+
+#[gpui::test]
+fn spanning_bar_interactions_click_checkbox_drag_drop_and_resize(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let tue = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    let wed = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+    let thu = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+    let fri = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+
+    let sprint = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Sprint".into(),
+                due_date: Some(tue),
+                end_date: Some(thu),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    let standup = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Standup".into(),
+                due_date: Some(wed),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        let prefs = fern_core::Preferences {
+            week_start: chrono::Weekday::Mon,
+            ..Default::default()
+        };
+        desktop_common::ActivePreferences::sync_from_preferences(&prefs, false, cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut cal = CalendarView::new(store.clone(), window, cx);
+        cal.anchor = wed;
+        cal.month = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        cal.reload(cx);
+        cal
+    });
+    cx.simulate_resize(size(px(1200.), px(760.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    let sprint_sel: &'static str = format!("calendar-task-{}", sprint.id).leak();
+    let sprint_cb_sel: &'static str = format!("calendar-task-checkbox-{}", sprint.id).leak();
+    let standup_sel: &'static str = format!("calendar-task-{}", standup.id).leak();
+    let modifiers = Modifiers::default();
+
+    // 1. Clicking the middle of the spanning bar (over Wednesday) must open the task card
+    //    and MUST NOT open Wednesday's new-task editor underneath!
+    let sprint_bar = cx.debug_bounds(sprint_sel).expect("Sprint bar");
+    cx.simulate_mouse_move(sprint_bar.center(), None, modifiers);
+    cx.simulate_click(sprint_bar.center(), modifiers);
+    cx.run_until_parked();
+    view.read_with(cx, |cal, _| {
+        assert_eq!(cal.card, Some((sprint.id, tue)), "clicking spanning bar should open its task card");
+        assert!(cal.task_editor.is_none(), "clicking spanning bar MUST NOT also open day task editor underneath");
+    });
+
+    // Close card before next step.
+    cx.update(|_, cx| view.update(cx, |cal, cx| cal.close_card(cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    // 2. Dragging Standup (Wed) onto the Thursday third of Sprint's spanning bar must move Standup to Thu
+    //    and MUST trigger exactly one drop (no double-drop to underlying day cell)!
+    let version_before_drop = cx.update(|_, cx| desktop_common::data_version::DataVersion::snapshot(cx)[0]);
+    let standup_bar = cx.debug_bounds(standup_sel).expect("Standup bar");
+    let thu_cell = cx.debug_bounds("calendar-day-2026-12-03").expect("Thu cell");
+    let sprint_bar = cx.debug_bounds(sprint_sel).expect("Sprint bar");
+    let drop_on_sprint_thu = point(thu_cell.center().x, sprint_bar.center().y);
+    cx.simulate_mouse_move(standup_bar.center(), None, modifiers);
+    cx.simulate_mouse_down(standup_bar.center(), MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(point(standup_bar.center().x + px(8.), standup_bar.center().y), Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_move(drop_on_sprint_thu, Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_up(drop_on_sprint_thu, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+    let version_after_drop = cx.update(|_, cx| desktop_common::data_version::DataVersion::snapshot(cx)[0]);
+    assert_eq!(
+        store.task(standup.id).unwrap().unwrap().due_date,
+        Some(thu),
+        "dropping task onto the Thu column of a Tue..Thu spanning bar must schedule it on Thu"
+    );
+    assert_eq!(
+        version_after_drop,
+        version_before_drop + 1,
+        "dropping onto spanning bar must dispatch drop ONCE, not double-fire into underlying day cell"
+    );
+
+    // 3. Dragging the right resize handle of Sprint (Tue..Thu) to Friday must extend end_date to Fri!
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let sprint_bar = cx.debug_bounds(sprint_sel).expect("Sprint bar");
+    let fri_cell = cx.debug_bounds("calendar-day-2026-12-04").expect("Fri cell");
+    let right_handle = point(sprint_bar.right() - px(2.), sprint_bar.center().y);
+    let fri_target = point(fri_cell.center().x, sprint_bar.center().y);
+    cx.simulate_mouse_move(right_handle, None, modifiers);
+    cx.simulate_mouse_down(right_handle, MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(point(right_handle.x + px(8.), right_handle.y), Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_move(fri_target, Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_up(fri_target, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+    let resized = store.task(sprint.id).unwrap().unwrap();
+    assert_eq!(resized.due_date, Some(tue), "resizing end edge keeps start date");
+    assert_eq!(resized.end_date, Some(fri), "resizing end edge to Fri must set end_date = Fri");
+
+    // 4. Clicking checkbox on the spanning bar must complete Sprint and MUST NOT open card or task_editor!
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let cb = cx.debug_bounds(sprint_cb_sel).expect("Sprint checkbox");
+    cx.simulate_mouse_move(cb.center(), None, modifiers);
+    cx.simulate_click(cb.center(), modifiers);
+    cx.run_until_parked();
+    assert!(store.task(sprint.id).unwrap().unwrap().is_completed(), "clicking checkbox completes task");
+    view.read_with(cx, |cal, _| {
+        assert!(cal.card.is_none(), "clicking checkbox must not open card");
+        assert!(cal.task_editor.is_none(), "clicking checkbox must not open day task editor");
+    });
+
+    // 5. Week view all-day strip: drag Standup (currently Thu) onto Tuesday third of Sprint's spanning bar!
+    store.complete(sprint.id, false).unwrap();
+    cx.update(|_, cx| view.update(cx, |cal, cx| {
+        cal.reload(cx);
+        cal.set_mode(CalendarMode::Week, cx);
+    }));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let week_v_before = cx.update(|_, cx| desktop_common::data_version::DataVersion::snapshot(cx)[0]);
+    let standup_bar = cx.debug_bounds(standup_sel).expect("Standup bar in week view");
+    let week_tue = cx.debug_bounds("week-allday-2026-12-01").expect("Week Tue col");
+    let week_sprint = cx.debug_bounds(sprint_sel).expect("Week Sprint bar");
+    let drop_on_week_tue = point(week_tue.center().x, week_sprint.center().y);
+    cx.simulate_mouse_move(standup_bar.center(), None, modifiers);
+    cx.simulate_mouse_down(standup_bar.center(), MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(point(standup_bar.center().x - px(8.), standup_bar.center().y), Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_move(drop_on_week_tue, Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_up(drop_on_week_tue, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+    let week_v_after = cx.update(|_, cx| desktop_common::data_version::DataVersion::snapshot(cx)[0]);
+    assert_eq!(
+        store.task(standup.id).unwrap().unwrap().due_date,
+        Some(tue),
+        "dropping task onto Tue column of Week spanning bar must move it to Tue"
+    );
+    assert_eq!(
+        week_v_after,
+        week_v_before + 1,
+        "dropping onto Week spanning bar must dispatch drop once"
+    );
+
+    // 6. Dragging the spanning bar itself (Sprint Tue..Fri) onto Wed shifts the entire 4-day span to Wed..Sat!
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let week_wed = cx.debug_bounds("week-allday-2026-12-02").expect("Week Wed col");
+    let week_sprint = cx.debug_bounds(sprint_sel).expect("Week Sprint bar");
+    let sat = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+    let grab = week_sprint.center();
+    let drop_wed = point(week_wed.center().x, week_wed.bottom() - px(4.));
+    cx.simulate_mouse_move(grab, None, modifiers);
+    cx.simulate_mouse_down(grab, MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(point(grab.x + px(8.), grab.y), Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_move(drop_wed, Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_up(drop_wed, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+    let shifted = store.task(sprint.id).unwrap().unwrap();
+    assert_eq!(shifted.due_date, Some(wed));
+    assert_eq!(shifted.end_date, Some(sat));
+}

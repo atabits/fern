@@ -193,7 +193,7 @@ impl DateRule {
         // Exclude past-dated notes from date predicates unless a Note type clause is present.
         // Undated notes can still match No Date.
         if task.kind == Kind::Note
-            && task.due_date.is_some_and(|d| d < today)
+            && task.effective_end_date().is_some_and(|d| d < today)
             && (matches!(
                 self,
                 Self::NoDate

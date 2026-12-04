@@ -721,18 +721,24 @@ impl Store {
         self.in_tx(|| {
             let task = self.task(id)?.context("task not found")?;
             let end = match (task.due_date, task.end_date) {
-                (Some(start), Some(end)) => Some(
+                (Some(start), Some(end)) if end >= start => Some(
                     end.checked_add_signed(date - start).context("task duration is outside the calendar")?,
                 ),
                 _ => None,
             };
+            let end_time = if end.is_some() {
+                task.end_time
+            } else {
+                task.end_time
+                    .filter(|et| task.due_date.is_some() && task.due_time.is_some_and(|st| *et > st))
+            };
             self.conn.execute(
-                "UPDATE tasks SET due_date = ?2, end_date = ?3, end_time = ?4, horizon = NULL WHERE id = ?1",
+                "UPDATE tasks SET due_date = ?2, end_date = ?3, end_time = ?4, snoozed_until = NULL, horizon = NULL WHERE id = ?1",
                 params![
                     id.to_string(),
                     date.format(DATE_FORMAT).to_string(),
                     end.map(|date| date.format(DATE_FORMAT).to_string()),
-                    end.and(task.end_time).map(|time| time.format(TIME_FORMAT).to_string()),
+                    end_time.map(|time| time.format(TIME_FORMAT).to_string()),
                 ],
             )?;
             Ok(())
@@ -751,7 +757,7 @@ impl Store {
                 task.end_time.filter(|et| task.due_time.is_none_or(|st| *et > st))
             };
             self.conn.execute(
-                "UPDATE tasks SET due_date = ?2, end_date = ?3, end_time = ?4, horizon = NULL WHERE id = ?1",
+                "UPDATE tasks SET due_date = ?2, end_date = ?3, end_time = ?4, snoozed_until = NULL, horizon = NULL WHERE id = ?1",
                 params![
                     id.to_string(),
                     start.format(DATE_FORMAT).to_string(),
@@ -780,7 +786,7 @@ impl Store {
                 end
             };
             self.conn.execute(
-                "UPDATE tasks SET due_date = ?2, due_time = ?3, end_date = ?4, end_time = ?5, horizon = NULL WHERE id = ?1",
+                "UPDATE tasks SET due_date = ?2, due_time = ?3, end_date = ?4, end_time = ?5, snoozed_until = NULL, horizon = NULL WHERE id = ?1",
                 params![
                     id.to_string(),
                     date.format(DATE_FORMAT).to_string(),
@@ -832,7 +838,7 @@ impl Store {
             )?;
         } else {
             self.conn.execute(
-                "UPDATE tasks SET due_date = ?2, due_time = ?3, snoozed_until = NULL WHERE id = ?1",
+                "UPDATE tasks SET due_date = ?2, due_time = ?3, end_date = NULL, end_time = NULL, snoozed_until = NULL WHERE id = ?1",
                 params![id.to_string(), date_str, time_str],
             )?;
         }
@@ -890,32 +896,58 @@ impl Store {
         let day_str = day.format(DATE_FORMAT).to_string();
         self.in_tx(|| {
             let mut select = self.conn.prepare_cached(
-                "SELECT due_date, end_date FROM tasks
+                "SELECT due_date, end_date, due_time, end_time FROM tasks
                  WHERE id = ?1 AND deleted_at IS NULL AND completed_at IS NULL AND wont_do_at IS NULL",
             )?;
             let mut update = self.conn.prepare_cached(
                 "UPDATE tasks
-                 SET due_date = ?2, end_date = ?3, horizon = NULL, snoozed_until = NULL
+                 SET due_date = ?2, end_date = ?3, end_time = ?4, horizon = NULL, snoozed_until = NULL
                  WHERE id = ?1 AND deleted_at IS NULL AND completed_at IS NULL AND wont_do_at IS NULL",
             )?;
+            struct RolloverRow {
+                due_date: Option<String>,
+                end_date: Option<String>,
+                due_time: Option<String>,
+                end_time: Option<String>,
+            }
             for &id in ids {
                 let id_str = id.to_string();
-                let Some((old_due_str, old_end_str)): Option<(Option<String>, Option<String>)> = select
-                    .query_row([&id_str], |row| Ok((row.get(0)?, row.get(1)?)))
+                let Some(row) = select
+                    .query_row([&id_str], |row| {
+                        Ok(RolloverRow {
+                            due_date: row.get(0)?,
+                            end_date: row.get(1)?,
+                            due_time: row.get(2)?,
+                            end_time: row.get(3)?,
+                        })
+                    })
                     .optional()?
                 else {
                     continue;
                 };
-                let old_due = old_due_str.and_then(|s| NaiveDate::parse_from_str(&s, DATE_FORMAT).ok());
-                let old_end = old_end_str.and_then(|s| NaiveDate::parse_from_str(&s, DATE_FORMAT).ok());
+                let old_due = row.due_date.and_then(|s| NaiveDate::parse_from_str(&s, DATE_FORMAT).ok());
+                let old_end = row.end_date.and_then(|s| NaiveDate::parse_from_str(&s, DATE_FORMAT).ok());
+                let due_time = row.due_time.and_then(|s| NaiveTime::parse_from_str(&s, TIME_FORMAT).ok());
+                let end_time = row.end_time.and_then(|s| NaiveTime::parse_from_str(&s, TIME_FORMAT).ok());
                 let next_end = match (old_due, old_end) {
-                    (Some(old_due), Some(old_end)) => old_end
-                        .checked_add_signed(day - old_due)
-                        .map(|d| d.format(DATE_FORMAT).to_string()),
-                    (_, Some(old_end)) => Some(old_end.format(DATE_FORMAT).to_string()),
+                    (Some(old_due), Some(old_end)) if old_end >= old_due => Some(
+                        old_end
+                            .checked_add_signed(day - old_due)
+                            .context("task duration is outside the calendar")?,
+                    ),
                     _ => None,
                 };
-                update.execute(params![&id_str, &day_str, next_end])?;
+                let next_end_time = if next_end.is_some() {
+                    end_time
+                } else {
+                    end_time.filter(|et| old_due.is_some() && due_time.is_some_and(|st| *et > st))
+                };
+                update.execute(params![
+                    &id_str,
+                    &day_str,
+                    next_end.map(|d| d.format(DATE_FORMAT).to_string()),
+                    next_end_time.map(|t| t.format(TIME_FORMAT).to_string()),
+                ])?;
             }
             Ok(())
         })

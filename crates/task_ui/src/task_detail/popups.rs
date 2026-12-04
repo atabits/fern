@@ -556,13 +556,25 @@ impl TaskDetail {
         let submenu_bounds = Rc::new(Cell::new(None::<gpui::Bounds<Pixels>>));
         let outside_submenu = submenu_bounds.clone();
         let filtering = !query.trim().is_empty();
-        let options = crate::project_picker::active_project_options(&self.session.lists, None);
-        let filtered_projects = crate::project_picker::filter_project_options(&options, &query);
+        let all_options = crate::project_picker::active_project_options(&self.session.lists, None);
+        let any_nested = all_options.iter().any(|opt| opt.has_children);
+        let visible_projects: Vec<crate::project_picker::ProjectOption> = if filtering {
+            crate::project_picker::filter_project_options(&all_options, &query)
+                .into_iter()
+                .cloned()
+                .collect()
+        } else {
+            crate::project_picker::active_project_options_with_collapsed(
+                &self.session.lists,
+                None,
+                &self.collapsed_list_picker,
+            )
+        };
         let show_inbox = list_matches(strings.inbox, &query);
         let rows: Vec<(Option<Id>, Option<crate::project_picker::ProjectOption>)> = show_inbox
             .then_some((None, None))
             .into_iter()
-            .chain(filtered_projects.into_iter().map(|opt| (Some(opt.id), Some(opt.clone()))))
+            .chain(visible_projects.into_iter().map(|opt| (Some(opt.id), Some(opt))))
             .collect();
         popover(cx)
             .debug_selector(|| "task-list-popup".into())
@@ -615,16 +627,49 @@ impl TaskDetail {
                             None => ListItem::new("row")
                                 .height(px(33.))
                                 .toggle_state(open)
-                                .start_slot(Icon::new(IconName::Inbox).color(color))
-                                .child(Label::new(strings.inbox).color(color).truncate())
+                                .child(
+                                    h_flex()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .when(any_nested && !filtering, |el| el.child(div().flex_none().size(px(16.))))
+                                        .child(Icon::new(IconName::Inbox).size(IconSize::Small).color(color))
+                                        .child(div().min_w_0().flex_1().child(Label::new(strings.inbox).color(color).truncate())),
+                                )
                                 .when(has_sections, |item| item.end_slot(Icon::new(if self.sticky_style.is_some() { IconName::ChevronLeft } else { IconName::ChevronRight }).size(IconSize::Small).color(Color::Muted)))
                                 .on_click(cx.listener(move |this, _, window, cx| this.set_list(list, window, cx))),
-                            Some(ref proj) => ListItem::new("row")
-                                .height(px(33.))
-                                .toggle_state(open)
-                                .child(crate::project_picker::project_option_label(proj, selected, filtering, cx))
-                                .when(has_sections, |item| item.end_slot(Icon::new(if self.sticky_style.is_some() { IconName::ChevronLeft } else { IconName::ChevronRight }).size(IconSize::Small).color(Color::Muted)))
-                                .on_click(cx.listener(move |this, _, window, cx| this.set_list(list, window, cx))),
+                            Some(ref proj) => {
+                                let proj_id = proj.id;
+                                let is_collapsed = self.collapsed_list_picker.contains(&proj_id);
+                                let entity = cx.entity().downgrade();
+                                let on_toggle: Option<crate::project_picker::ToggleCollapseFn> = proj.has_children.then(|| {
+                                    Box::new(move |_window: &mut Window, cx: &mut App| {
+                                        entity
+                                            .update(cx, |this, cx| {
+                                                if !this.collapsed_list_picker.remove(&proj_id) {
+                                                    this.collapsed_list_picker.insert(proj_id);
+                                                }
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                    }) as crate::project_picker::ToggleCollapseFn
+                                });
+                                ListItem::new("row")
+                                    .height(px(33.))
+                                    .toggle_state(open)
+                                    .child(crate::project_picker::project_option_tree_label(
+                                        proj,
+                                        selected,
+                                        any_nested,
+                                        is_collapsed,
+                                        filtering,
+                                        on_toggle,
+                                        cx,
+                                    ))
+                                    .when(has_sections, |item| item.end_slot(Icon::new(if self.sticky_style.is_some() { IconName::ChevronLeft } else { IconName::ChevronRight }).size(IconSize::Small).color(Color::Muted)))
+                                    .on_click(cx.listener(move |this, _, window, cx| this.set_list(list, window, cx)))
+                            }
                         },
                     )
                     .when(open, |el| {
@@ -670,14 +715,20 @@ impl TaskDetail {
         let strings = i18n::t(cx);
         let Some(draft) = &self.session.tag_draft else { return div().into_any_element() };
         let query = self.tag_query(cx).to_owned();
-        let folded = query.to_lowercase();
-        let mut names: Vec<&str> = self.session.all_tags.iter().map(|tag| tag.name.as_str()).collect();
-        for name in &draft.picked {
-            if !names.iter().any(|known| same_tag(known, name)) {
-                names.push(name);
-            }
-        }
-        let offer_new = !query.is_empty() && !names.iter().any(|name| same_tag(name, &query));
+        let filtering = !query.trim().is_empty();
+        let any_nested = crate::tag_picker::has_tag_hierarchy(&self.session.all_tags);
+        let options = if filtering {
+            crate::tag_picker::filter_tag_options(&self.session.all_tags, &draft.picked, &query)
+        } else {
+            crate::tag_picker::ordered_tag_options(
+                &self.session.all_tags,
+                &draft.picked,
+                &self.collapsed_tag_picker,
+            )
+        };
+        let offer_new = !query.is_empty()
+            && !self.session.all_tags.iter().any(|t| same_tag(&t.name, &query))
+            && !draft.picked.iter().any(|name| same_tag(name, &query));
         let button = |id: &'static str, label: &'static str, primary: bool| {
             div().id(id).flex_1().h(px(28.)).flex().items_center().justify_center()
                 .rounded(px(6.)).cursor_pointer()
@@ -707,14 +758,44 @@ impl TaskDetail {
                     "task-tag-options-scroll",
                     v_flex()
                         .id("task-tag-options")
-                        .children(names.into_iter().filter(|name| name.to_lowercase().contains(&folded)).map(|name| {
-                            let name = name.to_owned();
+                        .children(options.into_iter().map(|opt| {
+                            let name = opt.name.clone();
+                            let lower = name.to_lowercase();
                             let checked = draft.picked.iter().any(|picked| same_tag(picked, &name));
-                            ListItem::new(SharedString::from(format!("tag-option-{name}")))
-                                .start_slot(Icon::new(IconName::Tag).size(IconSize::Small).color(self.tag_color(&name, cx)))
-                                .child(Label::new(name.clone()).truncate())
-                                .when(checked, |item| item.end_slot(check_mark()))
-                                .on_click(cx.listener(move |this, _, _, cx| this.toggle_picked_tag(name.clone(), cx)))
+                            let is_collapsed = self.collapsed_tag_picker.contains(&lower);
+                            let entity = cx.entity().downgrade();
+                            let on_toggle: Option<crate::tag_picker::ToggleCollapseFn> = opt.has_children.then(|| {
+                                let key = lower.clone();
+                                Box::new(move |_window: &mut Window, cx: &mut App| {
+                                    entity
+                                        .update(cx, |this, cx| {
+                                            if !this.collapsed_tag_picker.remove(&key) {
+                                                this.collapsed_tag_picker.insert(key.clone());
+                                            }
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                }) as crate::tag_picker::ToggleCollapseFn
+                            });
+                            let sel = format!("tag-option-{name}");
+                            div()
+                                .debug_selector(move || sel)
+                                .child(
+                                    ListItem::new(SharedString::from(format!("tag-option-{name}")))
+                                        .child(crate::tag_picker::tag_option_tree_label(
+                                            &opt,
+                                            checked,
+                                            any_nested,
+                                            is_collapsed,
+                                            filtering,
+                                            IconSize::Small,
+                                            LabelSize::Default,
+                                            on_toggle,
+                                            cx,
+                                        ))
+                                        .when(checked, |item| item.end_slot(check_mark()))
+                                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_picked_tag(name.clone(), cx))),
+                                )
                         }))
                         .when(offer_new, |el| el.child(ListItem::new("task-tag-create")
                             .start_slot(Icon::new(IconName::Plus).size(IconSize::Small).color(Color::Accent))

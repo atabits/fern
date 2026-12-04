@@ -596,4 +596,24 @@ fn horizons_drag_preserves_deadline_across_buckets(cx: &mut TestAppContext) {
     assert_eq!(on_year.horizon, Some(next_year));
     assert_eq!(on_year.deadline, Some(dl));
     assert!(next_year.conflicts_with_deadline(dl));
+
+    // Dropping a multi-day task onto a Day column in Horizons preserves its span duration.
+    let span = store
+        .create_task(
+            TaskDraft {
+                title: "Multi-day horizon drop".into(),
+                due_date: Some(today - Duration::days(3)),
+                end_date: Some(today - Duration::days(1)),
+                ..Default::default()
+            },
+            false,
+        )
+        .expect("span task");
+    view.update(cx, |this, cx| {
+        this.reload(cx);
+        this.handle_drop_on_column(span.id, ColumnTarget::Day(today), cx);
+    });
+    let moved_span = store.task(span.id).unwrap().unwrap();
+    assert_eq!(moved_span.due_date, Some(today));
+    assert_eq!(moved_span.end_date, Some(today + Duration::days(2)));
 }

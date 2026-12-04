@@ -3271,3 +3271,377 @@ fn cached_archived_list_ids_tracks_transitive_archive_changes(cx: &mut TestAppCo
         });
     });
 }
+
+#[gpui::test]
+fn sidebar_color_dots_align_across_zero_and_nonzero_counts(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let emoji_proj = store
+        .add_list(&fern_core::ListDraft {
+            name: "Rocket".into(),
+            icon: Some("🚀".into()),
+            color: Some("#2ecc71".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    store.add_tag("Urgent", Some("#e15b64"), None).unwrap();
+    store.add_tag("SubQuiet", Some("#f59e0b"), Some("Urgent")).unwrap();
+    store.add_tag("Quiet", Some("#4a90e2"), None).unwrap();
+    store.add_tag("Plain", None, None).unwrap();
+    let t = store.add_task("Tagged task").unwrap();
+    store.set_tags(t.id, &["Urgent".to_owned()]).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (_view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    let urgent_dot = cx.debug_bounds("lists-dot-tag-Urgent").expect("colored tag with count 1 has dot");
+    let sub_dot = cx.debug_bounds("lists-dot-tag-SubQuiet").expect("indented colored sub-tag with count 0 has dot");
+    let quiet_dot = cx.debug_bounds("lists-dot-tag-Quiet").expect("colored tag with count 0 has dot");
+    let proj_dot = cx
+        .debug_bounds(format!("lists-dot-list-{}", emoji_proj.id).leak())
+        .expect("emoji project with color has dot");
+    assert!(
+        cx.debug_bounds("lists-dot-tag-Plain").is_none(),
+        "uncolored tag must not render a stray gray dot"
+    );
+    assert!(
+        (urgent_dot.left() - quiet_dot.left()).abs() <= px(1.),
+        "color dots must stay vertically aligned whether count is 0 or > 0: urgent={urgent_dot:?}, quiet={quiet_dot:?}"
+    );
+    assert!(
+        (urgent_dot.left() - sub_dot.left()).abs() <= px(1.),
+        "indented sub-tag dot must align in the exact same column: urgent={urgent_dot:?}, sub={sub_dot:?}"
+    );
+    assert!(
+        (urgent_dot.left() - proj_dot.left()).abs() <= px(1.),
+        "project and tag color dots must align in the same column: urgent={urgent_dot:?}, proj={proj_dot:?}"
+    );
+}
+
+#[gpui::test]
+fn postpone_overdue_preserves_multi_day_span_and_skips_active_ranges(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = chrono::Local::now().date_naive();
+    let ended = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Ended 3-day range".into(),
+                due_date: Some(today - Duration::days(4)),
+                end_date: Some(today - Duration::days(2)),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    let active = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Active range".into(),
+                due_date: Some(today - Duration::days(1)),
+                end_date: Some(today + Duration::days(2)),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut tv = TodoView::new(store.clone(), window, cx);
+        tv.select_view(View::Today, window, cx);
+        tv
+    });
+    cx.run_until_parked();
+
+    // Postponing overdue tasks to today moves `ended` while preserving its 3-day duration,
+    // and leaves `active` (still in range) completely untouched.
+    cx.update(|_, cx| view.update(cx, |tv, cx| tv.postpone_overdue(Some(today), cx)));
+    cx.run_until_parked();
+
+    let after_ended = store.task(ended.id).unwrap().unwrap();
+    assert_eq!(after_ended.due_date, Some(today));
+    assert_eq!(after_ended.end_date, Some(today + Duration::days(2)));
+    let after_active = store.task(active.id).unwrap().unwrap();
+    assert_eq!(after_active.due_date, Some(today - Duration::days(1)));
+    assert_eq!(after_active.end_date, Some(today + Duration::days(2)));
+
+    // Clearing overdue dates on an ended multi-day task clears BOTH due_date and end_date.
+    store.move_dates(ended.id, today - Duration::days(5)).unwrap();
+    cx.update(|_, cx| view.update(cx, |tv, cx| {
+        tv.reload(cx);
+        tv.postpone_overdue(None, cx);
+    }));
+    cx.run_until_parked();
+    let cleared = store.task(ended.id).unwrap().unwrap();
+    assert_eq!(cleared.due_date, None);
+    assert_eq!(cleared.end_date, None);
+}
+
+#[gpui::test]
+fn single_select_due_shortcuts_and_sidebar_drops_preserve_multiday_span(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = Local::now().date_naive();
+    let start_time = chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap();
+    let end_time = chrono::NaiveTime::from_hms_opt(17, 30, 0).unwrap();
+    let snooze_at = (today - Duration::days(3)).and_hms_opt(10, 0, 0).unwrap();
+
+    let shortcut_span = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Shortcut range".into(),
+                due_date: Some(today - Duration::days(5)),
+                due_time: Some(start_time),
+                end_date: Some(today - Duration::days(3)),
+                end_time: Some(end_time),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    store.snooze_task(shortcut_span.id, snooze_at).unwrap();
+
+    let drop_span = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Drop range".into(),
+                due_date: Some(today - Duration::days(4)),
+                due_time: Some(start_time),
+                end_date: Some(today - Duration::days(2)),
+                end_time: Some(end_time),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    store.snooze_task(drop_span.id, snooze_at).unwrap();
+
+    let single_block = store.add_task("Timed single block").unwrap();
+    store
+        .resize_timed_range(single_block.id, today - Duration::days(2), start_time, end_time, None)
+        .unwrap();
+    store.snooze_task(single_block.id, snooze_at).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut tv = TodoView::new(store.clone(), window, cx);
+        tv.select_view(View::All, window, cx);
+        tv
+    });
+    cx.run_until_parked();
+
+    // 1. Single-selected keyboard shortcuts (SetToday, SetTomorrow, SetNextWeek, ClearDate)
+    // must shift multi-day spans together and clear stale snoozes.
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| {
+            tv.select(shortcut_span.id, cx);
+            window.focus(&tv.list_focus, cx);
+        });
+        window.dispatch_action(Box::new(crate::actions::SetToday), cx);
+    });
+    cx.run_until_parked();
+    let after_today = store.task(shortcut_span.id).unwrap().unwrap();
+    assert_eq!(after_today.due_date, Some(today));
+    assert_eq!(after_today.end_date, Some(today + Duration::days(2)));
+    assert_eq!(after_today.due_time, Some(start_time));
+    assert_eq!(after_today.end_time, Some(end_time));
+    assert_eq!(after_today.snoozed_until, None);
+
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| window.focus(&tv.list_focus, cx));
+        window.dispatch_action(Box::new(crate::actions::SetTomorrow), cx);
+    });
+    cx.run_until_parked();
+    let after_tomorrow = store.task(shortcut_span.id).unwrap().unwrap();
+    assert_eq!(after_tomorrow.due_date, Some(today + Duration::days(1)));
+    assert_eq!(after_tomorrow.end_date, Some(today + Duration::days(3)));
+    assert_eq!(after_tomorrow.due_time, Some(start_time));
+    assert_eq!(after_tomorrow.end_time, Some(end_time));
+
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| window.focus(&tv.list_focus, cx));
+        window.dispatch_action(Box::new(crate::actions::SetNextWeek), cx);
+    });
+    cx.run_until_parked();
+    let after_next_week = store.task(shortcut_span.id).unwrap().unwrap();
+    assert_eq!(after_next_week.due_date, Some(today + Duration::days(7)));
+    assert_eq!(after_next_week.end_date, Some(today + Duration::days(9)));
+
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| window.focus(&tv.list_focus, cx));
+        window.dispatch_action(Box::new(crate::actions::ClearDate), cx);
+    });
+    cx.run_until_parked();
+    let after_clear = store.task(shortcut_span.id).unwrap().unwrap();
+    assert_eq!(after_clear.due_date, None);
+    assert_eq!(after_clear.due_time, None);
+    assert_eq!(after_clear.end_date, None);
+    assert_eq!(after_clear.end_time, None);
+
+    // 2. Sidebar drops onto Today / Tomorrow / Next7Days / Day(d) preserve multi-day span & clear snooze.
+    cx.update(|_, cx| view.update(cx, |tv, cx| tv.drop_on_view(View::Today, drop_span.id, cx)));
+    cx.run_until_parked();
+    let dropped_today = store.task(drop_span.id).unwrap().unwrap();
+    assert_eq!(dropped_today.due_date, Some(today));
+    assert_eq!(dropped_today.end_date, Some(today + Duration::days(2)));
+    assert_eq!(dropped_today.due_time, Some(start_time));
+    assert_eq!(dropped_today.end_time, Some(end_time));
+    assert_eq!(dropped_today.snoozed_until, None);
+
+    cx.update(|_, cx| view.update(cx, |tv, cx| tv.drop_on_view(View::Tomorrow, drop_span.id, cx)));
+    cx.run_until_parked();
+    let dropped_tomorrow = store.task(drop_span.id).unwrap().unwrap();
+    assert_eq!(dropped_tomorrow.due_date, Some(today + Duration::days(1)));
+    assert_eq!(dropped_tomorrow.end_date, Some(today + Duration::days(3)));
+
+    cx.update(|_, cx| view.update(cx, |tv, cx| tv.drop_on_view(View::Next7Days, drop_span.id, cx)));
+    cx.run_until_parked();
+    let dropped_next7 = store.task(drop_span.id).unwrap().unwrap();
+    assert_eq!(dropped_next7.due_date, Some(today));
+    assert_eq!(dropped_next7.end_date, Some(today + Duration::days(2)));
+
+    let target_day = today + Duration::days(10);
+    cx.update(|_, cx| view.update(cx, |tv, cx| tv.drop_on_view(View::Day(target_day), drop_span.id, cx)));
+    cx.run_until_parked();
+    let dropped_day = store.task(drop_span.id).unwrap().unwrap();
+    assert_eq!(dropped_day.due_date, Some(target_day));
+    assert_eq!(dropped_day.end_date, Some(target_day + Duration::days(2)));
+    assert_eq!(dropped_day.due_time, Some(start_time));
+    assert_eq!(dropped_day.end_time, Some(end_time));
+
+    // 3. Single-day timed block keeps its end_time across both keyboard shortcut and sidebar drop.
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| {
+            tv.select(single_block.id, cx);
+            window.focus(&tv.list_focus, cx);
+        });
+        window.dispatch_action(Box::new(crate::actions::SetTomorrow), cx);
+    });
+    cx.run_until_parked();
+    let block_after_shortcut = store.task(single_block.id).unwrap().unwrap();
+    assert_eq!(block_after_shortcut.due_date, Some(today + Duration::days(1)));
+    assert_eq!(block_after_shortcut.end_date, None);
+    assert_eq!(block_after_shortcut.due_time, Some(start_time));
+    assert_eq!(block_after_shortcut.end_time, Some(end_time));
+    assert_eq!(block_after_shortcut.snoozed_until, None);
+
+    cx.update(|_, cx| {
+        view.update(cx, |tv, cx| tv.drop_on_view(View::Day(today + Duration::days(4)), single_block.id, cx));
+    });
+    cx.run_until_parked();
+    let block_after_drop = store.task(single_block.id).unwrap().unwrap();
+    assert_eq!(block_after_drop.due_date, Some(today + Duration::days(4)));
+    assert_eq!(block_after_drop.end_date, None);
+    assert_eq!(block_after_drop.due_time, Some(start_time));
+    assert_eq!(block_after_drop.end_time, Some(end_time));
+}
+
+#[gpui::test]
+fn kanban_card_due_shortcuts_and_sidebar_drops_sync_card_detail(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = Local::now().date_naive();
+    let start_time = chrono::NaiveTime::from_hms_opt(10, 0, 0).unwrap();
+    let end_time = chrono::NaiveTime::from_hms_opt(16, 0, 0).unwrap();
+    let snooze_at = (today - Duration::days(2)).and_hms_opt(9, 0, 0).unwrap();
+
+    let span = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Kanban multi-day".into(),
+                due_date: Some(today - Duration::days(4)),
+                due_time: Some(start_time),
+                end_date: Some(today - Duration::days(2)),
+                end_time: Some(end_time),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    store.snooze_task(span.id, snooze_at).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let observer = cx.update(|cx| cx.new(|_| ()));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut tv = TodoView::new(store.clone(), window, cx);
+        tv.select_view(View::All, window, cx);
+        tv.set_layout(true, false, cx);
+        tv.open_card(span.id, cx);
+        tv
+    });
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| {
+            assert_eq!(tv.selected, None);
+            assert_eq!(tv.card, Some(span.id));
+            window.focus(&tv.list_focus, cx);
+        });
+        window.dispatch_action(Box::new(crate::actions::SetToday), cx);
+    });
+    cx.run_until_parked();
+    let after_today = store.task(span.id).unwrap().unwrap();
+    assert_eq!(after_today.due_date, Some(today));
+    assert_eq!(after_today.end_date, Some(today + Duration::days(2)));
+    assert_eq!(after_today.due_time, Some(start_time));
+    assert_eq!(after_today.end_time, Some(end_time));
+    assert_eq!(after_today.snoozed_until, None);
+    cx.update(|_, cx| {
+        assert!(
+            crate::data_version::changed_elsewhere(observer.entity_id(), cx),
+            "single-select shortcut must emit DataVersion notification for secondary windows"
+        );
+    });
+
+    // Dropping the open Kanban card onto a sidebar date view updates the span and keeps card open.
+    cx.update(|_, cx| view.update(cx, |tv, cx| tv.drop_on_view(View::Tomorrow, span.id, cx)));
+    cx.run_until_parked();
+    let after_drop = store.task(span.id).unwrap().unwrap();
+    assert_eq!(after_drop.due_date, Some(today + Duration::days(1)));
+    assert_eq!(after_drop.end_date, Some(today + Duration::days(3)));
+    cx.update(|_, cx| {
+        let tv = view.read(cx);
+        assert_eq!(tv.card, Some(span.id));
+        assert_eq!(tv.card_detail.read(cx).task_id(), Some(span.id));
+    });
+
+    // Dropping the open Kanban card onto Trash closes the open card popover cleanly.
+    cx.update(|_, cx| view.update(cx, |tv, cx| tv.drop_on_view(View::Trash, span.id, cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let tv = view.read(cx);
+        assert_eq!(tv.card, None, "trashing open Kanban card must close card popover");
+        assert_eq!(tv.card_detail.read(cx).task_id(), None);
+        assert!(tv.error.is_none());
+    });
+
+    // Dropping a deleted/missing task ID onto a date view exits cleanly without an error banner.
+    let ghost_id = fern_core::Id::now_v7();
+    cx.update(|_, cx| view.update(cx, |tv, cx| tv.drop_on_view(View::Today, ghost_id, cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(
+            view.read(cx).error.is_none(),
+            "dropping a missing task ID on a sidebar date view must not show an error banner"
+        );
+    });
+}

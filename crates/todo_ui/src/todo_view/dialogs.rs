@@ -234,15 +234,14 @@ impl TodoView {
         let overdue: Vec<_> = self
             .tasks
             .iter()
-            .filter(|t| {
-                !t.is_closed()
-                    && (t.due_date.is_some_and(|d| d < today)
-                        || (t.due_date.is_none() && t.deadline.is_some_and(|d| d < today)))
-            })
-            .map(|t| (t.id, t.due_time))
+            .filter(|t| !t.is_closed() && t.is_overdue(today))
+            .map(|t| (t.id, t.due_time, t.end_date.is_some()))
             .collect();
-        for (id, time) in overdue {
-            let result = self.store.set_due(id, day, day.and(time));
+        for (id, time, has_range) in overdue {
+            let result = match day {
+                Some(target) if has_range => self.store.move_dates(id, target),
+                _ => self.store.set_due(id, day, day.and(time)),
+            };
             self.check(result);
         }
         crate::data_version::data_changed(cx.entity_id(), cx);

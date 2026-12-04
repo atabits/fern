@@ -33,8 +33,8 @@ fn label_button(
 }
 
 pub(super) struct DueBadge {
-    text: SharedString,
-    color: Color,
+    pub(super) text: SharedString,
+    pub(super) color: Color,
     icon: IconName,
     has_date: bool,
     repeats: bool,
@@ -160,26 +160,32 @@ impl TaskDetail {
     ) -> DueBadge {
         let strings = crate::i18n::t(cx);
         let preview = self.session.draft.as_ref().map(|_| self.due_preview(task, today));
-        let (date, time, repeats, tz_name, is_floating, horizon) = preview.as_ref().map_or(
-            (
-                task.due_date,
-                task.due_time,
-                task.repeat.is_some(),
-                task.timezone.as_deref(),
-                task.is_floating,
-                task.horizon,
-            ),
-            |due| {
+        let (date, time, end_date, end_time, repeats, tz_name, is_floating, horizon) =
+            preview.as_ref().map_or(
                 (
-                    due.date,
-                    due.time,
-                    due.repeat.is_some(),
-                    due.timezone.as_deref(),
-                    due.is_floating,
-                    due.horizon,
-                )
-            },
-        );
+                    task.due_date,
+                    task.due_time,
+                    task.end_date,
+                    task.end_time,
+                    task.repeat.is_some(),
+                    task.timezone.as_deref(),
+                    task.is_floating,
+                    task.horizon,
+                ),
+                |due| {
+                    let (end_date, end_time) = due.end().map_or((None, None), |(d, t)| (Some(d), t));
+                    (
+                        due.date,
+                        due.time,
+                        end_date,
+                        end_time,
+                        due.repeat.is_some(),
+                        due.timezone.as_deref(),
+                        due.is_floating,
+                        due.horizon,
+                    )
+                },
+            );
         let tz_suffix = if time.is_some() {
             due_picker::short_timezone_label(tz_name, is_floating, strings)
         } else {
@@ -187,24 +193,27 @@ impl TaskDetail {
         };
         let (text, color): (SharedString, Color) = match (date, horizon) {
             (Some(date), _) => {
-                let (label, overdue) = task_rows::due_label(date, time, today, strings, cx);
-                let label = match task.end_date {
-                    Some(end) => due_picker::range_label(date, time, end, task.end_time, strings, cx),
-                    None => label,
+                let effective_end = end_date.unwrap_or(date).max(date);
+                let overdue = effective_end < today;
+                let (base_label, _) = task_rows::due_label(date, time, today, strings, cx);
+                let label = match end_date {
+                    Some(end) => due_picker::range_label(date, time, end, end_time, strings, cx),
+                    None => base_label,
                 };
                 // The calendar's card writes the date out, as the original's.
-                let mut label = if self.calendar_card && task.end_date.is_none() {
+                let mut label = if self.calendar_card && end_date.is_none() {
                     task_rows::card_due_label(date, time, today, strings, cx)
                 } else {
-                    task_rows::detail_due_label(label, date, today, strings)
+                    task_rows::detail_due_label_for_range(label, date, end_date, today, strings)
                 };
                 if let Some(tz) = tz_suffix {
                     label = format!("{label} · {tz}");
                 }
                 let overdue_color = if overdue && !done {
-                    match task_rows::overdue_due_tone(task, today) {
-                        task_rows::DeadlineTone::Warning => Color::Warning,
-                        _ => Color::Error,
+                    if task.deadline.is_some_and(|dl| dl >= today) {
+                        Color::Warning
+                    } else {
+                        Color::Error
                     }
                 } else {
                     Color::Accent

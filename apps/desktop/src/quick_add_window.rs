@@ -245,19 +245,19 @@ impl QuickAddWindow {
     }
 
     fn cycle_list(&mut self, cx: &mut Context<Self>) {
-        if self.lists.is_empty() {
+        let options = task_ui::project_picker::active_project_options(&self.lists, None);
+        if options.is_empty() {
             self.list_id = None;
             cx.notify();
             return;
         }
         self.list_id = match self.list_id {
-            None => Some(self.lists[0].id),
-            Some(current) => self
-                .lists
+            None => Some(options[0].id),
+            Some(current) => options
                 .iter()
-                .position(|l| l.id == current)
-                .and_then(|i| self.lists.get(i + 1))
-                .map(|l| l.id),
+                .position(|opt| opt.id == current)
+                .and_then(|i| options.get(i + 1))
+                .map(|opt| opt.id),
         };
         cx.notify();
     }
@@ -311,18 +311,25 @@ impl Render for QuickAddWindow {
         };
 
         let effective_list = self.parsed_list.or(self.list_id);
-        let (list_label, list_icon, list_color) = match effective_list.and_then(|id| self.lists.iter().find(|l| l.id == id)) {
-            Some(list) => (
-                SharedString::from(list.name.clone()),
-                IconName::List,
-                lists_panel::color(list.color.as_deref(), cx),
-            ),
-            None => (
-                SharedString::new_static(strings.inbox),
-                IconName::Inbox,
-                theme.colors().icon_muted,
-            ),
-        };
+        let list_tree = fern_core::ListTree::build(&self.lists);
+        let (list_label, list_tip, list_icon, list_color) =
+            match effective_list.and_then(|id| self.lists.iter().find(|l| l.id == id)) {
+                Some(list) => {
+                    let path = list_tree.path_label(list.id, " / ");
+                    (
+                        SharedString::from(list.name.clone()),
+                        SharedString::from(path),
+                        IconName::List,
+                        lists_panel::color(list.color.as_deref(), cx),
+                    )
+                }
+                None => (
+                    SharedString::new_static(strings.inbox),
+                    SharedString::new_static(strings.inbox),
+                    IconName::Inbox,
+                    theme.colors().icon_muted,
+                ),
+            };
 
         let effective_priority = self.parsed_priority.unwrap_or(self.priority);
         let priority_color = task_rows::priority_color(effective_priority, &theme).unwrap_or(theme.colors().icon_muted);
@@ -522,7 +529,7 @@ impl Render for QuickAddWindow {
                             .rounded(px(5.))
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.colors().ghost_element_hover))
-                            .tooltip(Tooltip::text(list_label.clone()))
+                            .tooltip(Tooltip::text(list_tip))
                             .child(Icon::new(list_icon).size(IconSize::XSmall).color(list_color))
                             .child(Label::new(list_label).size(LabelSize::XSmall).color(Color::Muted).truncate())
                             .on_click(cx.listener(|this, _, window, cx| {

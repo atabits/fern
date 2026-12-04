@@ -557,11 +557,14 @@ impl SearchModal {
                             .into_any_element(),
                     );
                 }
-                for tag in &self.all_tags {
-                    let name = tag.name.clone();
+                for opt in crate::tag_picker::ordered_tag_options(&self.all_tags, &[], &std::collections::HashSet::new()) {
+                    let name = opt.name.clone();
                     let on = matches!(&draft.tags, TagRule::Any(tags) if tags.contains(&name));
                     items.push(
-                        row(SharedString::from(format!("search-tag-{name}")), Some(Icon::new(IconName::Tag)), name.clone().into(), on)
+                        ListItem::new(SharedString::from(format!("search-tag-{name}")))
+                            .height(px(34.))
+                            .child(crate::tag_picker::tag_option_label(&opt, on, false, IconSize::Small, LabelSize::Default, cx))
+                            .when(on, |item| item.end_slot(Icon::new(IconName::Check).size(IconSize::Small).color(Color::Accent)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let mut tags = match &this.draft.tags {
                                     TagRule::Any(tags) => tags.clone(),
@@ -902,7 +905,7 @@ impl SearchModal {
                     .list_id
                     .and_then(|id| list_names.get(&id).copied())
                     .map_or(SharedString::new_static(strings.inbox), |name| SharedString::from(name.to_owned()));
-                let due = task.due_date.map(|date| task_rows::due_label(date, task.due_time, today, strings, cx));
+                let due = task_rows::task_row_due_label(task, today, strings, false, cx);
                 let deadline = task_rows::deadline_badge_with(task, today, false, task.is_closed(), strings);
                 let horizon = crate::calendar::horizons_enabled(cx)
                     .then(|| task_rows::horizon_badge(task, today, strings))

@@ -53,14 +53,22 @@ impl MatrixDate {
     }
 
     pub fn matches(self, due: Option<NaiveDate>, today: NaiveDate) -> bool {
-        match (self, due) {
-            (Self::NoDate, due) => due.is_none(),
+        self.matches_range(due, None, today)
+    }
+
+    /// Matches a date range `[start, end]` (with `end` defaulting to `start`) against `self`.
+    pub fn matches_range(self, start: Option<NaiveDate>, end: Option<NaiveDate>, today: NaiveDate) -> bool {
+        match (self, start) {
+            (Self::NoDate, start) => start.is_none(),
             (_, None) => false,
-            (Self::Overdue, Some(d)) => d < today,
-            (Self::Today, Some(d)) => d == today,
-            (Self::Tomorrow, Some(d)) => d == today + Duration::days(1),
-            (Self::Later, Some(d)) => d > today + Duration::days(1),
-            (Self::DaysLater(n), Some(d)) => d >= today + Duration::days(n.max(2) as i64),
+            (Self::Overdue, Some(s)) => end.unwrap_or(s).max(s) < today,
+            (Self::Today, Some(s)) => s <= today && today <= end.unwrap_or(s).max(s),
+            (Self::Tomorrow, Some(s)) => {
+                let tomorrow = today + Duration::days(1);
+                s <= tomorrow && tomorrow <= end.unwrap_or(s).max(s)
+            }
+            (Self::Later, Some(s)) => s > today + Duration::days(1),
+            (Self::DaysLater(n), Some(s)) => s >= today + Duration::days(n.max(2) as i64),
         }
     }
 }
@@ -219,7 +227,21 @@ impl QuadrantRule {
         available_lists: &[Id],
         tag_families: &HashMap<String, HashSet<String>>,
     ) -> DropOutcome {
-        if self.matches_with_tags(task, today, tag_families) {
+        self.drop_changes_with_context(task, today, available_lists, tag_families, None)
+    }
+
+    /// Context-aware variant of [`Self::drop_changes`] that respects nested project subtrees
+    /// (matching [`Self::matches_with_context`]) and anchors multi-day tasks to `yesterday`
+    /// when dropped onto an [`MatrixDate::Overdue`]-only quadrant.
+    pub fn drop_changes_with_context(
+        &self,
+        task: &Task,
+        today: NaiveDate,
+        available_lists: &[Id],
+        tag_families: &HashMap<String, HashSet<String>>,
+        list_tree: Option<&crate::list_tree::ListTree<'_>>,
+    ) -> DropOutcome {
+        if self.matches_with_context(task, today, tag_families, list_tree) {
             return DropOutcome::AlreadyMatches;
         }
         let mut patch = DropPatch::default();
@@ -266,11 +288,21 @@ impl QuadrantRule {
             {
                 patch.due_date = Some(today.checked_add_signed(Duration::days(days.max(2) as i64)));
             } else if self.dates.contains(&MatrixDate::Overdue) {
-                patch.due_date = Some(today.pred_opt());
+                let span = match (task.due_date, task.end_date) {
+                    (Some(s), Some(e)) if e > s => e - s,
+                    _ => Duration::zero(),
+                };
+                let Some(target) = today.pred_opt().and_then(|y| y.checked_sub_signed(span)) else {
+                    return DropOutcome::Unsupported;
+                };
+                patch.due_date = Some(Some(target));
             }
         }
 
-        if !self.lists.is_empty() && !self.lists.contains(&task.list_id) {
+        let list_ok = self.lists.is_empty()
+            || self.lists.contains(&task.list_id)
+            || list_tree.is_some_and(|tree| tree.matches_list_filter(task.list_id, &self.lists));
+        if !list_ok {
             let target = self
                 .lists
                 .iter()
@@ -309,7 +341,10 @@ impl QuadrantRule {
         }
         self.dates.iter().any(|d| match d {
             MatrixDate::NoDate => task.due_date.is_none() && task.deadline.is_none(),
-            _ => d.matches(task.due_date, today) || (task.deadline.is_some() && d.matches(task.deadline, today)),
+            _ => {
+                d.matches_range(task.due_date, task.end_date, today)
+                    || (task.deadline.is_some() && d.matches(task.deadline, today))
+            }
         })
     }
 
@@ -1142,6 +1177,79 @@ mod tests {
         let after = store.task(task.id)?.unwrap();
         assert_eq!(after.due_date, Some(today + chrono::Duration::days(1)));
         assert_eq!(after.deadline, Some(today), "matrix drop must never clobber deadline");
+        Ok(())
+    }
+
+    #[test]
+    fn drop_on_overdue_anchors_multiday_end_and_respects_subproject_hierarchy() -> anyhow::Result<()> {
+        let store = Store::open_in_memory()?;
+        let today = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+        let parent = store.create_list("Work")?;
+        let child = store.create_list("Backend")?;
+        store.set_list_parent(child.id, Some(parent.id))?;
+        let lists = store.lists()?;
+        let tree = crate::list_tree::ListTree::build(&lists);
+        let available = vec![parent.id, child.id];
+        let empty_tags = HashMap::new();
+
+        // 1. Multi-day task dropped on Overdue-only quadrant anchors end_date to yesterday.
+        let multi = store.create_task(
+            crate::TaskDraft {
+                title: "Multi-day".into(),
+                due_date: Some(today),
+                end_date: Some(today + Duration::days(3)),
+                ..Default::default()
+            },
+            true,
+        )?;
+        let overdue_rule = QuadrantRule {
+            dates: vec![MatrixDate::Overdue],
+            ..QuadrantRule::default()
+        };
+        let DropOutcome::Apply(patch) =
+            overdue_rule.drop_changes_with_context(&multi, today, &available, &empty_tags, Some(&tree))
+        else {
+            panic!("expected Apply for Overdue drop");
+        };
+        assert_eq!(patch.due_date, Some(Some(today - Duration::days(4))));
+        store.move_dates(multi.id, patch.due_date.unwrap().unwrap())?;
+        let moved = store.task(multi.id)?.unwrap();
+        assert_eq!(moved.due_date, Some(today - Duration::days(4)));
+        assert_eq!(moved.end_date, Some(today - Duration::days(1)));
+        assert!(
+            overdue_rule.matches_with_context(&moved, today, &empty_tags, Some(&tree)),
+            "shifted multi-day task must satisfy Overdue quadrant rule"
+        );
+
+        // 2. Subproject task dropped on parent-project quadrant preserves its subproject list_id.
+        let sub_task = store.create_task(
+            crate::TaskDraft {
+                title: "Subproject task".into(),
+                list_id: Some(child.id),
+                priority: Priority::Medium,
+                ..Default::default()
+            },
+            true,
+        )?;
+        let work_high = QuadrantRule {
+            lists: vec![Some(parent.id)],
+            priorities: vec![Priority::High],
+            ..QuadrantRule::default()
+        };
+        let DropOutcome::Apply(sub_patch) =
+            work_high.drop_changes_with_context(&sub_task, today, &available, &empty_tags, Some(&tree))
+        else {
+            panic!("expected Apply to bump priority while keeping subproject");
+        };
+        assert_eq!(sub_patch.priority, Some(Priority::High));
+        assert_eq!(sub_patch.list_id, None, "subproject task must not be moved up to parent project");
+
+        store.set_priority(sub_task.id, Priority::High)?;
+        let sub_high = store.task(sub_task.id)?.unwrap();
+        assert_eq!(
+            work_high.drop_changes_with_context(&sub_high, today, &available, &empty_tags, Some(&tree)),
+            DropOutcome::AlreadyMatches
+        );
         Ok(())
     }
 }

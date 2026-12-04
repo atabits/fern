@@ -26,7 +26,22 @@ const TAG_START_STOPWATCH: NSInteger = 1002;
 const TAG_ALWAYS_ON_TOP: NSInteger = 1003;
 const TAG_QUIT: NSInteger = 1004;
 
-static TRAY_ICON_PNG: &[u8] = include_bytes!("../../../../assets/icon/icon-64.png");
+static TRAY_ICON_PNG: &[u8] = include_bytes!("../../../../assets/icon/tray-monochrome-dark.png");
+
+fn apply_status_icon(status_item: &NSStatusItem, mtm: MainThreadMarker) {
+    let Some(button) = status_item.button(mtm) else {
+        return;
+    };
+    let data = NSData::with_bytes(TRAY_ICON_PNG);
+    if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+        image.setSize(NSSize::new(18.0, 18.0));
+        // Template images automatically adapt to macOS dark/light menu bars and vibrancy.
+        image.setTemplate(true);
+        button.setImage(Some(&image));
+    } else {
+        button.setTitle(&NSString::from_str("Fern"));
+    }
+}
 
 define_class!(
     // SAFETY: NSObject has no subclassing invariants; FernTrayTarget has no custom Drop.
@@ -246,14 +261,8 @@ pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
 
     let status_bar = NSStatusBar::systemStatusBar();
     let status_item = status_bar.statusItemWithLength(NSVariableStatusItemLength);
+    apply_status_icon(&status_item, mtm);
     if let Some(button) = status_item.button(mtm) {
-        let data = NSData::with_bytes(TRAY_ICON_PNG);
-        if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
-            image.setSize(NSSize::new(18.0, 18.0));
-            button.setImage(Some(&image));
-        } else {
-            button.setTitle(&NSString::from_str("Fern"));
-        }
         button.setToolTip(Some(&NSString::from_str("Fern")));
     }
 

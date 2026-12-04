@@ -12,7 +12,8 @@ use ksni::{Icon, ToolTip, Tray};
 use super::{TrayAction, TrayLabels, TrayPrefs};
 use crate::i18n;
 
-static TRAY_ICON_PNG: &[u8] = include_bytes!("../../../../assets/icon/icon-64.png");
+static TRAY_MONO_DARK_PNG: &[u8] = include_bytes!("../../../../assets/icon/tray-monochrome-dark.png");
+static TRAY_MONO_LIGHT_PNG: &[u8] = include_bytes!("../../../../assets/icon/tray-monochrome-light.png");
 
 struct FernTray {
     tx: UnboundedSender<TrayAction>,
@@ -157,8 +158,22 @@ fn state() -> &'static Arc<Mutex<Shared>> {
     STATE.get_or_init(|| Arc::new(Mutex::new(Shared::default())))
 }
 
-fn decode_tray_icon() -> Vec<Icon> {
-    let Ok(pixmap) = resvg::tiny_skia::Pixmap::decode_png(TRAY_ICON_PNG) else {
+fn uses_light_panel(system_dark: bool) -> bool {
+    if system_dark {
+        return false;
+    }
+    // GNOME Shell keeps a dark top bar even under Light mode.
+    !std::env::var("XDG_CURRENT_DESKTOP")
+        .is_ok_and(|desktop| desktop.to_ascii_lowercase().contains("gnome"))
+}
+
+fn decode_tray_icon(light_panel: bool) -> Vec<Icon> {
+    let png = if light_panel {
+        TRAY_MONO_DARK_PNG
+    } else {
+        TRAY_MONO_LIGHT_PNG
+    };
+    let Ok(pixmap) = resvg::tiny_skia::Pixmap::decode_png(png) else {
         return Vec::new();
     };
     let width = pixmap.width() as i32;
@@ -201,6 +216,7 @@ pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
     };
     let Some(tx) = tx else { return };
 
+    let light_panel = uses_light_panel(desktop_common::user_themes::system_dark(window));
     // Spawn D-Bus StatusNotifierItem off the foreground UI thread so startup never stalls
     // if no StatusNotifierWatcher or session bus is running.
     let shared = Arc::clone(state());
@@ -212,7 +228,7 @@ pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
                 labels,
                 always_on_top: prefs.always_on_top,
                 tooltip: "Fern".to_owned(),
-                icon: decode_tray_icon(),
+                icon: decode_tray_icon(light_panel),
             };
             match tray.spawn() {
                 Ok(handle) => {

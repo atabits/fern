@@ -630,3 +630,186 @@ fn destination_notice_resolves_actual_quadrant_via_list_tree(cx: &mut gpui::Test
         });
     });
 }
+
+#[gpui::test]
+fn drop_on_date_quadrant_preserves_multiday_span_and_clears_snooze(cx: &mut gpui::TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = Local::now().date_naive();
+    let start_time = chrono::NaiveTime::from_hms_opt(9, 30, 0).unwrap();
+    let end_time = chrono::NaiveTime::from_hms_opt(18, 0, 0).unwrap();
+    let snooze_at = (today - Duration::days(3)).and_hms_opt(10, 0, 0).unwrap();
+
+    let multi = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Multi-day sprint".into(),
+                due_date: Some(today - Duration::days(5)),
+                due_time: Some(start_time),
+                end_date: Some(today - Duration::days(3)),
+                end_time: Some(end_time),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    store.snooze_task(multi.id, snooze_at).unwrap();
+
+    let block = store.add_task("Single-day timed block").unwrap();
+    store
+        .resize_timed_range(block.id, today - Duration::days(2), start_time, end_time, None)
+        .unwrap();
+    store.snooze_task(block.id, snooze_at).unwrap();
+
+    let make_date_rule = |date: MatrixDate| fern_core::matrix::QuadrantRule {
+        dates: vec![date],
+        ..Default::default()
+    };
+    store.save_matrix_rule(0, Some(&make_date_rule(MatrixDate::Today))).unwrap();
+    store.save_matrix_rule(1, Some(&make_date_rule(MatrixDate::DaysLater(5)))).unwrap();
+    store.save_matrix_rule(2, Some(&make_date_rule(MatrixDate::Tomorrow))).unwrap();
+    store.save_matrix_rule(3, Some(&make_date_rule(MatrixDate::NoDate))).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        let matrix = cx.new(|cx| MatrixView::new(store.clone(), cx));
+        matrix.update(cx, |m, cx| {
+            m.reload(cx);
+
+            // 1. Drop ended multi-day task onto Today quadrant -> shifts span to [today .. today+2] and clears snooze.
+            m.drop_on(multi.id, 0, cx);
+            assert!(m.notice.is_none());
+            let after_today = store.task(multi.id).unwrap().unwrap();
+            assert_eq!(after_today.due_date, Some(today));
+            assert_eq!(after_today.end_date, Some(today + Duration::days(2)));
+            assert_eq!(after_today.due_time, Some(start_time));
+            assert_eq!(after_today.end_time, Some(end_time));
+            assert_eq!(after_today.snoozed_until, None);
+
+            // 2. Drop multi-day task onto DaysLater(5) quadrant -> shifts span to [today+5 .. today+7].
+            m.drop_on(multi.id, 1, cx);
+            assert!(m.notice.is_none());
+            let after_later = store.task(multi.id).unwrap().unwrap();
+            assert_eq!(after_later.due_date, Some(today + Duration::days(5)));
+            assert_eq!(after_later.end_date, Some(today + Duration::days(7)));
+            assert_eq!(after_later.due_time, Some(start_time));
+            assert_eq!(after_later.end_time, Some(end_time));
+
+            // 3. Drop multi-day task onto Tomorrow quadrant -> shifts span to [today+1 .. today+3].
+            m.drop_on(multi.id, 2, cx);
+            assert!(m.notice.is_none());
+            let after_tomorrow = store.task(multi.id).unwrap().unwrap();
+            assert_eq!(after_tomorrow.due_date, Some(today + Duration::days(1)));
+            assert_eq!(after_tomorrow.end_date, Some(today + Duration::days(3)));
+
+            // 4. Drop multi-day task onto NoDate quadrant -> clears due_date, due_time, end_date, end_time.
+            m.drop_on(multi.id, 3, cx);
+            assert!(m.notice.is_none());
+            let cleared = store.task(multi.id).unwrap().unwrap();
+            assert_eq!(cleared.due_date, None);
+            assert_eq!(cleared.due_time, None);
+            assert_eq!(cleared.end_date, None);
+            assert_eq!(cleared.end_time, None);
+
+            // 5. Drop single-day timed block onto Today quadrant -> preserves end_time and clears snooze.
+            m.drop_on(block.id, 0, cx);
+            assert!(m.notice.is_none());
+            let moved_block = store.task(block.id).unwrap().unwrap();
+            assert_eq!(moved_block.due_date, Some(today));
+            assert_eq!(moved_block.end_date, None);
+            assert_eq!(moved_block.due_time, Some(start_time));
+            assert_eq!(moved_block.end_time, Some(end_time));
+            assert_eq!(moved_block.snoozed_until, None);
+        });
+    });
+}
+
+#[gpui::test]
+fn drop_on_overdue_and_subproject_quadrants_land_correctly(cx: &mut gpui::TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = Local::now().date_naive();
+    let parent = store.create_list("Work").unwrap();
+    let child = store.create_list("Backend").unwrap();
+    store.set_list_parent(child.id, Some(parent.id)).unwrap();
+
+    let multi = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Active 4-day sprint".into(),
+                due_date: Some(today),
+                end_date: Some(today + Duration::days(3)),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    let sub_task = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Subproject work".into(),
+                list_id: Some(child.id),
+                priority: Priority::Medium,
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+
+    // Q0: Overdue-only; Q1: Work (parent project) + High priority.
+    store
+        .save_matrix_rule(
+            0,
+            Some(&fern_core::matrix::QuadrantRule {
+                dates: vec![MatrixDate::Overdue],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    store
+        .save_matrix_rule(
+            1,
+            Some(&fern_core::matrix::QuadrantRule {
+                lists: vec![Some(parent.id)],
+                priorities: vec![Priority::High],
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        let matrix = cx.new(|cx| MatrixView::new(store.clone(), cx));
+        matrix.update(cx, |m, cx| {
+            m.reload(cx);
+
+            // 1. Dropping an active multi-day task onto an Overdue-only quadrant anchors end_date to yesterday
+            //    so the task keeps its 3-day duration AND actually appears in Q0 after reload.
+            m.drop_on(multi.id, 0, cx);
+            assert!(m.notice.is_none());
+            let moved = store.task(multi.id).unwrap().unwrap();
+            assert_eq!(moved.due_date, Some(today - Duration::days(4)));
+            assert_eq!(moved.end_date, Some(today - Duration::days(1)));
+            assert!(
+                m.cache[0].groups.iter().flat_map(|(_, ts)| ts.iter()).any(|t| t.id == multi.id),
+                "multi-day task dropped on Overdue quadrant must appear inside Q0"
+            );
+
+            // 2. Dropping a subproject task onto a parent-project + High quadrant bumps priority
+            //    without ripping it out of its subproject; a second drop reports AlreadyInQuadrant.
+            m.drop_on(sub_task.id, 1, cx);
+            assert!(m.notice.is_none());
+            let after_sub = store.task(sub_task.id).unwrap().unwrap();
+            assert_eq!(after_sub.priority, Priority::High);
+            assert_eq!(after_sub.list_id, Some(child.id), "subproject membership must be preserved");
+            assert!(
+                m.cache[1].groups.iter().flat_map(|(_, ts)| ts.iter()).any(|t| t.id == sub_task.id),
+                "subproject task must appear inside parent-project Q1"
+            );
+
+            m.drop_on(sub_task.id, 1, cx);
+            assert!(matches!(m.notice, Some(MatrixNotice::AlreadyInQuadrant)));
+            assert_eq!(store.task(sub_task.id).unwrap().unwrap().list_id, Some(child.id));
+        });
+    });
+}

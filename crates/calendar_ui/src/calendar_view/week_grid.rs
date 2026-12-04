@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, Timelike};
 use fern_core::{Id, Task};
 use gpui::FontWeight;
@@ -7,6 +10,8 @@ use crate::calendar::{self, week_axis};
 use crate::drag::{DraggedEvent, DraggedTask, ResizeEdge, ResizedTask};
 use crate::i18n;
 
+use super::month_grid::{DAY_ITEM_GAP, DAY_ITEM_HEIGHT};
+use super::span_layout::{self, CellItem, CellSlot};
 use super::{
     CalendarView, EventBar,
 };
@@ -183,70 +188,117 @@ impl CalendarView {
             .zip(week.last().copied())
             .map(|(first, last)| self.bucket_range(first, last, today, cx));
 
-        // All-day strip: day numbers and tasks without a time.
-        let all_day = h_flex()
-            .flex_none()
-            .items_start()
-            .min_h(px(64.))
-            .border_b_1()
-            .border_color(line)
-            .child(
-                div().w(gutter).flex_none().when_some(secondary_tz, |el, tz| {
-                    let tz_short = tz.rsplit('/').next().unwrap_or(tz).replace('_', " ");
-                    el.flex().items_end().h(px(26.)).px_1().gap_1().child(
-                        div().w(px(50.)).child(Label::new(tz_short).size(LabelSize::XSmall).color(Color::Muted).truncate()),
-                    ).child(
-                        div().flex_1().flex().justify_end().child(Label::new(strings.timezone_local).size(LabelSize::XSmall).color(Color::Muted).truncate()),
-                    )
-                }),
-            )
-            .children(week.iter().copied().map(|date| {
+        // All-day strip: day numbers and tasks without a time, with continuous multi-day bars.
+        let all_day_bounds = Rc::new(Cell::new(None::<gpui::Bounds<Pixels>>));
+        let all_day_bounds_capture = all_day_bounds.clone();
+        let all_day_tasks_per_day: Vec<Vec<&Task>> = week
+            .iter()
+            .map(|date| {
+                buckets
+                    .as_ref()
+                    .and_then(|b| b.tasks.get(date))
+                    .map(|ts| ts.iter().copied().filter(|t| t.due_time.is_none()).collect())
+                    .unwrap_or_default()
+            })
+            .collect();
+        let all_day_deadlines_per_day: Vec<&[&Task]> = week
+            .iter()
+            .map(|date| {
+                buckets
+                    .as_ref()
+                    .and_then(|b| b.deadlines.get(date))
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
+            })
+            .collect();
+        let all_day_events_per_day: Vec<Vec<EventBar>> = week
+            .iter()
+            .map(|date| {
+                buckets
+                    .as_ref()
+                    .and_then(|b| b.events.get(date))
+                    .map(|es| es.iter().filter(|e| e.start_time.is_none()).cloned().collect())
+                    .unwrap_or_default()
+            })
+            .collect();
+        let all_day_extras_per_day: Vec<Vec<Option<AnyElement>>> = week
+            .iter()
+            .map(|&date| {
+                buckets
+                    .as_ref()
+                    .map(|b| {
+                        self.day_extras_from_buckets(b, date, today, cx)
+                            .into_iter()
+                            .map(Some)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
+        let all_day_extras_counts: Vec<usize> = all_day_extras_per_day.iter().map(Vec::len).collect();
+        let all_day_layout = span_layout::layout_row(
+            &week,
+            &all_day_tasks_per_day,
+            &all_day_deadlines_per_day,
+            &all_day_events_per_day,
+            &all_day_extras_counts,
+            None,
+        );
+        let all_day_min_items = all_day_layout.visible_lanes;
+        let all_day_top_offset = 26. + DAY_ITEM_GAP;
+        let all_day_spanning: Vec<AnyElement> = all_day_layout
+            .spanning
+            .into_iter()
+            .map(|seg| {
+                self.render_spanning_overlay(
+                    seg,
+                    &week,
+                    all_day_bounds.clone(),
+                    all_day_top_offset,
+                    3.,
+                    2.,
+                    cx,
+                )
+            })
+            .collect();
+
+        let all_day_cols: Vec<AnyElement> = week
+            .iter()
+            .copied()
+            .zip(all_day_layout.columns)
+            .zip(all_day_extras_per_day)
+            .map(|((date, mut col_slots), mut extras)| {
                 let accent = theme.colors().accent;
-                let day_tasks = buckets
-                    .as_ref()
-                    .and_then(|b| b.tasks.get(&date))
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                let day_deadlines = buckets
-                    .as_ref()
-                    .and_then(|b| b.deadlines.get(&date))
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                let day_events = buckets
-                    .as_ref()
-                    .and_then(|b| b.events.get(&date))
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                let day_extras = buckets
-                    .as_ref()
-                    .map(|b| self.day_extras_from_buckets(b, date, today, cx))
-                    .unwrap_or_default();
-                let mut tasks: Vec<AnyElement> = day_tasks
-                    .iter()
-                    .filter(|t| t.due_time.is_none())
-                    .map(|t| self.task_bar_with_resize(t, Some(date), true, cx).into_any_element())
-                    .collect();
-                tasks.extend(
-                    day_deadlines
-                        .iter()
-                        .map(|t| self.deadline_bar(t, date, today, cx).into_any_element()),
-                );
-                tasks.extend(
-                    day_events
-                        .iter()
-                        .filter(|e| e.start_time.is_none())
-                        .cloned()
-                        .map(|e| self.event_bar(e, date, cx).into_any_element()),
-                );
-                tasks.extend(day_extras);
                 let warning = theme.status().warning;
+                if col_slots.len() < all_day_min_items {
+                    col_slots.resize_with(all_day_min_items, || CellSlot::Spacer);
+                }
+                let tasks: Vec<AnyElement> = col_slots
+                    .into_iter()
+                    .map(|slot| match slot {
+                        CellSlot::Spacer => div().h(px(DAY_ITEM_HEIGHT)).flex_none().into_any_element(),
+                        CellSlot::Item(CellItem::Task(t)) => {
+                            self.task_bar_with_resize(t, Some(date), true, cx).into_any_element()
+                        }
+                        CellSlot::Item(CellItem::Deadline(t)) => {
+                            self.deadline_bar(t, date, today, cx).into_any_element()
+                        }
+                        CellSlot::Item(CellItem::Event(e)) => {
+                            self.event_bar(e, date, cx).into_any_element()
+                        }
+                        CellSlot::Item(CellItem::Extra(idx)) => extras
+                            .get_mut(idx)
+                            .and_then(Option::take)
+                            .unwrap_or_else(|| div().h(px(DAY_ITEM_HEIGHT)).flex_none().into_any_element()),
+                    })
+                    .collect();
                 v_flex()
                     .id(SharedString::from(format!("week-allday-{date}")))
                     .debug_selector(move || format!("week-allday-{date}"))
                     .flex_1()
                     .min_w_0()
                     .self_stretch()
-                    .gap(px(2.))
+                    .gap(px(DAY_ITEM_GAP))
                     .px(px(2.))
                     .pb_1()
                     .border_l_1()
@@ -299,7 +351,43 @@ impl CalendarView {
                             ),
                     )
                     .children(tasks)
-            }));
+                    .into_any_element()
+            })
+            .collect();
+
+        let all_day = h_flex()
+            .flex_none()
+            .items_stretch()
+            .min_h(px(64.))
+            .border_b_1()
+            .border_color(line)
+            .child(
+                div().w(gutter).flex_none().when_some(secondary_tz, |el, tz| {
+                    let tz_short = tz.rsplit('/').next().unwrap_or(tz).replace('_', " ");
+                    el.flex().items_end().h(px(26.)).px_1().gap_1().child(
+                        div().w(px(50.)).child(Label::new(tz_short).size(LabelSize::XSmall).color(Color::Muted).truncate()),
+                    ).child(
+                        div().flex_1().flex().justify_end().child(Label::new(strings.timezone_local).size(LabelSize::XSmall).color(Color::Muted).truncate()),
+                    )
+                }),
+            )
+            .child(
+                h_flex()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .items_stretch()
+                    .child(
+                        gpui::canvas(
+                            move |bounds, _, _| all_day_bounds_capture.set(Some(bounds)),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .children(all_day_cols)
+                    .children(all_day_spanning),
+            );
 
         // Time axis labels and hour lines.
         let hour_label = |hour: u32| -> SharedString {

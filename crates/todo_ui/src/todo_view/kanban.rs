@@ -203,7 +203,7 @@ impl TodoView {
                     let mut overdue = Vec::new();
                     let mut by_day: Vec<Vec<(Task, Vec<Task>)>> = (0..7).map(|_| Vec::new()).collect();
                     for card in all_cards {
-                        match card.0.due_date.or(card.0.deadline) {
+                        match card.0.effective_date_on(today).or(card.0.deadline) {
                             Some(d) if d < today => overdue.push(card),
                             Some(d) if (d - today).num_days() < 7 => by_day[(d - today).num_days().max(0) as usize].push(card),
                             _ => by_day[0].push(card),
@@ -334,7 +334,7 @@ impl TodoView {
                     let overdue_last = self.preferences.task_defaults.overdue_last;
                     let mut buckets: [Vec<(Task, Vec<Task>)>; 6] = Default::default();
                     for card in all_cards {
-                        let slot = match card.0.due_date.or(card.0.deadline) {
+                        let slot = match card.0.effective_date_on(today).or(card.0.deadline) {
                             Some(d) if d < today => 0,
                             Some(d) if d == today => 1,
                             Some(d) if d == today + Duration::days(1) => 2,

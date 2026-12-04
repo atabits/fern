@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use chrono::{Datelike, Local, NaiveDate};
 use fern_core::Task;
@@ -11,6 +13,7 @@ use crate::drag::{DraggedEvent, DraggedTask, ResizeEdge, ResizedTask};
 use crate::i18n;
 use crate::task_rows;
 
+use super::span_layout::{self, CellItem, CellSlot, SpanKind, SpanningSegment};
 use super::{
     CALENDAR_HEADER_HEIGHT, CalendarMode, CalendarView, EventBar, OpenTask, calendar_year,
 };
@@ -20,11 +23,57 @@ const TASKS_PER_DAY: usize = 5;
 pub(super) const WEEKDAY_HEADER_HEIGHT: f32 = 22.;
 const HORIZON_BANNER_HEIGHT: f32 = 38.;
 const DAY_HEADER_HEIGHT: f32 = 26.;
-const DAY_ITEM_HEIGHT: f32 = 18.;
-const DAY_ITEM_GAP: f32 = 2.;
+pub(super) const DAY_ITEM_HEIGHT: f32 = 18.;
+pub(super) const DAY_ITEM_GAP: f32 = 2.;
 const DAY_TOP_PADDING: f32 = 4.;
 /// The week-number column of the month grid.
 pub(super) const WEEK_NUMBER_WIDTH: f32 = 32.;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BarEdges {
+    pub(super) continues_left: bool,
+    pub(super) continues_right: bool,
+    pub(super) resize_start: bool,
+    pub(super) resize_end: bool,
+    pub(super) span_cols: Option<usize>,
+}
+
+impl BarEdges {
+    pub(super) fn single(horizontal_resize: bool) -> Self {
+        Self {
+            continues_left: false,
+            continues_right: false,
+            resize_start: horizontal_resize,
+            resize_end: horizontal_resize,
+            span_cols: None,
+        }
+    }
+
+    pub(super) fn from_segment(seg: &SpanningSegment<'_>) -> Self {
+        Self {
+            continues_left: seg.continues_left,
+            continues_right: seg.continues_right,
+            resize_start: seg.is_true_start,
+            resize_end: seg.is_true_end,
+            span_cols: Some(seg.end_col - seg.start_col + 1),
+        }
+    }
+}
+
+pub(super) fn date_at_row_cursor(
+    bounds: Option<gpui::Bounds<Pixels>>,
+    days: &[NaiveDate],
+    mouse_x: Pixels,
+) -> Option<NaiveDate> {
+    let bounds = bounds?;
+    let width = f32::from(bounds.size.width);
+    if width <= 0. || days.is_empty() {
+        return None;
+    }
+    let frac = (f32::from(mouse_x - bounds.left()) / width).clamp(0., 0.9999);
+    let col = (frac * days.len() as f32).floor() as usize;
+    days.get(col).copied()
+}
 
 fn day_item_slots(height: Pixels) -> usize {
     let available = f32::from(height) - DAY_HEADER_HEIGHT - DAY_TOP_PADDING - 1.;
@@ -410,6 +459,16 @@ impl CalendarView {
     /// An event's bar: the calendar's color, its time when it has one, and a card with the rest
     /// on a click. Writable CalDAV events can also be dragged to another day.
     pub(super) fn event_bar(&self, event: EventBar, date: NaiveDate, cx: &mut Context<Self>) -> Stateful<ui::HorizontalStack> {
+        self.event_bar_with_edges(event, date, BarEdges::single(false), cx)
+    }
+
+    pub(super) fn event_bar_with_edges(
+        &self,
+        event: EventBar,
+        date: NaiveDate,
+        edges: BarEdges,
+        cx: &mut Context<Self>,
+    ) -> Stateful<ui::HorizontalStack> {
         let strings = i18n::t(cx);
         let open = self.open_event.as_ref() == Some(&(event.key.clone(), event.start));
         let key = (event.key.clone(), event.start);
@@ -430,51 +489,47 @@ impl CalendarView {
             .flex_none()
             .gap_1()
             .px_1()
-            .rounded(px(3.))
+            .when(!edges.continues_left, |el| el.rounded_tl(px(3.)).rounded_bl(px(3.)))
+            .when(!edges.continues_right, |el| el.rounded_tr(px(3.)).rounded_br(px(3.)))
             .cursor_pointer()
             .bg(event.color.opacity(0.18))
-            .border_l_2()
-            .border_color(event.color)
+            .when(!edges.continues_left, |el| el.border_l_2().border_color(event.color))
             .when_some(event.start_time.filter(|_| event.start == date), |el, time| {
                 el.child(Label::new(calendar::format_time(time, strings, cx)).size(LabelSize::XSmall).color(Color::Muted))
             })
             .child(div().flex_1().min_w_0().child(Label::new(event.title).size(LabelSize::XSmall).truncate()))
             .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
                 this.open_event = if this.open_event.as_ref() == Some(&key) { None } else { Some(key.clone()) };
                 window.focus(&this.focus_handle, cx);
                 cx.notify();
             }))
             .when(open, |el| {
-                let placement = if column < 3 { Placement::RightOf } else { Placement::LeftOf };
+                let span_cols = edges.span_cols.unwrap_or(1);
+                let placement = if span_cols >= 4 || (span_cols >= 3 && (2..=3).contains(&column)) {
+                    Placement::BelowLeft
+                } else if column < 3 {
+                    Placement::RightOf
+                } else {
+                    Placement::LeftOf
+                };
                 el.relative().child(PopoverAttachment::new(placement, self.render_event_card(&card, cx)))
             })
     }
 
-    fn render_day(
+    #[allow(clippy::too_many_arguments)]
+    fn render_day_with_slots(
         &self,
         date: NaiveDate,
         today: NaiveDate,
-        slots: usize,
-        buckets: &DayBuckets<'_>,
+        max_slots: usize,
+        day_slots: Vec<CellSlot<'_>>,
+        mut extras: Vec<Option<AnyElement>>,
+        hidden: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
-        let tasks = buckets.tasks.get(&date).map(Vec::as_slice).unwrap_or(&[]);
-        let deadlines = buckets.deadlines.get(&date).map(Vec::as_slice).unwrap_or(&[]);
-        let extras = self.day_extras_from_buckets(buckets, date, today, cx);
-        let events = buckets.events.get(&date).map(Vec::as_slice).unwrap_or(&[]);
-        let total = tasks.len() + deadlines.len() + events.len() + extras.len();
-        let visible = if total > slots.min(TASKS_PER_DAY) {
-            slots.saturating_sub(1).min(TASKS_PER_DAY)
-        } else {
-            total
-        };
-        let hidden = total - visible;
-        // Tasks, then deadline markers, then subscribed calendar events, then habits/focus/countdowns.
-        let deadline_room = visible.saturating_sub(tasks.len());
-        let event_room = deadline_room.saturating_sub(deadlines.len());
-        let room = event_room.saturating_sub(events.len());
         // The first day of a month carries the month name, as in the original: "Oct 1".
         let number = if date.day() == 1 {
             task_rows::short_date(date, strings)
@@ -561,12 +616,32 @@ impl CalendarView {
                     .gap(px(DAY_ITEM_GAP))
                     // Items and their popovers have their own actions. Only empty calendar
                     // space creates a task, including for non-task items and the more row.
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .children(tasks.iter().take(visible).map(|task| self.task_bar_with_resize(task, Some(date), true, cx)))
-                    .children(deadlines.iter().take(deadline_room).map(|task| self.deadline_bar(task, date, today, cx)))
-                    .children(events.iter().take(event_room).cloned().map(|event| self.event_bar(event, date, cx)))
-                    .children(extras.into_iter().take(room))
-                    .when(hidden > 0 && slots > 0, |el| {
+                    .children(day_slots.into_iter().enumerate().map(|(slot_idx, slot)| match slot {
+                        CellSlot::Spacer => div().h(px(DAY_ITEM_HEIGHT)).flex_none().into_any_element(),
+                        CellSlot::Item(CellItem::Task(task)) => self
+                            .task_bar_with_resize(task, Some(date), true, cx)
+                            .into_any_element(),
+                        CellSlot::Item(CellItem::Deadline(task)) => div()
+                            .id(SharedString::from(format!("cal-slot-dl-{date}-{slot_idx}")))
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(self.deadline_bar(task, date, today, cx))
+                            .into_any_element(),
+                        CellSlot::Item(CellItem::Event(event)) => self
+                            .event_bar(event, date, cx)
+                            .into_any_element(),
+                        CellSlot::Item(CellItem::Extra(idx)) => extras
+                            .get_mut(idx)
+                            .and_then(Option::take)
+                            .map(|el| {
+                                div()
+                                    .id(SharedString::from(format!("cal-slot-extra-{date}-{slot_idx}")))
+                                    .on_click(|_, _, cx| cx.stop_propagation())
+                                    .child(el)
+                                    .into_any_element()
+                            })
+                            .unwrap_or_else(|| div().h(px(DAY_ITEM_HEIGHT)).flex_none().into_any_element()),
+                    }))
+                    .when(hidden > 0 && max_slots > 0, |el| {
                         el.child(
                             h_flex()
                                 .id(SharedString::from(format!("calendar-more-{date}")))
@@ -683,14 +758,26 @@ impl CalendarView {
         horizontal_resize: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<ui::HorizontalStack> {
+        self.task_bar_with_edges(task, day, BarEdges::single(horizontal_resize), cx)
+    }
+
+    pub(super) fn task_bar_with_edges(
+        &self,
+        task: &Task,
+        day: Option<NaiveDate>,
+        edges: BarEdges,
+        cx: &mut Context<Self>,
+    ) -> Stateful<ui::HorizontalStack> {
         let theme = cx.theme().clone();
         let id = task.id;
+        let seg_key = day.map_or_else(|| "card".to_owned(), |d| d.to_string());
         // Keep closed titles muted; the checkbox distinguishes completed and dismissed tasks, while notes show their page icon.
         let done = task.is_closed();
         let completed = task.is_completed();
         let wont_do = task.is_wont_do();
         let tint = self.task_tint(task, &theme);
         let modern = self.options.modern;
+        let has_any_resize = edges.resize_start || edges.resize_end;
         let dragged = DraggedTask {
             id,
             title: task.title.clone().into(),
@@ -708,7 +795,7 @@ impl CalendarView {
                 .items_center()
                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
-                    Checkbox::new(SharedString::from(format!("calendar-task-checkbox-{id}")))
+                    Checkbox::new(SharedString::from(format!("calendar-task-checkbox-{id}-{seg_key}")))
                         .size(px(12.))
                         .toggle_state(completed)
                         .in_progress(task.is_in_progress())
@@ -740,7 +827,7 @@ impl CalendarView {
                 edge,
             };
             div()
-                .id(SharedString::from(format!("calendar-task-resize-{tag}-{id}")))
+                .id(SharedString::from(format!("calendar-task-resize-{tag}-{id}-{seg_key}")))
                 .flex_none()
                 .w(px(5.))
                 .h_full()
@@ -755,30 +842,40 @@ impl CalendarView {
             None => title.clone().into(),
         };
         let body = h_flex()
-            .id(SharedString::from(format!("calendar-task-body-{id}")))
+            .id(SharedString::from(format!("calendar-task-body-{id}-{seg_key}")))
             .flex_1()
             .min_w_0()
             .h_full()
             .items_center()
             .gap_1()
             .tooltip(ui::Tooltip::text(tip))
-            .when(horizontal_resize, |el| {
+            .when(has_any_resize, |el| {
                 el.on_drag(dragged.clone(), |d, _, _, cx| cx.new(|_| d.clone()))
             })
             .child(marker)
-            .when(self.options.show_deadlines && day.is_some() && task.deadline == day, |el| {
-                let today = Local::now().date_naive();
-                let dl_color = if done {
-                    Color::Muted
-                } else if day.is_some_and(|d| d < today) {
-                    Color::Error
-                } else if day == Some(today) {
-                    Color::Warning
-                } else {
-                    Color::Muted
-                };
-                el.child(Icon::new(IconName::Target).size(IconSize::XSmall).color(dl_color))
-            })
+            .when(
+                self.options.show_deadlines
+                    && task.deadline.is_some_and(|dl| {
+                        day == Some(dl)
+                            || (edges.span_cols.is_some()
+                                && edges.resize_start
+                                && calendar_year::task_span_contains(task, dl))
+                    }),
+                |el| {
+                    let today = Local::now().date_naive();
+                    let dl = task.deadline;
+                    let dl_color = if done {
+                        Color::Muted
+                    } else if dl.is_some_and(|d| d < today) {
+                        Color::Error
+                    } else if dl == Some(today) {
+                        Color::Warning
+                    } else {
+                        Color::Muted
+                    };
+                    el.child(Icon::new(IconName::Target).size(IconSize::XSmall).color(dl_color))
+                },
+            )
             .child(
                 div()
                     .flex_1()
@@ -792,16 +889,18 @@ impl CalendarView {
                     ),
             );
         h_flex()
-            .id(SharedString::from(format!("calendar-task-{id}")))
+            .id(SharedString::from(format!("calendar-task-{id}-{seg_key}")))
             .debug_selector(|| format!("calendar-task-{id}"))
-            .when(!horizontal_resize, |el| {
+            .when(!has_any_resize, |el| {
                 el.on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
             })
             .h(px(18.))
             .flex_none()
             .gap_0p5()
-            .px(if horizontal_resize { px(0.) } else { px(4.) })
-            .rounded(px(3.))
+            .pl(if edges.resize_start { px(0.) } else { px(4.) })
+            .pr(if edges.resize_end { px(0.) } else { px(4.) })
+            .when(!edges.continues_left, |el| el.rounded_tl(px(3.)).rounded_bl(px(3.)))
+            .when(!edges.continues_right, |el| el.rounded_tr(px(3.)).rounded_br(px(3.)))
             .cursor_pointer()
             // Style → Item Style: Classic fills the bar, Modern tints it lighter with a colored edge.
             .bg(tint.opacity(match (done, modern) {
@@ -809,14 +908,17 @@ impl CalendarView {
                 (false, true) => 0.16,
                 (false, false) => 0.28,
             }))
-            .when(modern, |el| el.border_l_2().border_color(tint))
+            .when(modern && !edges.continues_left, |el| el.border_l_2().border_color(tint))
             .hover(|s| s.bg(tint.opacity(0.4)))
-            .when(horizontal_resize, |el| el.child(resize_handle(ResizeEdge::Start)))
+            .when(edges.resize_start, |el| el.child(resize_handle(ResizeEdge::Start)))
             .child(body)
-            .when(horizontal_resize, |el| el.child(resize_handle(ResizeEdge::End)))
-            .on_click(cx.listener(move |this, _, _, cx| match day {
-                Some(day) => this.open_card(id, day, cx),
-                None => cx.emit(OpenTask(id)),
+            .when(edges.resize_end, |el| el.child(resize_handle(ResizeEdge::End)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                match day {
+                    Some(day) => this.open_card(id, day, cx),
+                    None => cx.emit(OpenTask(id)),
+                }
             }))
             .on_mouse_down(
                 gpui::MouseButton::Right,
@@ -829,9 +931,92 @@ impl CalendarView {
             // days of the week, where there is no room.
             .when_some(day.filter(|d| self.card == Some((id, *d))), |el, day| {
                 let column = calendar::week_of(day, cx).iter().position(|d| *d == day).unwrap_or(0);
-                let placement = if column < 3 { Placement::RightOf } else { Placement::LeftOf };
+                let span_cols = edges.span_cols.unwrap_or(1);
+                let placement = if span_cols >= 4 || (span_cols >= 3 && (2..=3).contains(&column)) {
+                    Placement::BelowLeft
+                } else if column < 3 {
+                    Placement::RightOf
+                } else {
+                    Placement::LeftOf
+                };
                 el.relative().child(PopoverAttachment::new(placement, self.render_card(cx)))
             })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_spanning_overlay(
+        &self,
+        seg: SpanningSegment<'_>,
+        visible_days: &[NaiveDate],
+        row_bounds: Rc<Cell<Option<gpui::Bounds<Pixels>>>>,
+        top_offset: f32,
+        left_inset: f32,
+        right_inset: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let num_cols = visible_days.len().max(1);
+        let span_cols = seg.end_col - seg.start_col + 1;
+        let top_y = top_offset + seg.lane as f32 * (DAY_ITEM_HEIGHT + DAY_ITEM_GAP);
+        let left_frac = seg.start_col as f32 / num_cols as f32;
+        let width_frac = span_cols as f32 / num_cols as f32;
+        let edges = BarEdges::from_segment(&seg);
+        let pl = if seg.continues_left { px(0.) } else { px(left_inset) };
+        let pr = if seg.continues_right { px(0.) } else { px(right_inset) };
+        let start_date = seg.start_date;
+        let days_for_task: Rc<[NaiveDate]> = Rc::from(visible_days);
+        let days_for_dl = days_for_task.clone();
+        let days_for_resize = days_for_task.clone();
+        let days_for_event = days_for_task.clone();
+        let bounds_for_task = row_bounds.clone();
+        let bounds_for_dl = row_bounds.clone();
+        let bounds_for_resize = row_bounds.clone();
+        let bounds_for_event = row_bounds;
+
+        let bar: AnyElement = match seg.kind {
+            SpanKind::Task(task) => self
+                .task_bar_with_edges(task, Some(start_date), edges, cx)
+                .into_any_element(),
+            SpanKind::Event(event) => self
+                .event_bar_with_edges(event, start_date, edges, cx)
+                .into_any_element(),
+        };
+
+        let span_id = SharedString::from(format!(
+            "cal-span-{start_date}-{}-{}",
+            seg.lane, seg.start_col
+        ));
+        div()
+            .id(span_id)
+            .absolute()
+            .top(px(top_y))
+            .left(gpui::relative(left_frac))
+            .w(gpui::relative(width_frac))
+            .h(px(DAY_ITEM_HEIGHT))
+            .pl(pl)
+            .pr(pr)
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_drop(cx.listener(move |this, dragged: &DraggedTask, window, cx| {
+                if let Some(day) = date_at_row_cursor(bounds_for_task.get(), &days_for_task, window.mouse_position().x) {
+                    this.drop_on_day(dragged.id, day, cx);
+                }
+            }))
+            .on_drop(cx.listener(move |this, dl: &DraggedDeadline, window, cx| {
+                if let Some(day) = date_at_row_cursor(bounds_for_dl.get(), &days_for_dl, window.mouse_position().x) {
+                    this.drop_deadline_on_day(dl.id, day, cx);
+                }
+            }))
+            .on_drop(cx.listener(move |this, resized: &ResizedTask, window, cx| {
+                if let Some(day) = date_at_row_cursor(bounds_for_resize.get(), &days_for_resize, window.mouse_position().x) {
+                    this.resize_task_to_day(resized, day, cx);
+                }
+            }))
+            .on_drop(cx.listener(move |this, event: &DraggedEvent, window, cx| {
+                if let Some(day) = date_at_row_cursor(bounds_for_event.get(), &days_for_event, window.mouse_position().x) {
+                    this.move_event_to_day(event, day, cx);
+                }
+            }))
+            .child(bar)
+            .into_any_element()
     }
 
     pub(super) fn render_month_grid(&self, today: NaiveDate, has_horizon_banner: bool, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -847,12 +1032,85 @@ impl CalendarView {
             - crate::title_bar::frame_vertical_inset(window)
             - px(CALENDAR_HEADER_HEIGHT + WEEKDAY_HEADER_HEIGHT + banner_height + 1.);
         let slots = day_item_slots(grid_height / shown_weeks.len().max(1) as f32);
+        let lane_top_offset = DAY_TOP_PADDING + DAY_HEADER_HEIGHT + DAY_ITEM_GAP;
         v_flex()
             .flex_1()
             .min_h_0()
             .border_t_1()
             .border_color(colors.border_variant)
             .children(shown_weeks.into_iter().map(|week| {
+                let visible_days: Vec<NaiveDate> = week
+                    .into_iter()
+                    .filter(|d| self.options.shows_day(*d))
+                    .collect();
+                let row_bounds = Rc::new(Cell::new(None::<gpui::Bounds<Pixels>>));
+                let bounds_capture = row_bounds.clone();
+
+                let mut day_cells: Vec<AnyElement> = Vec::with_capacity(visible_days.len());
+                let mut span_overlays: Vec<AnyElement> = Vec::new();
+
+                if let Some(buckets) = buckets.as_ref() {
+                    let tasks_per_day: Vec<Vec<&Task>> = visible_days
+                        .iter()
+                        .map(|d| buckets.tasks.get(d).cloned().unwrap_or_default())
+                        .collect();
+                    let deadlines_per_day: Vec<&[&Task]> = visible_days
+                        .iter()
+                        .map(|d| buckets.deadlines.get(d).map(Vec::as_slice).unwrap_or(&[]))
+                        .collect();
+                    let events_per_day: Vec<Vec<EventBar>> = visible_days
+                        .iter()
+                        .map(|d| buckets.events.get(d).cloned().unwrap_or_default())
+                        .collect();
+                    let extras_per_day: Vec<Vec<Option<AnyElement>>> = visible_days
+                        .iter()
+                        .map(|&d| {
+                            self.day_extras_from_buckets(buckets, d, today, cx)
+                                .into_iter()
+                                .map(Some)
+                                .collect()
+                        })
+                        .collect();
+                    let extras_counts: Vec<usize> = extras_per_day.iter().map(Vec::len).collect();
+
+                    let layout = span_layout::layout_row(
+                        &visible_days,
+                        &tasks_per_day,
+                        &deadlines_per_day,
+                        &events_per_day,
+                        &extras_counts,
+                        Some(slots.min(TASKS_PER_DAY)),
+                    );
+
+                    for (((&date, col_slots), extras), hidden) in visible_days
+                        .iter()
+                        .zip(layout.columns)
+                        .zip(extras_per_day)
+                        .zip(layout.hidden)
+                    {
+                        day_cells.push(self.render_day_with_slots(
+                            date,
+                            today,
+                            slots,
+                            col_slots,
+                            extras,
+                            hidden,
+                            cx,
+                        ));
+                    }
+                    for seg in layout.spanning {
+                        span_overlays.push(self.render_spanning_overlay(
+                            seg,
+                            &visible_days,
+                            row_bounds.clone(),
+                            lane_top_offset,
+                            2.,
+                            3.,
+                            cx,
+                        ));
+                    }
+                }
+
                 h_flex()
                     .flex_1()
                     .items_stretch()
@@ -873,10 +1131,22 @@ impl CalendarView {
                                 ),
                         )
                     })
-                    .children(
-                        week.into_iter()
-                            .filter(|d| self.options.shows_day(*d))
-                            .filter_map(|date| buckets.as_ref().map(|b| self.render_day(date, today, slots, b, cx))),
+                    .child(
+                        h_flex()
+                            .relative()
+                            .flex_1()
+                            .items_stretch()
+                            .min_h_0()
+                            .child(
+                                gpui::canvas(
+                                    move |bounds, _, _| bounds_capture.set(Some(bounds)),
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                            .children(day_cells)
+                            .children(span_overlays),
                     )
             }))
     }

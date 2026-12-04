@@ -295,10 +295,15 @@ impl HorizonsView {
                 }
             }
             ColumnTarget::Day(day) => {
-                if (task.due_date != Some(day) || task.horizon.is_some())
-                    && self.store.set_due(task_id, Some(day), task.due_time).is_ok()
-                {
-                    changed = true;
+                if task.due_date != Some(day) || task.horizon.is_some() {
+                    let moved = if task.end_date.is_some() {
+                        self.store.move_dates(task_id, day).is_ok()
+                    } else {
+                        self.store.set_due(task_id, Some(day), task.due_time).is_ok()
+                    };
+                    if moved {
+                        changed = true;
+                    }
                 }
             }
             ColumnTarget::Horizon(horizon) => {

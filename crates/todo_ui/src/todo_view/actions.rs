@@ -224,17 +224,17 @@ impl TodoView {
             return;
         }
         let today = Self::today();
+        let date = days.map(|d| today + Duration::days(d));
         if self.is_multi_selecting() {
-            let date = days.map(|d| today + Duration::days(d));
             self.run_batch(false, cx, move |store, ids| match date {
                 Some(d) => store.batch_move_dates(ids, d),
                 None => store.batch_set_due(ids, None, None),
             });
             return;
         }
-        self.edit_selected(cx, move |store, task| {
-            let date = days.map(|d| today + Duration::days(d));
-            store.set_due(task.id, date, date.and(task.due_time))
+        self.edit_selected(cx, move |store, task| match date {
+            Some(d) => store.move_dates(task.id, d),
+            None => store.set_due(task.id, None, None),
         });
     }
 
@@ -785,28 +785,28 @@ impl TodoView {
             return;
         }
         let today = Self::today();
-        let existing = self.store.task(id).ok().flatten();
-        let time = existing.as_ref().and_then(|t| t.due_time);
+        let Some(existing) = self.store.task(id).ok().flatten() else {
+            self.reload(cx);
+            return;
+        };
         let result = match &view {
             View::Inbox => self.store.set_list(id, None),
             View::List(list) => self.store.set_list(id, Some(*list)),
-            View::Tag(tag) => match existing {
-                Some(task) if !task.tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase()) => {
-                    let mut tags = task.tags;
+            View::Tag(tag) => {
+                if !existing.tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase()) {
+                    let mut tags = existing.tags;
                     tags.push(tag.clone());
                     self.store.set_tags(id, &tags)
+                } else {
+                    Ok(())
                 }
-                _ => Ok(()),
-            },
-            View::Today | View::Next7Days => self.store.set_due(id, Some(today), time),
-            View::Tomorrow => self.store.set_due(id, Some(today + Duration::days(1)), time),
-            View::Completed => match existing {
-                Some(task) => self.complete_task_from_drop(&task, cx).map(|_| ()),
-                None => Ok(()),
-            },
+            }
+            View::Today | View::Next7Days => self.store.move_dates(id, today),
+            View::Tomorrow => self.store.move_dates(id, today + Duration::days(1)),
+            View::Completed => self.complete_task_from_drop(&existing, cx).map(|_| ()),
             View::WontDo => self.store.set_wont_do(id, true),
             View::Trash => self.store.delete_task(id),
-            View::Day(day) => self.store.set_due(id, Some(*day), time),
+            View::Day(day) => self.store.move_dates(id, *day),
             View::All | View::Search(_) | View::Filter(_) | View::Summary => Ok(()),
         };
         self.check(result);

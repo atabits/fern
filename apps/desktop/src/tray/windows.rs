@@ -6,23 +6,29 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use gpui::Window;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Shell::{
     DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NIM_SETVERSION, NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, RemoveWindowSubclass,
     SetWindowSubclass, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HWND_NOTOPMOST, HWND_TOPMOST,
-    IDI_APPLICATION, IsIconic, IsWindowVisible, LoadIconW, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, MF_UNCHECKED, PostMessageW, RegisterWindowMessageW, SIZE_MINIMIZED, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow,
-    SetWindowPos, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL, WM_RBUTTONUP, WM_SIZE,
+    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu,
+    GetCursorPos, GetSystemMetrics, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDI_APPLICATION,
+    IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, LoadIconW, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
+    MF_STRING, MF_UNCHECKED, PostMessageW, RegisterWindowMessageW, SIZE_MINIMIZED, SM_CXSMICON,
+    SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetForegroundWindow, SetWindowPos, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE,
 };
 use windows::core::{PCWSTR, w};
 
 use super::{TrayAction, TrayLabels, TrayPrefs};
 use crate::i18n;
+
+static TRAY_MONO_DARK_PNG: &[u8] = include_bytes!("../../../../assets/icon/tray-monochrome-dark.png");
+static TRAY_MONO_LIGHT_PNG: &[u8] = include_bytes!("../../../../assets/icon/tray-monochrome-light.png");
 
 const SUBCLASS_ID: usize = 0xFE7B;
 const TRAY_INPUT: u32 = WM_APP + 1;
@@ -35,6 +41,21 @@ const CMD_START_STOPWATCH: usize = 1002;
 const CMD_ALWAYS_ON_TOP: usize = 1003;
 const CMD_QUIT: usize = 1004;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct IconSpec {
+    light_taskbar: bool,
+    cx: i32,
+    cy: i32,
+}
+
+#[derive(Clone, Copy)]
+struct AddedIcon {
+    added: bool,
+    v4: bool,
+    owned_icon: Option<HICON>,
+    spec: Option<IconSpec>,
+}
+
 #[derive(Clone, Copy)]
 struct State {
     hwnd: HWND,
@@ -43,6 +64,8 @@ struct State {
     icon_added: bool,
     v4: bool,
     always_on_top: bool,
+    owned_icon: Option<HICON>,
+    icon_spec: Option<IconSpec>,
     quitting: bool,
     menu_open: bool,
     taskbar_created: u32,
@@ -116,9 +139,12 @@ pub(super) fn hide_to_tray() -> bool {
         return false;
     }
     if !state.icon_added {
-        let (added, v4) = add_icon(state.hwnd);
-        state.icon_added = added;
-        state.v4 = v4;
+        let icon = add_icon(state.hwnd);
+        destroy_owned_icon(&mut state.owned_icon);
+        state.icon_added = icon.added;
+        state.v4 = icon.v4;
+        state.owned_icon = icon.owned_icon;
+        state.icon_spec = icon.spec;
     }
     if !state.icon_added {
         return false;
@@ -179,7 +205,7 @@ pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
     if prefs.always_on_top {
         apply_topmost(hwnd, true);
     }
-    let (icon_added, v4) = add_icon(hwnd);
+    let icon = add_icon(hwnd);
     if let Ok(dir) = crate::data_dir() {
         crate::single_instance::register_window(&dir, hwnd);
     }
@@ -187,14 +213,86 @@ pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
         hwnd,
         enabled: prefs.minimize_to_tray,
         hidden_in_tray: false,
-        icon_added,
-        v4,
+        icon_added: icon.added,
+        v4: icon.v4,
         always_on_top: prefs.always_on_top,
+        owned_icon: icon.owned_icon,
+        icon_spec: icon.spec,
         quitting: false,
         menu_open: false,
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         activate_instance: crate::single_instance::activate_message(),
     }));
+}
+
+fn system_uses_light_taskbar() -> bool {
+    let mut value: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("SystemUsesLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut value as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    status.is_ok() && value != 0
+}
+
+fn destroy_owned_icon(slot: &mut Option<HICON>) {
+    if let Some(hicon) = slot.take() {
+        let _ = unsafe { DestroyIcon(hicon) };
+    }
+}
+
+fn current_icon_spec() -> IconSpec {
+    IconSpec {
+        light_taskbar: system_uses_light_taskbar(),
+        cx: unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16),
+        cy: unsafe { GetSystemMetrics(SM_CYSMICON) }.max(16),
+    }
+}
+
+fn load_tray_icon_for_spec(spec: IconSpec) -> Option<(HICON, Option<HICON>)> {
+    let png = if spec.light_taskbar {
+        TRAY_MONO_DARK_PNG
+    } else {
+        TRAY_MONO_LIGHT_PNG
+    };
+    if let Ok(hicon) = unsafe {
+        CreateIconFromResourceEx(png, true, 0x0003_0000, spec.cx, spec.cy, LR_DEFAULTCOLOR)
+    } {
+        return Some((hicon, Some(hicon)));
+    }
+    let icon = unsafe {
+        GetModuleHandleW(PCWSTR::null())
+            .and_then(|module| LoadIconW(Some(HINSTANCE(module.0)), PCWSTR(std::ptr::without_provenance(1))))
+            .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+    };
+    icon.ok().map(|hicon| (hicon, None))
+}
+
+fn refresh_icon(state: &mut State) {
+    let spec = current_icon_spec();
+    if state.icon_spec == Some(spec) {
+        return;
+    }
+    let Some((icon, owned)) = load_tray_icon_for_spec(spec) else {
+        return;
+    };
+    let mut data = icon_data(state.hwnd);
+    data.uFlags = NIF_ICON;
+    data.hIcon = icon;
+    if unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool() {
+        destroy_owned_icon(&mut state.owned_icon);
+        state.owned_icon = owned;
+        state.icon_spec = Some(spec);
+    } else if let Some(hicon) = owned {
+        let _ = unsafe { DestroyIcon(hicon) };
+    }
 }
 
 fn apply_topmost(hwnd: HWND, topmost: bool) {
@@ -215,14 +313,12 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     }
 }
 
-fn add_icon(hwnd: HWND) -> (bool, bool) {
+fn add_icon(hwnd: HWND) -> AddedIcon {
     clear_tip_cache();
-    let icon = unsafe {
-        GetModuleHandleW(PCWSTR::null())
-            .and_then(|module| LoadIconW(Some(HINSTANCE(module.0)), PCWSTR(std::ptr::without_provenance(1))))
-            .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+    let spec = current_icon_spec();
+    let Some((icon, owned)) = load_tray_icon_for_spec(spec) else {
+        return AddedIcon { added: false, v4: false, owned_icon: None, spec: None };
     };
-    let Ok(icon) = icon else { return (false, false) };
     let mut data = icon_data(hwnd);
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     data.uCallbackMessage = TRAY_INPUT;
@@ -231,11 +327,14 @@ fn add_icon(hwnd: HWND) -> (bool, bool) {
         *target = character;
     }
     if !unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool() {
-        return (false, false);
+        if let Some(hicon) = owned {
+            let _ = unsafe { DestroyIcon(hicon) };
+        }
+        return AddedIcon { added: false, v4: false, owned_icon: None, spec: None };
     }
     data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
     let v4 = unsafe { Shell_NotifyIconW(NIM_SETVERSION, &data) }.as_bool();
-    (true, v4)
+    AddedIcon { added: true, v4, owned_icon: owned, spec: Some(spec) }
 }
 
 fn remove_icon() {
@@ -244,8 +343,10 @@ fn remove_icon() {
         && state.icon_added
     {
         state.icon_added = false;
-        STATE.set(Some(state));
+        state.icon_spec = None;
         let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(state.hwnd)) };
+        destroy_owned_icon(&mut state.owned_icon);
+        STATE.set(Some(state));
     }
 }
 
@@ -340,9 +441,12 @@ unsafe extern "system" fn subclass_proc(
         match message {
             WM_CLOSE if !state.quitting => {
                 if !state.icon_added {
-                    let (added, v4) = add_icon(hwnd);
-                    state.icon_added = added;
-                    state.v4 = v4;
+                    let icon = add_icon(hwnd);
+                    destroy_owned_icon(&mut state.owned_icon);
+                    state.icon_added = icon.added;
+                    state.v4 = icon.v4;
+                    state.owned_icon = icon.owned_icon;
+                    state.icon_spec = icon.spec;
                 }
                 if state.icon_added {
                     state.hidden_in_tray = true;
@@ -360,9 +464,12 @@ unsafe extern "system" fn subclass_proc(
                     && unsafe { IsIconic(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool() }
                 {
                     if !state.icon_added {
-                        let (added, v4) = add_icon(hwnd);
-                        state.icon_added = added;
-                        state.v4 = v4;
+                        let icon = add_icon(hwnd);
+                        destroy_owned_icon(&mut state.owned_icon);
+                        state.icon_added = icon.added;
+                        state.v4 = icon.v4;
+                        state.owned_icon = icon.owned_icon;
+                        state.icon_spec = icon.spec;
                     }
                     if state.icon_added {
                         state.hidden_in_tray = true;
@@ -410,6 +517,10 @@ unsafe extern "system" fn subclass_proc(
                 state.hidden_in_tray = false;
                 STATE.set(Some(state));
             }
+            WM_SETTINGCHANGE if state.icon_added => {
+                refresh_icon(&mut state);
+                STATE.set(Some(state));
+            }
             WM_NCDESTROY => {
                 STATE.set(None);
                 clear_tip_cache();
@@ -417,14 +528,18 @@ unsafe extern "system" fn subclass_proc(
                 if state.icon_added {
                     let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd)) };
                 }
+                destroy_owned_icon(&mut state.owned_icon);
                 let _ = unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
             }
             msg if state.taskbar_created != 0 && msg == state.taskbar_created => {
                 clear_tip_cache();
-                let (added, v4) = add_icon(hwnd);
-                state.icon_added = added;
-                state.v4 = v4;
-                if !added && state.hidden_in_tray {
+                let icon = add_icon(hwnd);
+                destroy_owned_icon(&mut state.owned_icon);
+                state.icon_added = icon.added;
+                state.v4 = icon.v4;
+                state.owned_icon = icon.owned_icon;
+                state.icon_spec = icon.spec;
+                if !icon.added && state.hidden_in_tray {
                     state.hidden_in_tray = false;
                     STATE.set(Some(state));
                     restore(hwnd);
@@ -443,4 +558,16 @@ unsafe extern "system" fn subclass_proc(
         }
     }
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
+#[cfg(test)]
+pub(super) fn load_tray_icon_for_test(light_taskbar: bool) -> Option<(HICON, Option<HICON>)> {
+    let mut spec = current_icon_spec();
+    spec.light_taskbar = light_taskbar;
+    load_tray_icon_for_spec(spec)
+}
+
+#[cfg(test)]
+pub(super) fn destroy_owned_icon_for_test(slot: &mut Option<HICON>) {
+    destroy_owned_icon(slot);
 }

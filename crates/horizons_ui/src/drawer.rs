@@ -95,7 +95,13 @@ impl HorizonsView {
             return;
         };
         let changed = match dest {
-            Some(ColumnTarget::Day(day)) => self.store.set_due(task_id, Some(day), task.due_time).is_ok(),
+            Some(ColumnTarget::Day(day)) => {
+                if task.end_date.is_some() {
+                    self.store.move_dates(task_id, day).is_ok()
+                } else {
+                    self.store.set_due(task_id, Some(day), task.due_time).is_ok()
+                }
+            }
             Some(ColumnTarget::Horizon(horizon)) => {
                 if self.store.set_horizon(task_id, Some(horizon)).is_ok() {
                     if task.due_date.is_none() {
@@ -462,11 +468,17 @@ impl HorizonsView {
             )
             // Tag filter.
             .when(!self.tags.is_empty(), |el| {
-                let tags: Vec<(String, Option<Hsla>)> = self
-                    .tags
-                    .iter()
-                    .map(|t| (t.name.clone(), colors::parse_color(t.color.as_deref())))
-                    .collect();
+                let tags: Vec<(String, String, Option<Hsla>)> = task_ui::tag_picker::ordered_tag_options(
+                    &self.tags,
+                    &[],
+                    &std::collections::HashSet::new(),
+                )
+                .into_iter()
+                .map(|opt| {
+                    let display = if opt.depth > 0 { opt.path } else { opt.name.clone() };
+                    (opt.name, display, colors::parse_color(opt.color.as_deref()))
+                })
+                .collect();
                 el.child(
                     v_flex()
                         .gap(px(4.))
@@ -490,13 +502,13 @@ impl HorizonsView {
                                     },
                                     cx,
                                 ))
-                                .children(tags.into_iter().map(|(name, dot)| {
+                                .children(tags.into_iter().map(|(name, display, dot)| {
                                     let active = self
                                         .filter_tag
                                         .as_deref()
                                         .is_some_and(|t| t.eq_ignore_ascii_case(&name));
                                     let id_key = format!("tag-{name}");
-                                    let label = format!("#{name}");
+                                    let label = format!("#{display}");
                                     self.render_filter_chip(
                                         id_key,
                                         label,

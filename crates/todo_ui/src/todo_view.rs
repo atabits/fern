@@ -155,6 +155,7 @@ struct QuickAddState {
     pub list_side: bool,
     pub draft: AddDraft,
     pub tags: Option<Vec<String>>,
+    pub collapsed_tags: HashSet<String>,
     pub tag_input: Entity<TextInput>,
     pub input_box_open: bool,
     pub date_month: Option<NaiveDate>,
@@ -562,6 +563,7 @@ impl TodoView {
                 list_side: false,
                 draft: AddDraft::default(),
                 tags: None,
+                collapsed_tags: HashSet::new(),
                 tag_input: add_tag_input,
                 input_box_open: false,
                 date_month: None,
@@ -919,6 +921,23 @@ impl TodoView {
             let selected = self.selected.and_then(|id| self.store.task(id).ok().flatten())
                 .filter(|task| task.is_deleted() == (self.view == View::Trash));
             self.selected = selected.as_ref().map(|t| t.id);
+            if let Some(card_id) = self.card {
+                let card_task = self
+                    .store
+                    .task(card_id)
+                    .ok()
+                    .flatten()
+                    .filter(|task| task.is_deleted() == (self.view == View::Trash));
+                if let Some(card_task) = card_task {
+                    let card_lists = lists.clone();
+                    self.card_detail.update(cx, |detail, cx| {
+                        detail.set_lists(card_lists);
+                        detail.refresh(Some(card_task), cx);
+                    });
+                } else {
+                    self.close_card(cx);
+                }
+            }
             self.detail.update(cx, |detail, cx| {
                 detail.set_lists(lists);
                 detail.refresh(selected, cx);

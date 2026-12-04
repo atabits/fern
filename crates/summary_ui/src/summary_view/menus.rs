@@ -256,28 +256,44 @@ impl SummaryView {
                     }))
                     .into_any_element(),
             )
-            .chain(tags.iter().map(|tag| {
-                let name = tag.name.clone();
-                let selected = options.tags.as_ref().is_some_and(|t| t.contains(&name));
-                check(selected, ListItem::new(SharedString::from(format!("more-tag-{name}"))).child(Label::new(format!("#{name}"))))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let name = name.clone();
-                        this.update(cx, |o| {
-                            let mut chosen = o.tags.take().unwrap_or_default();
-                            match chosen.iter().position(|t| *t == name) {
-                                Some(i) => {
-                                    chosen.remove(i);
+            .chain(
+                task_ui::tag_picker::ordered_tag_options(tags, &[], &std::collections::HashSet::new())
+                    .into_iter()
+                    .map(|opt| {
+                        let name = opt.name.clone();
+                        let selected = options.tags.as_ref().is_some_and(|t| t.contains(&name));
+                        check(
+                            selected,
+                            ListItem::new(SharedString::from(format!("more-tag-{name}"))).child(
+                                task_ui::tag_picker::tag_option_label(
+                                    &opt,
+                                    selected,
+                                    false,
+                                    IconSize::Small,
+                                    LabelSize::Default,
+                                    cx,
+                                ),
+                            ),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let name = name.clone();
+                            this.update(cx, |o| {
+                                let mut chosen = o.tags.take().unwrap_or_default();
+                                match chosen.iter().position(|t| *t == name) {
+                                    Some(i) => {
+                                        chosen.remove(i);
+                                    }
+                                    None => chosen.push(name),
                                 }
-                                None => chosen.push(name),
+                                o.tags = (!chosen.is_empty()).then_some(chosen);
+                            });
+                            if this.pending_options.is_some() {
+                                window.focus(&this.focus_handle, cx);
                             }
-                            o.tags = (!chosen.is_empty()).then_some(chosen);
-                        });
-                        if this.pending_options.is_some() {
-                            window.focus(&this.focus_handle, cx);
-                        }
-                    }))
-                    .into_any_element()
-            }))
+                        }))
+                        .into_any_element()
+                    }),
+            )
             .collect::<Vec<_>>();
             let priority_items = std::iter::once(
                 check(options.priorities.is_none(), ListItem::new("more-priority-all").child(Label::new(strings.summary_all_priorities)))

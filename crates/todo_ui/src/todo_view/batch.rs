@@ -615,25 +615,48 @@ impl TodoView {
                                     v_flex()
                                         .pl_2()
                                         .gap_0p5()
-                                        .children(self.tags.iter().map(|tag| {
-                                            let name = tag.name.clone();
-                                            let all_have = !selected_tasks.is_empty() && selected_tasks.iter().all(|t| t.tags.iter().any(|existing| existing == &name));
-                                            ListItem::new(SharedString::from(format!("batch-tag-{name}")))
-                                                .height(px(28.))
-                                                .start_slot(Icon::new(IconName::Tag).size(IconSize::XSmall).color(Color::Muted))
-                                                .child(Label::new(name.clone()).size(LabelSize::Small).truncate())
-                                                .when(all_have, |item| item.end_slot(Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Accent)))
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let tag_name = name.clone();
-                                                    this.run_batch(false, cx, move |store, ids| {
-                                                        if all_have {
-                                                            store.batch_remove_tag(ids, &tag_name)
-                                                        } else {
-                                                            store.batch_add_tag(ids, &tag_name)
-                                                        }
-                                                    });
-                                                }))
-                                        })),
+                                        .children(
+                                            crate::tag_picker::ordered_tag_options(
+                                                &self.tags,
+                                                &[],
+                                                &std::collections::HashSet::new(),
+                                            )
+                                            .into_iter()
+                                            .map(|opt| {
+                                                let name = opt.name.clone();
+                                                let all_have = !selected_tasks.is_empty()
+                                                    && selected_tasks
+                                                        .iter()
+                                                        .all(|t| t.tags.iter().any(|existing| existing == &name));
+                                                ListItem::new(SharedString::from(format!("batch-tag-{name}")))
+                                                    .height(px(28.))
+                                                    .child(crate::tag_picker::tag_option_label(
+                                                        &opt,
+                                                        all_have,
+                                                        false,
+                                                        IconSize::XSmall,
+                                                        LabelSize::Small,
+                                                        cx,
+                                                    ))
+                                                    .when(all_have, |item| {
+                                                        item.end_slot(
+                                                            Icon::new(IconName::Check)
+                                                                .size(IconSize::XSmall)
+                                                                .color(Color::Accent),
+                                                        )
+                                                    })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let tag_name = name.clone();
+                                                        this.run_batch(false, cx, move |store, ids| {
+                                                            if all_have {
+                                                                store.batch_remove_tag(ids, &tag_name)
+                                                            } else {
+                                                                store.batch_add_tag(ids, &tag_name)
+                                                            }
+                                                        });
+                                                    }))
+                                            }),
+                                        ),
                                 )
                             }),
                     )

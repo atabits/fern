@@ -203,12 +203,12 @@ impl CompletionKinds {
 pub fn completion_kinds(tasks: &[Task], first: NaiveDate, last: NaiveDate) -> CompletionKinds {
     let mut kinds = CompletionKinds::default();
     for task in tasks.iter().filter(|t| !t.is_deleted() && !t.is_wont_do()) {
-        match (completed_on(task), task.due_date) {
+        match (completed_on(task), task.effective_end_date()) {
             (Some(day), _) if day < first || day > last => {}
             (Some(_), None) => kinds.undated += 1,
-            (Some(day), Some(due)) if day <= due => kinds.on_time += 1,
+            (Some(day), Some(end)) if day <= end => kinds.on_time += 1,
             (Some(_), Some(_)) => kinds.overdue += 1,
-            (None, Some(due)) if !task.is_completed() && due >= first && due <= last => kinds.uncompleted += 1,
+            (None, Some(_)) if !task.is_completed() && task.overlaps_range(first, last) => kinds.uncompleted += 1,
             (None, _) => {}
         }
     }

@@ -33,6 +33,7 @@ mod menus;
 mod month_grid;
 mod reload;
 mod sidebar;
+mod span_layout;
 mod week_grid;
 
 use event_editor::EventEditor;
@@ -138,6 +139,7 @@ pub struct CalendarView {
     list_colors: std::collections::HashMap<Id, gpui::Hsla>,
     tag_colors: std::collections::HashMap<String, gpui::Hsla>,
     list_names: Vec<(Id, String)>,
+    tags: Vec<fern_core::Tag>,
     tag_names: Vec<String>,
     sidebar_busy_days: HashSet<NaiveDate>,
     /// With Show Habit, all habits and their check-ins; with Show Focus Records, the focus sessions.
@@ -284,6 +286,7 @@ impl CalendarView {
             list_colors: Default::default(),
             tag_colors: Default::default(),
             list_names: Vec::new(),
+            tags: Vec::new(),
             tag_names: Vec::new(),
             sidebar_busy_days: HashSet::new(),
             habits: Vec::new(),

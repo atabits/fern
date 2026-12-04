@@ -373,20 +373,42 @@ impl CalendarView {
                                 check_row("calendar-filter-tags".into(), strings.tags.to_owned(), true, None, all_tags_checked)
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_all_tags_filter(cx))),
                             )
-                            .children(self.tag_names.iter().map(|tag| {
-                                let lower = tag.to_lowercase();
-                                let checked = !self.filter.all && self.filter.tags.contains(&lower);
-                                let icon_color = self.tag_colors.get(&lower).copied().unwrap_or(colors.list_text_muted);
-                                let tag_name = tag.clone();
-                                check_row(
-                                    SharedString::from(format!("calendar-filter-tag-{tag}")),
-                                    tag.clone(),
-                                    false,
-                                    Some((IconName::Tag, icon_color)),
-                                    checked,
+                            .children(
+                                task_ui::tag_picker::ordered_tag_options(
+                                    &self.tags,
+                                    &[],
+                                    &std::collections::HashSet::new(),
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| this.toggle_tag_filter(tag_name.clone(), cx)))
-                            }))
+                                .into_iter()
+                                .map(|opt| {
+                                    let lower = opt.name.to_lowercase();
+                                    let checked = !self.filter.all && self.filter.tags.contains(&lower);
+                                    let tag_name = opt.name.clone();
+                                    let row_id = SharedString::from(format!("calendar-filter-tag-{}", opt.name));
+                                    let box_id = SharedString::from(format!("calendar-filter-tag-{}-box", opt.name));
+                                    h_flex()
+                                        .id(row_id.clone())
+                                        .debug_selector(move || row_id.to_string())
+                                        .h(px(32.))
+                                        .px_2()
+                                        .gap_2()
+                                        .rounded(px(6.))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(colors.list_hover))
+                                        .child(task_ui::tag_picker::tag_option_label(
+                                            &opt,
+                                            false,
+                                            false,
+                                            IconSize::Small,
+                                            LabelSize::Default,
+                                            cx,
+                                        ))
+                                        .child(Checkbox::new(box_id).size(px(15.)).accent().toggle_state(checked))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.toggle_tag_filter(tag_name.clone(), cx)
+                                        }))
+                                }),
+                            )
                         })
                         .child(
                             check_row("calendar-filter-lists".into(), strings.lists.to_owned(), true, None, all_lists_checked)

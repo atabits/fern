@@ -62,7 +62,7 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="0.4.0" date="2026-11-27">
+    <release version="0.4.0" date="2026-12-04">
       <description>
         <p>Zero-knowledge Fern Cloud E2EE sync with OS keychain vault and realtime SSE, performance and WCAG AA contrast polish, and open-source governance docs.</p>
       </description>

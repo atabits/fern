@@ -947,18 +947,45 @@ impl TodoView {
     /// (Enter ticks a typed one, new tags too), then Cancel or OK; they go on the next task added.
     pub(super) fn render_add_tags(&self, picked: &[String], strings: &'static Strings, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let query = self.quick_add.tag_input.read(cx).text().trim().to_lowercase();
-        let mut names: Vec<String> = self.tags.iter().map(|t| t.name.clone()).collect();
-        for tag in picked {
-            if !names.iter().any(|n| n.to_lowercase() == tag.to_lowercase()) {
-                names.push(tag.clone());
-            }
-        }
-        let rows = names.into_iter().filter(|name| name.to_lowercase().contains(&query)).map(|name| {
-            let ticked = picked.iter().any(|t| t.to_lowercase() == name.to_lowercase());
+        let query = self.quick_add.tag_input.read(cx).text().trim().to_owned();
+        let filtering = !query.is_empty();
+        let any_nested = crate::tag_picker::has_tag_hierarchy(&self.tags);
+        let options = if filtering {
+            crate::tag_picker::filter_tag_options(&self.tags, picked, &query)
+        } else {
+            crate::tag_picker::ordered_tag_options(&self.tags, picked, &self.quick_add.collapsed_tags)
+        };
+        let rows = options.into_iter().map(|opt| {
+            let name = opt.name.clone();
+            let lower = name.to_lowercase();
+            let ticked = picked.iter().any(|t| t.to_lowercase() == lower);
+            let is_collapsed = self.quick_add.collapsed_tags.contains(&lower);
+            let entity = cx.entity().downgrade();
+            let on_toggle: Option<crate::tag_picker::ToggleCollapseFn> = opt.has_children.then(|| {
+                let key = lower.clone();
+                Box::new(move |_window: &mut Window, cx: &mut App| {
+                    entity
+                        .update(cx, |this, cx| {
+                            if !this.quick_add.collapsed_tags.remove(&key) {
+                                this.quick_add.collapsed_tags.insert(key.clone());
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                }) as crate::tag_picker::ToggleCollapseFn
+            });
             ListItem::new(SharedString::from(format!("add-tag-{name}")))
-                .start_slot(Icon::new(IconName::Tag).color(Color::Muted))
-                .child(Label::new(name.clone()).truncate())
+                .child(crate::tag_picker::tag_option_tree_label(
+                    &opt,
+                    ticked,
+                    any_nested,
+                    is_collapsed,
+                    filtering,
+                    IconSize::Small,
+                    LabelSize::Default,
+                    on_toggle,
+                    cx,
+                ))
                 .when(ticked, |item| item.end_slot(Icon::new(IconName::Check).size(IconSize::Small).color(Color::Accent)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(picked) = this.quick_add.tags.as_mut() {

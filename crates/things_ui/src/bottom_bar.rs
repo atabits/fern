@@ -1,9 +1,10 @@
 //! Calm Things 3 bottom action bar (`+ New To-Do`, `When`, `Move`, `Quick Find`) and Magic Plus.
 
 use desktop_common::colors;
-use fern_core::{Id, List, ListFolder, Task};
+use fern_core::{Id, List, ListFolder, ListTree, Task};
 use fern_i18n::Strings;
 use gpui::{AnyElement, Context, FontWeight, Window, div, px};
+use task_ui::project_picker;
 use ui::prelude::*;
 use ui::{
     Button, ButtonSize, ButtonVariant, Disableable, Divider, Icon, IconName, IconSize, Label,
@@ -43,15 +44,17 @@ pub fn render_move_popover<V: 'static>(
     on_close: impl Fn(&mut V, &mut Window, &mut Context<V>) + Clone + 'static,
 ) -> AnyElement {
     let accent = cx.theme().colors().accent;
-    let active_lists: Vec<&List> = lists.iter().filter(|l| !l.archived).collect();
+    let tree = ListTree::build(lists);
+    let active_in_order: Vec<(&List, usize)> = tree.flatten_active_with_depth(|_| true);
 
-    let project_item = |list: &List, indented: bool, cx: &mut Context<V>| {
+    let project_item = |list: &List, depth: usize, extra_indent: bool, cx: &mut Context<V>| {
         let id = list.id;
         let selected = current_list == Some(id);
         let dot_color = colors::parse_color(list.color.as_deref()).unwrap_or(accent);
         let pick = on_pick.clone();
+        let pad = project_picker::indent_px(depth) + if extra_indent { px(12.) } else { px(0.) };
         div()
-            .when(indented, |el| el.pl_3())
+            .pl(pad)
             .child(
                 ListItem::new(SharedString::from(format!("move-proj-{id}")))
                     .height(px(30.))
@@ -95,14 +98,18 @@ pub fn render_move_popover<V: 'static>(
             .into_any_element(),
     );
 
-    let standalone: Vec<&List> = active_lists.iter().copied().filter(|l| l.folder.is_none()).collect();
-    let folder_groups: Vec<(&ListFolder, Vec<&List>)> = folders
+    let standalone: Vec<(&List, usize)> = active_in_order
+        .iter()
+        .copied()
+        .filter(|(l, _)| l.folder.is_none())
+        .collect();
+    let folder_groups: Vec<(&ListFolder, Vec<(&List, usize)>)> = folders
         .iter()
         .filter_map(|folder| {
-            let children: Vec<&List> = active_lists
+            let children: Vec<(&List, usize)> = active_in_order
                 .iter()
                 .copied()
-                .filter(|l| l.folder == Some(folder.id))
+                .filter(|(l, _)| l.folder == Some(folder.id))
                 .collect();
             (!children.is_empty()).then_some((folder, children))
         })
@@ -110,8 +117,8 @@ pub fn render_move_popover<V: 'static>(
     if !standalone.is_empty() || !folder_groups.is_empty() {
         rows.push(div().my_1().child(Divider::horizontal()).into_any_element());
     }
-    for list in standalone {
-        rows.push(project_item(list, false, cx));
+    for (list, depth) in standalone {
+        rows.push(project_item(list, depth, false, cx));
     }
     for (folder, children) in folder_groups {
         rows.push(
@@ -128,8 +135,8 @@ pub fn render_move_popover<V: 'static>(
                 )
                 .into_any_element(),
         );
-        for list in children {
-            rows.push(project_item(list, true, cx));
+        for (list, depth) in children {
+            rows.push(project_item(list, depth, true, cx));
         }
     }
 

@@ -736,3 +736,53 @@ fn inline_subproject_omits_tasks_header_and_scopes_completed_collapse_independen
     assert!(!folded.iter().any(|r| matches!(r, Row::Task { task, .. } if task.id == a_done.id)));
     assert!(folded.iter().any(|r| matches!(r, Row::Task { task, .. } if task.id == b_done.id)));
 }
+
+#[test]
+fn multi_day_range_labels_tones_and_grouping_not_overdue_while_in_range() {
+    let today = d(2026, 12, 3);
+
+    // Issue #23 exact case: Dec 1 - Dec 4 on Dec 3 -> NOT overdue.
+    let mut in_range = task("In range");
+    in_range.due_date = Some(d(2026, 12, 1));
+    in_range.end_date = Some(d(2026, 12, 4));
+    assert_eq!(
+        detail_due_label_for_range("Dec 1 - Dec 4".into(), d(2026, 12, 1), Some(d(2026, 12, 4)), today, &EN),
+        "Dec 1 - Dec 4"
+    );
+    assert_eq!(overdue_due_tone(&in_range, today), DeadlineTone::Muted);
+    assert_eq!(
+        task_row_due_label_with(&in_range, today, &EN, false, false),
+        Some(("Dec 1 - Dec 4".to_owned(), false))
+    );
+
+    // Past end date: Dec 1 - Dec 2 on Dec 3 -> 1d overdue; on Dec 5 -> 3d overdue.
+    let mut ended = task("Ended range");
+    ended.due_date = Some(d(2026, 12, 1));
+    ended.end_date = Some(d(2026, 12, 2));
+    assert_eq!(
+        detail_due_label_for_range("Dec 1 - Dec 2".into(), d(2026, 12, 1), Some(d(2026, 12, 2)), today, &EN),
+        "Dec 1 - Dec 2, 1d overdue"
+    );
+    assert_eq!(
+        detail_due_label_for_range("Dec 1 - Dec 2".into(), d(2026, 12, 1), Some(d(2026, 12, 2)), d(2026, 12, 5), &EN),
+        "Dec 1 - Dec 2, 3d overdue"
+    );
+    assert_eq!(overdue_due_tone(&ended, today), DeadlineTone::Error);
+    assert_eq!(
+        task_row_due_label_with(&ended, today, &EN, false, false),
+        Some(("Dec 1 - Dec 2".to_owned(), true))
+    );
+
+    // Future range: Dec 6 - Dec 9 on Dec 3 -> 3d left.
+    assert_eq!(
+        detail_due_label_for_range("Dec 6 - Dec 9".into(), d(2026, 12, 6), Some(d(2026, 12, 9)), today, &EN),
+        "Dec 6 - Dec 9, 3d left"
+    );
+
+    // Grouping by Date and Next 7 Days places in-range task under Today, NOT Overdue.
+    let grouped = grouped_rows_with(&[in_range.clone(), ended.clone()], GroupBy::Date, today, false, false, &EN);
+    assert_eq!(shape(&grouped), ["## Overdue 1", "Ended range", "## Today 1", "In range"]);
+
+    let next7 = next_days_rows_with(&[in_range, ended], today, chrono::Weekday::Mon, false, &EN);
+    assert_eq!(shape(&next7), ["## Overdue 1", "Ended range", "## Thursday, Today 1", "In range"]);
+}

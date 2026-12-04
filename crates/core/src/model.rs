@@ -249,9 +249,33 @@ impl Task {
         self.completed_at.is_some()
     }
 
+    /// Effective end date of the task's scheduled range: `end_date` clamped to at least
+    /// `due_date`, or `due_date` itself for single-day tasks. `None` when `due_date` is `None`.
+    pub fn effective_end_date(&self) -> Option<NaiveDate> {
+        self.due_date.map(|start| self.end_date.unwrap_or(start).max(start))
+    }
+
     /// Whether the task falls on `date`: its due date, or any day of its duration.
     pub fn occurs_on(&self, date: NaiveDate) -> bool {
         self.due_date.is_some_and(|start| start <= date && date <= self.end_date.unwrap_or(start).max(start))
+    }
+
+    /// Whether the task's scheduled date range `[due_date, effective_end_date]` overlaps `[first, last]`.
+    pub fn overlaps_range(&self, first: NaiveDate, last: NaiveDate) -> bool {
+        self.due_date
+            .is_some_and(|start| start <= last && self.end_date.unwrap_or(start).max(start) >= first)
+    }
+
+    /// Anchor date relative to `today` for grouping and overdue checks:
+    /// - `end` when the whole range has already passed (`end < today`),
+    /// - `today` when `today` falls inside `[start, end]`,
+    /// - `start` when the range starts in the future (`start > today`).
+    ///
+    /// For single-day tasks (`start == end`), this always returns `due_date`.
+    pub fn effective_date_on(&self, today: NaiveDate) -> Option<NaiveDate> {
+        let start = self.due_date?;
+        let end = self.end_date.unwrap_or(start).max(start);
+        Some(today.clamp(start, end))
     }
 
     pub fn is_wont_do(&self) -> bool {
@@ -298,10 +322,10 @@ impl Task {
         self.deleted_at.is_some()
     }
 
-    /// True when the scheduled date (or an unscheduled deadline) is before `today`.
+    /// True when the scheduled date range (or an unscheduled deadline) has ended before `today`.
     pub fn is_overdue(&self, today: NaiveDate) -> bool {
         !self.is_completed()
-            && (self.due_date.is_some_and(|due| due < today)
+            && (self.effective_end_date().is_some_and(|end| end < today)
                 || (self.due_date.is_none() && self.deadline.is_some_and(|dl| dl < today)))
     }
 

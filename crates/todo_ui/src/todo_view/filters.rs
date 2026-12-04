@@ -389,9 +389,7 @@ impl TodoView {
                     ),
             );
             for task in in_list {
-                let due = task
-                    .due_date
-                    .map(|date| crate::task_rows::due_label(date, task.due_time, today, strings, cx));
+                let due = crate::task_rows::task_row_due_label(task, today, strings, false, cx);
                 let horizon_badge = crate::task_rows::horizon_badge(task, today, strings);
                 body = body.child(
                     h_flex()
@@ -568,31 +566,40 @@ impl TodoView {
                         }),
                     ),
                 )
-                .children(self.tags.iter().map(|tag| {
-                    let name = tag.name.clone();
-                    chip(
-                        id(&format!("tag-{name}")),
-                        format!("#{name}"),
-                        names
-                            .iter()
-                            .any(|n| n.to_lowercase() == name.to_lowercase()),
-                        cx,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.update_condition(i, cx, |c| {
-                            if let Value::Tags { names, .. } = &mut c.value {
-                                if let Some(at) = names
+                .children(
+                    crate::tag_picker::ordered_tag_options(&self.tags, &[], &std::collections::HashSet::new())
+                        .into_iter()
+                        .map(|opt| {
+                            let name = opt.name.clone();
+                            let display = if opt.depth > 0 {
+                                format!("#{}", opt.path)
+                            } else {
+                                format!("#{name}")
+                            };
+                            chip(
+                                id(&format!("tag-{name}")),
+                                display,
+                                names
                                     .iter()
-                                    .position(|n| n.to_lowercase() == name.to_lowercase())
-                                {
-                                    names.remove(at);
-                                } else {
-                                    names.push(name.clone());
-                                }
-                            }
-                        })
-                    }))
-                }))
+                                    .any(|n| n.to_lowercase() == name.to_lowercase()),
+                                cx,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.update_condition(i, cx, |c| {
+                                    if let Value::Tags { names, .. } = &mut c.value {
+                                        if let Some(at) = names
+                                            .iter()
+                                            .position(|n| n.to_lowercase() == name.to_lowercase())
+                                        {
+                                            names.remove(at);
+                                        } else {
+                                            names.push(name.clone());
+                                        }
+                                    }
+                                })
+                            }))
+                        }),
+                )
                 .into_any_element(),
             Value::Date(dates) | Value::Deadline(dates) => {
                 let is_deadline = matches!(&condition.value, Value::Deadline(_));

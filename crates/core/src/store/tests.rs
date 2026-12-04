@@ -3165,3 +3165,241 @@ fn convert_task_to_project_cleans_up_attachments_and_plugin_meta() -> Result<()>
     assert!(meta_ids.contains(&live_sub.id.to_string()));
     Ok(())
 }
+
+#[test]
+fn multi_day_range_overdue_tomorrow_and_day_views() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let today = d(2026, 12, 3);
+    let tomorrow = d(2026, 12, 4);
+
+    // Issue #23: Dec 1 .. Dec 4 when today is Dec 3 -> active (NOT overdue), covers Today & Tomorrow.
+    let active_span = store.create_task(
+        TaskDraft {
+            title: "Dec 1 - Dec 4".into(),
+            due_date: Some(d(2026, 12, 1)),
+            end_date: Some(d(2026, 12, 4)),
+            ..Default::default()
+        },
+        true,
+    )?;
+    // Issue #28: Dec 2 .. Dec 5 when today is Dec 3 -> active, appears in Today, Tomorrow, Day(Dec 5).
+    let tomorrow_span = store.create_task(
+        TaskDraft {
+            title: "Dec 2 - Dec 5".into(),
+            due_date: Some(d(2026, 12, 2)),
+            end_date: Some(d(2026, 12, 5)),
+            ..Default::default()
+        },
+        true,
+    )?;
+    // Already-finished range: Dec 1 .. Dec 2 when today is Dec 3 -> IS overdue, NOT in Tomorrow.
+    let ended_span = store.create_task(
+        TaskDraft {
+            title: "Dec 1 - Dec 2".into(),
+            due_date: Some(d(2026, 12, 1)),
+            end_date: Some(d(2026, 12, 2)),
+            ..Default::default()
+        },
+        true,
+    )?;
+    // Ends today: Dec 1 .. Dec 3 -> active today, NOT overdue, NOT in Tomorrow.
+    let ends_today = store.create_task(
+        TaskDraft {
+            title: "Dec 1 - Dec 3".into(),
+            due_date: Some(d(2026, 12, 1)),
+            end_date: Some(today),
+            ..Default::default()
+        },
+        true,
+    )?;
+
+    assert!(!active_span.is_overdue(today), "today is within Dec 1..=Dec 4");
+    assert!(!tomorrow_span.is_overdue(today), "today is within Dec 2..=Dec 5");
+    assert!(!ends_today.is_overdue(today), "ending today is not overdue");
+    assert!(ended_span.is_overdue(today), "ended yesterday IS overdue");
+    assert!(active_span.is_overdue(d(2026, 12, 5)), "past end date IS overdue");
+
+    assert_eq!(active_span.effective_date_on(today), Some(today));
+    assert_eq!(ended_span.effective_date_on(today), Some(d(2026, 12, 2)));
+    assert_eq!(active_span.effective_date_on(d(2026, 11, 29)), Some(d(2026, 12, 1)));
+
+    let tomorrow_tasks = store.tasks_in(&View::Tomorrow, today)?;
+    let tomorrow_titles = titles(&tomorrow_tasks);
+    assert!(tomorrow_titles.contains(&"Dec 1 - Dec 4"), "Dec 1..4 spans tomorrow Dec 4");
+    assert!(tomorrow_titles.contains(&"Dec 2 - Dec 5"), "Dec 2..5 spans tomorrow Dec 4");
+    assert!(!tomorrow_titles.contains(&"Dec 1 - Dec 2"));
+    assert!(!tomorrow_titles.contains(&"Dec 1 - Dec 3"));
+
+    let counts = store.counts(today)?;
+    assert_eq!(counts.tomorrow, 2, "sidebar count for Tomorrow includes spanning multi-day tasks");
+    assert_eq!(counts.today, 4);
+
+    // View::Day includes multi-day spans covering that day.
+    let dec5_tasks = store.tasks_in(&View::Day(d(2026, 12, 5)), today)?;
+    assert_eq!(titles(&dec5_tasks), vec!["Dec 2 - Dec 5"]);
+
+    // MatrixDate::Overdue / Today / Tomorrow respect end_date.
+    use crate::matrix::MatrixDate;
+    assert!(!MatrixDate::Overdue.matches_range(active_span.due_date, active_span.end_date, today));
+    assert!(MatrixDate::Today.matches_range(active_span.due_date, active_span.end_date, today));
+    assert!(MatrixDate::Tomorrow.matches_range(active_span.due_date, active_span.end_date, today));
+    assert!(MatrixDate::Overdue.matches_range(ended_span.due_date, ended_span.end_date, today));
+    assert!(!MatrixDate::Tomorrow.matches_range(ends_today.due_date, ends_today.end_date, today));
+
+    // Horizons day partition respects multi-day spans and does not mark in-range tasks as overdue.
+    let all = store.tasks()?;
+    let (for_today, overdue_today) = crate::horizon::horizons_day_partition(&all, &[], today, today, false);
+    assert!(for_today.iter().any(|t| t.id == active_span.id));
+    assert!(!overdue_today.iter().any(|t| t.id == active_span.id));
+    assert!(overdue_today.iter().any(|t| t.id == ended_span.id));
+    let (for_tomorrow, _) = crate::horizon::horizons_day_partition(&all, &[], tomorrow, today, false);
+    assert!(for_tomorrow.iter().any(|t| t.id == tomorrow_span.id));
+
+    // Clearing due_date on a multi-day task also clears end_date & end_time so no ghost span lingers.
+    store.set_due_end(
+        ended_span.id,
+        Some((d(2026, 12, 2), NaiveTime::from_hms_opt(17, 0, 0))),
+    )?;
+    store.set_due(ended_span.id, None, None)?;
+    let cleared = store.task(ended_span.id)?.expect("task still exists");
+    assert_eq!(cleared.due_date, None);
+    assert_eq!(cleared.due_time, None);
+    assert_eq!(cleared.end_date, None);
+    assert_eq!(cleared.end_time, None);
+
+    // Moving a multi-day task preserves its span duration.
+    store.move_dates(active_span.id, d(2026, 12, 10))?;
+    let moved = store.task(active_span.id)?.expect("moved task");
+    assert_eq!(moved.due_date, Some(d(2026, 12, 10)));
+    assert_eq!(moved.end_date, Some(d(2026, 12, 13)));
+    Ok(())
+}
+
+#[test]
+fn move_dates_preserves_times_and_clears_stale_snooze() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let start_time = NaiveTime::from_hms_opt(9, 30, 0).unwrap();
+    let end_time = NaiveTime::from_hms_opt(17, 15, 0).unwrap();
+    let snooze_at = d(2026, 12, 1).and_hms_opt(10, 0, 0).unwrap();
+    let deadline = d(2026, 12, 20);
+
+    // 1. Multi-day timed task: preserves span duration, due_time, end_time, deadline; clears snoozed_until.
+    let multi = store.create_task(
+        TaskDraft {
+            title: "Multi-day conference".into(),
+            due_date: Some(d(2026, 12, 1)),
+            due_time: Some(start_time),
+            end_date: Some(d(2026, 12, 3)),
+            end_time: Some(end_time),
+            deadline: Some(deadline),
+            ..Default::default()
+        },
+        true,
+    )?;
+    store.snooze_task(multi.id, snooze_at)?;
+    assert_eq!(store.task(multi.id)?.unwrap().snoozed_until, Some(snooze_at));
+
+    store.move_dates(multi.id, d(2026, 12, 10))?;
+    let moved_multi = store.task(multi.id)?.unwrap();
+    assert_eq!(moved_multi.due_date, Some(d(2026, 12, 10)));
+    assert_eq!(moved_multi.end_date, Some(d(2026, 12, 12)));
+    assert_eq!(moved_multi.due_time, Some(start_time));
+    assert_eq!(moved_multi.end_time, Some(end_time));
+    assert_eq!(moved_multi.deadline, Some(deadline));
+    assert_eq!(moved_multi.snoozed_until, None);
+    assert_eq!(moved_multi.horizon, None);
+
+    // 2. Single-day timed block (end_date = None, due_time + end_time set): preserves end_time and clears snooze.
+    let block = store.add_task("Deep work block")?;
+    store.resize_timed_range(block.id, d(2026, 12, 2), start_time, end_time, None)?;
+    store.snooze_task(block.id, snooze_at)?;
+    store.move_dates(block.id, d(2026, 12, 8))?;
+    let moved_block = store.task(block.id)?.unwrap();
+    assert_eq!(moved_block.due_date, Some(d(2026, 12, 8)));
+    assert_eq!(moved_block.end_date, None);
+    assert_eq!(moved_block.due_time, Some(start_time));
+    assert_eq!(moved_block.end_time, Some(end_time));
+    assert_eq!(moved_block.snoozed_until, None);
+
+    // 3. Horizon / undated task: sets due_date, clears horizon & snoozed_until, keeps end_date/end_time None.
+    let horizon_task = store.add_task("Horizon item")?;
+    store.set_horizon(horizon_task.id, Some(crate::horizon::Horizon::Month { year: 2026, month: 12 }))?;
+    store.snooze_task(horizon_task.id, snooze_at)?;
+    store.move_dates(horizon_task.id, d(2026, 12, 15))?;
+    let moved_horizon = store.task(horizon_task.id)?.unwrap();
+    assert_eq!(moved_horizon.due_date, Some(d(2026, 12, 15)));
+    assert_eq!(moved_horizon.due_time, None);
+    assert_eq!(moved_horizon.end_date, None);
+    assert_eq!(moved_horizon.end_time, None);
+    assert_eq!(moved_horizon.horizon, None);
+    assert_eq!(moved_horizon.snoozed_until, None);
+    Ok(())
+}
+
+#[test]
+fn move_dates_and_rollover_heal_inverted_legacy_spans_and_resize_clears_snooze() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let early = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
+    let late = NaiveTime::from_hms_opt(15, 0, 0).unwrap();
+    let snooze_at = d(2026, 12, 1).and_hms_opt(11, 0, 0).unwrap();
+
+    // 1. Legacy v0.3.0 inverted span (`end_date < due_date`, plus `end_time < due_time`):
+    // move_dates heals it instead of shifting a negative duration forward.
+    let legacy = store.add_task("Legacy inverted")?;
+    store.set_due(legacy.id, Some(d(2026, 12, 10)), Some(late))?;
+    store.set_due_end(legacy.id, Some((d(2026, 12, 5), Some(early))))?;
+    store.snooze_task(legacy.id, snooze_at)?;
+    store.move_dates(legacy.id, d(2026, 12, 15))?;
+    let healed = store.task(legacy.id)?.unwrap();
+    assert_eq!(healed.due_date, Some(d(2026, 12, 15)));
+    assert_eq!(healed.end_date, None);
+    assert_eq!(healed.due_time, Some(late));
+    assert_eq!(healed.end_time, None);
+    assert_eq!(healed.snoozed_until, None);
+
+    // 2. Same-day explicit end_date == due_date timed block preserves both dates & times.
+    let same_day = store.add_task("Same day timed")?;
+    store.set_due(same_day.id, Some(d(2026, 12, 2)), Some(early))?;
+    store.set_due_end(same_day.id, Some((d(2026, 12, 2), Some(late))))?;
+    store.move_dates(same_day.id, d(2026, 12, 9))?;
+    let moved_same = store.task(same_day.id)?.unwrap();
+    assert_eq!(moved_same.due_date, Some(d(2026, 12, 9)));
+    assert_eq!(moved_same.end_date, Some(d(2026, 12, 9)));
+    assert_eq!(moved_same.due_time, Some(early));
+    assert_eq!(moved_same.end_time, Some(late));
+
+    // 3. resize_dates and resize_timed_range clear stale reminder snoozes.
+    let resized = store.add_task("Resized task")?;
+    store.set_due(resized.id, Some(d(2026, 12, 1)), None)?;
+    store.snooze_task(resized.id, snooze_at)?;
+    store.resize_dates(resized.id, d(2026, 12, 2), d(2026, 12, 5))?;
+    let after_resize_dates = store.task(resized.id)?.unwrap();
+    assert_eq!(after_resize_dates.due_date, Some(d(2026, 12, 2)));
+    assert_eq!(after_resize_dates.end_date, Some(d(2026, 12, 5)));
+    assert_eq!(after_resize_dates.snoozed_until, None);
+
+    store.snooze_task(resized.id, snooze_at)?;
+    store.resize_timed_range(resized.id, d(2026, 12, 3), early, late, None)?;
+    let after_resize_timed = store.task(resized.id)?.unwrap();
+    assert_eq!(after_resize_timed.due_date, Some(d(2026, 12, 3)));
+    assert_eq!(after_resize_timed.due_time, Some(early));
+    assert_eq!(after_resize_timed.end_time, Some(late));
+    assert_eq!(after_resize_timed.snoozed_until, None);
+
+    // 4. rollover_overdue_to_day heals inverted legacy end_date and orphaned end_date without due_date.
+    let inv_roll = store.add_task("Inverted rollover")?;
+    store.set_due(inv_roll.id, Some(d(2026, 12, 4)), Some(late))?;
+    store.set_due_end(inv_roll.id, Some((d(2026, 12, 1), Some(early))))?;
+    let orphan_roll = store.add_task("Orphan end rollover")?;
+    store.set_due_end(orphan_roll.id, Some((d(2026, 12, 1), Some(late))))?;
+    store.rollover_overdue_to_day(&[inv_roll.id, orphan_roll.id], d(2026, 12, 10))?;
+    let inv_after = store.task(inv_roll.id)?.unwrap();
+    assert_eq!(inv_after.due_date, Some(d(2026, 12, 10)));
+    assert_eq!(inv_after.end_date, None);
+    assert_eq!(inv_after.end_time, None);
+    let orphan_after = store.task(orphan_roll.id)?.unwrap();
+    assert_eq!(orphan_after.due_date, Some(d(2026, 12, 10)));
+    assert_eq!(orphan_after.end_date, None);
+    assert_eq!(orphan_after.end_time, None);
+    Ok(())
+}

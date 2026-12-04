@@ -23,8 +23,8 @@ fn task_line(task: &Task, today: NaiveDate, strings: &Strings, hour12: bool, dep
     let wont_do = task.is_wont_do();
     let is_note = task.kind == fern_core::Kind::Note;
     let mut meta = Vec::new();
-    if let Some(date) = task.due_date {
-        meta.push(task_rows::due_label_with(date, task.due_time, today, strings, hour12).0);
+    if let Some((label, _)) = task_rows::task_row_due_label_with(task, today, strings, false, hour12) {
+        meta.push(label);
     }
     if let Some(deadline) = task.deadline {
         meta.push(format!(

@@ -216,12 +216,13 @@ impl CalendarView {
         self.tag_names.clear();
         self.tag_colors.clear();
         self.tag_names.reserve(all_tags.len());
-        for tag in all_tags {
+        for tag in &all_tags {
             if let Some(color) = crate::lists_panel::parse_color(tag.color.as_deref()) {
                 self.tag_colors.insert(tag.name.to_lowercase(), color);
             }
-            self.tag_names.push(tag.name);
+            self.tag_names.push(tag.name.clone());
         }
+        self.tags = all_tags;
         self.filter = self
             .store
             .setting("calendar_list_filter")

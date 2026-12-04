@@ -6,6 +6,7 @@ pub mod print;
 pub mod project_picker;
 pub mod search_modal;
 pub mod tag_dialog;
+pub mod tag_picker;
 pub mod task_detail;
 pub mod task_menu;
 pub mod task_rows;

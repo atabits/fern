@@ -273,20 +273,37 @@ impl SettingsWindow {
                 (SharedString::from(name), priority == defaults.priority, pick)
             })
             .collect();
-        let tag_options = std::iter::once(None)
-            .chain(self.cached_tags.iter().map(|t| Some(t.name.clone())))
-            .map(|tag| {
-                let selected = tag == defaults.tag;
-                let label = SharedString::from(
-                    tag.clone()
-                        .unwrap_or_else(|| strings.none_option.to_owned()),
-                );
-                let pick: SelectPick = Box::new(move |this, window, cx| {
-                    this.update(window, cx, |p| p.task_defaults.tag = tag.clone())
-                });
-                (label, selected, pick)
+        let empty_collapsed = std::collections::HashSet::new();
+        let ordered_tags = task_ui::tag_picker::ordered_tag_options(
+            &self.cached_tags,
+            &[],
+            &empty_collapsed,
+        );
+        let default_tag_label = defaults
+            .tag
+            .as_deref()
+            .map(|name| {
+                ordered_tags
+                    .iter()
+                    .find(|opt| opt.name == name)
+                    .map_or_else(|| name.to_owned(), |opt| opt.path.clone())
             })
-            .collect();
+            .unwrap_or_else(|| strings.none_option.to_owned());
+        let mut tag_options: Vec<SelectOption> = vec![(
+            SharedString::from(strings.none_option),
+            defaults.tag.is_none(),
+            Box::new(|this, window, cx| this.update(window, cx, |p| p.task_defaults.tag = None)),
+        )];
+        tag_options.extend(ordered_tags.into_iter().map(|opt| {
+            let selected = defaults.tag.as_deref() == Some(opt.name.as_str());
+            let prefix = "  ".repeat(opt.depth.min(6));
+            let label = SharedString::from(format!("{prefix}{}", opt.name));
+            let name = opt.name;
+            let pick: SelectPick = Box::new(move |this, window, cx| {
+                this.update(window, cx, |p| p.task_defaults.tag = Some(name.clone()))
+            });
+            (label, selected, pick)
+        }));
         vec![
             self.select_row(
                 None,
@@ -299,11 +316,7 @@ impl SettingsWindow {
             self.select_row(
                 None,
                 strings.default_tag,
-                defaults
-                    .tag
-                    .clone()
-                    .unwrap_or_else(|| strings.none_option.to_owned())
-                    .into(),
+                default_tag_label.into(),
                 Menu::DefaultTag,
                 tag_options,
                 cx,

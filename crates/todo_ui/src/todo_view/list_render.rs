@@ -973,17 +973,22 @@ impl TodoView {
         );
         let merge_same_day = task.due_date.is_some()
             && task.due_date == task.deadline
+            && task.end_date.is_none_or(|e| Some(e) == task.due_date)
             && task.due_time.is_none()
             && !closed_view;
         let due = (!merge_same_day)
             .then(|| {
-                task.due_date.map(|date| {
-                    if matches!(self.view, View::Completed | View::WontDo) {
-                        (task_rows::closed_due_label(date, today, strings), false)
-                    } else {
-                        task_rows::row_due_label(date, task.due_time, today, strings, self.preferences.countdown_dates, cx)
-                    }
-                })
+                if matches!(self.view, View::Completed | View::WontDo) {
+                    task.due_date.map(|date| {
+                        let label = match task.end_date.filter(|&e| e > date) {
+                            Some(end) => crate::due_picker::range_label(date, task.due_time, end, task.end_time, strings, cx),
+                            None => task_rows::closed_due_label(date, today, strings),
+                        };
+                        (label, false)
+                    })
+                } else {
+                    task_rows::task_row_due_label(task, today, strings, self.preferences.countdown_dates, cx)
+                }
             })
             .flatten();
         let due_tone = task_rows::overdue_due_tone(task, today);

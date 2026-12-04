@@ -333,21 +333,36 @@ impl MergeDialog {
 impl Render for MergeDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let strings = i18n::t(cx);
-        let others: Vec<String> = self.tags.iter().map(|t| t.name.clone()).filter(|n| *n != self.from).collect();
         let into = self.into.clone();
-        let items: Vec<AnyElement> = others
-            .into_iter()
-            .map(|name| {
-                let on = into.as_ref() == Some(&name);
-                let pick = name.clone();
-                choice(SharedString::from(format!("merge-into-{name}")), name.into(), on)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        (this.into, this.open) = (Some(pick.clone()), false);
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            })
-            .collect();
+        let items: Vec<AnyElement> = crate::tag_picker::ordered_tag_options(
+            &self.tags,
+            &[],
+            &std::collections::HashSet::new(),
+        )
+        .into_iter()
+        .filter(|opt| opt.name != self.from)
+        .map(|opt| {
+            let name = opt.name.clone();
+            let on = into.as_ref() == Some(&name);
+            let pick = name.clone();
+            ListItem::new(SharedString::from(format!("merge-into-{name}")))
+                .height(px(34.))
+                .child(crate::tag_picker::tag_option_label(
+                    &opt,
+                    on,
+                    false,
+                    IconSize::Small,
+                    LabelSize::Default,
+                    cx,
+                ))
+                .when(on, |el| el.end_slot(Icon::new(IconName::Check).size(IconSize::Small).color(Color::Accent)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    (this.into, this.open) = (Some(pick.clone()), false);
+                    cx.notify();
+                }))
+                .into_any_element()
+        })
+        .collect();
         let open = self.open;
         let field = div()
             .relative()

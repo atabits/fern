@@ -295,6 +295,7 @@ pub fn render(
         let on_drop_task = on_drop_task.clone();
         let drop_view = view.clone();
         let accent = colors.accent;
+        let dot_id = id.clone();
         // Every entry is also a drop target for dragged tasks.
         let item = ListItem::new(SharedString::from(id.clone()))
             .height(px(38.))
@@ -305,18 +306,32 @@ pub fn render(
             .child(Label::new(label).color(colors.list_text).truncate())
             .end_slot(
                 h_flex()
+                    .flex_none()
+                    .items_center()
                     .gap_2()
-                    .when_some(dot, |el, color| el.child(div().size(px(6.)).rounded_full().bg(color)))
-                    .when_some(count.filter(|c| *c > 0), |el, count| {
+                    .when_some(dot, |el, color| {
                         el.child(
                             div()
-                                .min_w(px(18.))
+                                .debug_selector(move || format!("lists-dot-{dot_id}"))
+                                .flex_none()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(color),
+                        )
+                    })
+                    .when(dot.is_some() || count.is_some_and(|c| c > 0), |el| {
+                        let shown_count = count.filter(|c| *c > 0);
+                        el.child(
+                            div()
+                                .min_w(px(22.))
                                 .flex()
                                 .justify_end()
                                 .when(menu.is_some() && active_drag.is_none(), |el| {
                                     el.group_hover(group.clone(), |s| s.invisible())
                                 })
-                                .child(Label::new(count.to_string()).size(LabelSize::Small).color(colors.list_count)),
+                                .when_some(shown_count, |el, count| {
+                                    el.child(Label::new(count.to_string()).size(LabelSize::Small).color(colors.list_count))
+                                }),
                         )
                     })
                     // As the original's, a hovered smart list shows "…" where its count is.
@@ -553,13 +568,14 @@ pub fn render(
             .child(ring)
             .into_any_element();
 
+        let emoji_dot = list.icon.as_deref().filter(|s| !s.is_empty()).and(list_color);
         let entry = item(
             format!("list-{id}"),
             View::List(id),
             label_text,
             leading,
             Some(display_count),
-            None,
+            emoji_dot,
             None,
             highlighted,
         );
@@ -642,7 +658,8 @@ pub fn render(
             return vacant_slot(38., indent, format!("lists-item-tag-{name}"), cx);
         }
         let highlighted = highlight_target.is_some_and(|h| matches!(h, HighlightTarget::Tag(target) if target == &name));
-        let tag_color = color(tag.color.as_deref(), cx);
+        let explicit_color = parse_color(tag.color.as_deref());
+        let drag_color = explicit_color.unwrap_or(colors.text_muted);
         let is_parent = fold.is_some();
         let collapsed = fold == Some(true);
         let on_menu = on_panel.clone();
@@ -658,7 +675,7 @@ pub fn render(
             name.clone().into(),
             Icon::new(IconName::Tag).color(colors.list_text).into_any_element(),
             Some(count),
-            Some(tag_color),
+            explicit_color,
             None,
             highlighted,
         );
@@ -668,7 +685,7 @@ pub fn render(
             .when(indent, |el| el.pl(px(14.)))
             .map(|el| {
                 if is_parent {
-                    let dragged = DraggedParentTag { name: name.clone().into(), color: Some(tag_color) };
+                    let dragged = DraggedParentTag { name: name.clone().into(), color: Some(drag_color) };
                     el.on_drag(dragged, move |d, cursor_offset, window, cx| {
                         on_start(
                             PanelEvent::StartDrag {
@@ -681,7 +698,7 @@ pub fn render(
                         cx.new(|_| d.clone())
                     })
                 } else {
-                    let dragged = DraggedTag { name: name.clone().into(), color: Some(tag_color) };
+                    let dragged = DraggedTag { name: name.clone().into(), color: Some(drag_color) };
                     el.on_drag(dragged, move |d, cursor_offset, window, cx| {
                         on_start(
                             PanelEvent::StartDrag {

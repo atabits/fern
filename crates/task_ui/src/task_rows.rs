@@ -372,7 +372,7 @@ pub fn grouped_rows_in_with(
     // Each group's order, label and what dropping a task into it does.
     let key = |task: &Task| -> (i64, String) {
         match group {
-            GroupBy::Date => match task.due_date {
+            GroupBy::Date => match task.effective_date_on(today) {
                 Some(d) if d < today => (if overdue_last { 12 } else { 0 }, strings.group_overdue.to_owned()),
                 Some(d) if d == today => (1, strings.today.to_owned()),
                 Some(d) if d == today + chrono::Duration::days(1) => (2, strings.tomorrow.to_owned()),
@@ -907,7 +907,7 @@ pub fn next_days_rows_with(
     let mut rows = Vec::new();
     let window_end = today + chrono::Duration::days(7);
     let bucket_day = |t: &Task| -> Option<NaiveDate> {
-        match (t.due_date, t.deadline) {
+        match (t.effective_date_on(today), t.deadline) {
             (Some(due), _) if due < window_end => Some(due),
             (_, Some(dl)) if dl < window_end => Some(dl),
             _ => None,
@@ -1028,12 +1028,42 @@ pub fn card_due_label_with(
 /// The details' date as the original's: a date two days off or more says how many are left,
 /// "Nov 13, 26d left", or how long it is overdue, "Oct 21, 5d overdue".
 pub fn detail_due_label(label: String, date: NaiveDate, today: NaiveDate, strings: &Strings) -> String {
-    let days = (date - today).num_days();
-    match days {
-        2.. => format!("{label}, {}", strings.days_left.replace("{n}", &days.to_string())),
-        ..=-2 => format!("{label}, {}", strings.days_overdue.replace("{n}", &(-days).to_string())),
-        _ => label,
+    detail_due_label_for_range(label, date, None, today, strings)
+}
+
+/// Range-aware variant of [`detail_due_label`]:
+/// - When `today` is before `start`: appends `", Nd left"` when 2+ days remain until `start`.
+/// - When `today` falls inside `[start, end]`: returns `label` unchanged (active, not overdue).
+/// - When `today` is past `end`: appends `", Nd overdue"` when 2+ days past `end` (or 1+ days past
+///   `end` for multi-day ranges whose base label does not already say "Yesterday").
+pub fn detail_due_label_for_range(
+    label: String,
+    start: NaiveDate,
+    end: Option<NaiveDate>,
+    today: NaiveDate,
+    strings: &Strings,
+) -> String {
+    let end = end.unwrap_or(start).max(start);
+    if today > end {
+        let overdue_days = (today - end).num_days();
+        if overdue_days >= 2 || (end > start && overdue_days >= 1) {
+            return format!(
+                "{label}, {}",
+                strings.days_overdue.replace("{n}", &overdue_days.to_string())
+            );
+        }
+        return label;
     }
+    if today < start {
+        let days_left = (start - today).num_days();
+        if days_left >= 2 {
+            return format!(
+                "{label}, {}",
+                strings.days_left.replace("{n}", &days_left.to_string())
+            );
+        }
+    }
+    label
 }
 
 /// A closed task's date, as the original's Completed and Won't Do show it: the date itself,
@@ -1073,6 +1103,41 @@ pub fn row_due_label_with(
     (text, days < 0)
 }
 
+/// A task row's due-date badge label and whether it is overdue, accounting for multi-day
+/// durations (`due_date..=end_date`).
+pub fn task_row_due_label(
+    task: &Task,
+    today: NaiveDate,
+    strings: &Strings,
+    countdown: bool,
+    cx: &gpui::App,
+) -> Option<(String, bool)> {
+    task_row_due_label_with(task, today, strings, countdown, crate::calendar::hour12(cx))
+}
+
+/// Pure variant of [`task_row_due_label`] for headless/unit-test callers.
+pub fn task_row_due_label_with(
+    task: &Task,
+    today: NaiveDate,
+    strings: &Strings,
+    countdown: bool,
+    hour12: bool,
+) -> Option<(String, bool)> {
+    let start = task.due_date?;
+    if let Some(end) = task.end_date.filter(|&e| e > start) {
+        let label = crate::due_picker::range_label_with(
+            start,
+            task.due_time,
+            end,
+            task.end_time,
+            strings,
+            hour12,
+        );
+        return Some((label, end < today));
+    }
+    Some(row_due_label_with(start, task.due_time, today, strings, countdown, hour12))
+}
+
 /// Semantic urgency tone for Do Date carryover and Deadline badges.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeadlineTone {
@@ -1084,7 +1149,7 @@ pub enum DeadlineTone {
 /// Visual tone for an overdue Do Date: calm amber (`Warning`) when the task has a hard deadline
 /// still ahead (`deadline >= today`), or red (`Error`) when there is no deadline or it also passed.
 pub fn overdue_due_tone(task: &Task, today: NaiveDate) -> DeadlineTone {
-    if task.is_closed() || !task.due_date.is_some_and(|d| d < today) {
+    if task.is_closed() || !task.effective_end_date().is_some_and(|d| d < today) {
         return DeadlineTone::Muted;
     }
     if task.deadline.is_some_and(|dl| dl >= today) {

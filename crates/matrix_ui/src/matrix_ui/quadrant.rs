@@ -409,14 +409,11 @@ impl MatrixView {
         );
         let merge_same_day = task.due_date.is_some()
             && task.due_date == task.deadline
+            && task.end_date.is_none_or(|e| Some(e) == task.due_date)
             && task.due_time.is_none()
             && !completed;
         let due = (!merge_same_day)
-            .then(|| {
-                task.due_date.map(|date| {
-                    task_rows::row_due_label(date, task.due_time, today, strings, countdown_dates, cx)
-                })
-            })
+            .then(|| task_rows::task_row_due_label(task, today, strings, countdown_dates, cx))
             .flatten();
         let due_tone = task_rows::overdue_due_tone(task, today);
         let badge_group = if completed {

@@ -97,12 +97,13 @@ impl MatrixView {
         let mut tag_chips = vec![all("matrix-tags-all", rule.tags.is_empty(), Box::new(|r: &mut QuadrantRule| r.tags.clear()))];
         let selected_tags: std::collections::HashSet<String> = rule.tags.iter().map(|t| t.to_lowercase()).collect();
         let known_tags: std::collections::HashSet<String> = self.tags.iter().map(|t| t.name.to_lowercase()).collect();
-        for tag in self.tags.iter().map(|t| &t.name) {
-            let name = tag.clone();
-            let active = selected_tags.contains(&tag.to_lowercase());
+        for opt in task_ui::tag_picker::ordered_tag_options(&self.tags, &[], &std::collections::HashSet::new()) {
+            let name = opt.name.clone();
+            let active = selected_tags.contains(&name.to_lowercase());
+            let label = if opt.depth > 0 { opt.path } else { opt.name };
             tag_chips.push(chip(
-                SharedString::from(format!("matrix-tag-{tag}")),
-                tag.clone().into(),
+                SharedString::from(format!("matrix-tag-{name}")),
+                label.into(),
                 active,
                 Box::new(move |r: &mut QuadrantRule| toggle_tag_ci(&mut r.tags, &name)),
             ));

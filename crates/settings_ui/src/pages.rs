@@ -539,28 +539,17 @@ impl SettingsWindow {
                     .gap_2()
                     .child(
                         button("default-reminder-cancel", strings.cancel, false).on_click(
-                            cx.listener(|this, _, _, cx| {
+                            cx.listener(|this, _, window, cx| {
                                 this.custom_reminder = None;
+                                window.focus(&this.focus_handle, cx);
                                 cx.notify();
                             }),
                         ),
                     )
                     .child(
                         button("default-reminder-ok", strings.ok, true).on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.custom_reminder = None;
-                                this.update_keeping_menu(window, cx, move |p| {
-                                    let list = if has_time {
-                                        &mut p.task_defaults.timed_reminders
-                                    } else {
-                                        &mut p.task_defaults.all_day_reminders
-                                    };
-                                    if !list.contains(&offset) {
-                                        list.push(offset);
-                                        list.sort_unstable();
-                                        list.dedup();
-                                    }
-                                });
+                            |this, _, window, cx| {
+                                this.commit_custom_reminder(window, cx);
                             },
                         )),
                     ),

@@ -518,3 +518,82 @@ fn macos_settings_header_clears_traffic_lights_and_aligns_with_page_title() {
     assert_eq!(super::nav_header_metrics(false, false), (44., 0.));
     assert_eq!(super::nav_header_metrics(false, true), (40., 0.));
 }
+
+#[gpui::test]
+fn custom_default_reminder_supports_enter_and_escape(cx: &mut gpui::TestAppContext) {
+    use gpui::Focusable as _;
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(
+            desktop_common::keymap::load_default(&assets::Assets, cx)
+                .unwrap()
+                .is_empty()
+        );
+        cx.set_global(CurrentLocale(Locale::En));
+    });
+    let (settings, cx) = cx.add_window_view(|window, cx| {
+        let mut settings = SettingsWindow::new(store.clone(), SettingsHost::noop(cx), cx);
+        settings.attach_window(window, cx);
+        settings.set_page(Page::More, cx);
+        window.focus(&settings.focus_handle, cx);
+        settings
+    });
+    cx.run_until_parked();
+
+    // Open TimedReminder menu and its custom sub-editor, type 25, press Enter.
+    cx.update(|window, cx| {
+        settings.update(cx, |s, cx| {
+            s.set_menu(Some(Menu::TimedReminder), cx);
+            let custom = task_ui::due_picker::CustomReminder::new(true);
+            s.custom_reminder = Some(custom);
+            s.custom_reminder_amount.update(cx, |input, cx| {
+                input.set_text("", cx);
+            });
+            let focus = s.custom_reminder_amount.focus_handle(cx);
+            window.focus(&focus, cx);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("2 5 enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let s = settings.read(cx);
+        assert!(s.custom_reminder.is_none());
+        assert_eq!(s.menu, Some(Menu::TimedReminder));
+        assert!(s.preferences.task_defaults.timed_reminders.contains(&25));
+    });
+
+    // Re-open custom sub-editor, type 99, press Escape: returns to list without saving 99.
+    cx.update(|window, cx| {
+        settings.update(cx, |s, cx| {
+            let custom = task_ui::due_picker::CustomReminder::new(true);
+            s.custom_reminder = Some(custom);
+            s.custom_reminder_amount.update(cx, |input, cx| {
+                input.set_text("99", cx);
+            });
+            let focus = s.custom_reminder_amount.focus_handle(cx);
+            window.focus(&focus, cx);
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let s = settings.read(cx);
+        assert!(s.custom_reminder.is_none());
+        assert_eq!(s.menu, Some(Menu::TimedReminder));
+        assert!(!s.preferences.task_defaults.timed_reminders.contains(&99));
+    });
+
+    // Second Escape closes the reminder menu without closing Settings.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let s = settings.read(cx);
+        assert!(s.menu.is_none());
+        assert!(!s.is_closing());
+    });
+}

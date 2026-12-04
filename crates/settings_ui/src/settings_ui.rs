@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use desktop_common::actions::{CloseWindow, DismissTransient as DismissSettings};
 use desktop_common::release_notes::{self, ReleaseNotes};
-use desktop_common::text_input::{Changed, Mode, Submitted, TextInput};
+use desktop_common::text_input::{Cancelled, Changed, Mode, Submitted, TextInput};
 use desktop_common::user_themes;
 use desktop_common::window_chrome::{CsdWindowOptions, WindowDragState, apply_drag_strip, csd_window_options};
 use desktop_common::ActivePreferences;
@@ -530,6 +530,25 @@ impl SettingsWindow {
             .ok();
             true
         });
+        cx.subscribe_in(
+            &self.custom_reminder_amount,
+            window,
+            |this, _, _: &Submitted, window, cx| {
+                this.commit_custom_reminder(window, cx);
+            },
+        )
+        .detach();
+        cx.subscribe_in(
+            &self.custom_reminder_amount,
+            window,
+            |this, _, _: &Cancelled, window, cx| {
+                if this.custom_reminder.take().is_some() {
+                    window.focus(&this.focus_handle, cx);
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         cx.observe_global_in::<CurrentLocale>(window, |this, window, cx| {
             let strings = i18n::t(cx);
             window.set_window_title(strings.settings);
@@ -654,6 +673,9 @@ impl SettingsWindow {
         } else if self.shortcuts.recording.take().is_some() {
             self.shortcuts.rejected = false;
             cx.notify();
+        } else if self.custom_reminder.take().is_some() {
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
         } else if self.menu.is_some() {
             self.set_menu(None, cx);
         } else if self.release_notes.is_some() {
@@ -694,6 +716,35 @@ impl SettingsWindow {
         change: impl FnOnce(&mut Preferences),
     ) {
         self.save_preferences_change(window, cx, change);
+    }
+
+    fn commit_custom_reminder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(custom) = self.custom_reminder.take() else {
+            return;
+        };
+        let has_time = match self.menu {
+            Some(Menu::TimedReminder) => true,
+            Some(Menu::AllDayReminder) => false,
+            _ => {
+                window.focus(&self.focus_handle, cx);
+                cx.notify();
+                return;
+            }
+        };
+        let offset = custom.offset(has_time);
+        self.update_keeping_menu(window, cx, move |p| {
+            let list = if has_time {
+                &mut p.task_defaults.timed_reminders
+            } else {
+                &mut p.task_defaults.all_day_reminders
+            };
+            if !list.contains(&offset) {
+                list.push(offset);
+                list.sort_unstable();
+                list.dedup();
+            }
+        });
+        window.focus(&self.focus_handle, cx);
     }
 
     fn save_preferences_change(

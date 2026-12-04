@@ -491,10 +491,10 @@ pub struct TaskDefaults {
     pub date: Option<DefaultDate>,
     /// The length of a new time range ("Duration"), in minutes.
     pub duration: i64,
-    /// A reminder for tasks with a time, in minutes before it; `None` is no reminder.
-    pub timed_reminder: Option<i64>,
-    /// A reminder for all-day tasks, in minutes before 09:00 of the day; `None` is no reminder.
-    pub all_day_reminder: Option<i64>,
+    /// Reminders for tasks with a time, in minutes before it; empty is no reminder.
+    pub timed_reminders: Vec<i64>,
+    /// Reminders for all-day tasks, in minutes before 09:00 of the day; empty is no reminder.
+    pub all_day_reminders: Vec<i64>,
     pub priority: Priority,
     pub tag: Option<String>,
     /// "Default Add to": new tasks at the bottom of the list instead of the top.
@@ -503,11 +503,38 @@ pub struct TaskDefaults {
     pub overdue_last: bool,
 }
 
+impl TaskDefaults {
+    /// Returns the default reminder offsets for either a timed or an all-day task.
+    pub fn reminders_for(&self, timed: bool) -> &[i64] {
+        if timed {
+            &self.timed_reminders
+        } else {
+            &self.all_day_reminders
+        }
+    }
+}
+
 impl Default for TaskDefaults {
     /// The original's defaults: no date, an hour, reminded on time.
     fn default() -> Self {
-        Self { date: None, duration: 60, timed_reminder: Some(0), all_day_reminder: None, priority: Priority::None, tag: None, add_to_bottom: false, overdue_last: false }
+        Self {
+            date: None,
+            duration: 60,
+            timed_reminders: vec![0],
+            all_day_reminders: Vec::new(),
+            priority: Priority::None,
+            tag: None,
+            add_to_bottom: false,
+            overdue_last: false,
+        }
     }
+}
+
+fn normalize_reminder_offsets(offsets: &[i64]) -> Vec<i64> {
+    let mut normalized = offsets.to_vec();
+    normalized.sort_unstable();
+    normalized.dedup();
+    normalized
 }
 
 /// The days a week can start on, as in the original's "Start Week on".
@@ -834,12 +861,23 @@ impl Store {
             remove_tag_text: flag(RECOGNITION[3]),
         };
         let defaults_of_tasks = TaskDefaults::default();
-        // A stored offset, "none" for no reminder, or unset for the default.
-        let reminder = |key: &str, default: Option<i64>| -> Option<i64> {
+        // Stored comma-separated offsets (also reads legacy single integers), "none" for no
+        // reminders, or unset for the default.
+        let reminders = |key: &str, default: &[i64]| -> Vec<i64> {
             match get(key) {
-                None => default,
-                Some("none") => None,
-                Some(v) => v.parse().ok().or(default),
+                None => default.to_vec(),
+                Some("") | Some("none") => Vec::new(),
+                Some(v) => {
+                    let parsed: Vec<i64> = v
+                        .split(',')
+                        .filter_map(|part| part.trim().parse::<i64>().ok())
+                        .collect();
+                    if parsed.is_empty() {
+                        default.to_vec()
+                    } else {
+                        normalize_reminder_offsets(&parsed)
+                    }
+                }
             }
         };
         let task_defaults = TaskDefaults {
@@ -848,8 +886,8 @@ impl Store {
                 .and_then(|v| v.parse().ok())
                 .filter(|m| *m > 0)
                 .unwrap_or(defaults_of_tasks.duration),
-            timed_reminder: reminder(DEFAULT_TIMED_REMINDER, defaults_of_tasks.timed_reminder),
-            all_day_reminder: reminder(DEFAULT_ALL_DAY_REMINDER, defaults_of_tasks.all_day_reminder),
+            timed_reminders: reminders(DEFAULT_TIMED_REMINDER, &defaults_of_tasks.timed_reminders),
+            all_day_reminders: reminders(DEFAULT_ALL_DAY_REMINDER, &defaults_of_tasks.all_day_reminders),
             priority: get(DEFAULT_PRIORITY)
                 .and_then(|v| v.parse::<i64>().ok())
                 .map(Priority::from_i64)
@@ -939,11 +977,22 @@ impl Store {
             self.set_setting(DETAIL_LAYOUT, if preferences.popup_details { "popup" } else { "side" })?;
             self.set_setting(SHOW_SUBPROJECTS_IN_LIST, if preferences.show_subprojects_in_list { "1" } else { "0" })?;
             let t = &preferences.task_defaults;
-            let offset = |o: Option<i64>| o.map_or("none".to_owned(), |o| o.to_string());
+            let format_offsets = |offsets: &[i64]| {
+                let normalized = normalize_reminder_offsets(offsets);
+                if normalized.is_empty() {
+                    "none".to_owned()
+                } else {
+                    normalized
+                        .into_iter()
+                        .map(|o| o.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                }
+            };
             self.set_setting(DEFAULT_DATE, t.date.map_or("", DefaultDate::code))?;
             self.set_setting(DEFAULT_DURATION, &t.duration.to_string())?;
-            self.set_setting(DEFAULT_TIMED_REMINDER, &offset(t.timed_reminder))?;
-            self.set_setting(DEFAULT_ALL_DAY_REMINDER, &offset(t.all_day_reminder))?;
+            self.set_setting(DEFAULT_TIMED_REMINDER, &format_offsets(&t.timed_reminders))?;
+            self.set_setting(DEFAULT_ALL_DAY_REMINDER, &format_offsets(&t.all_day_reminders))?;
             self.set_setting(DEFAULT_PRIORITY, &t.priority.to_i64().to_string())?;
             self.set_setting(DEFAULT_TAG, t.tag.as_deref().unwrap_or(""))?;
             self.set_setting(DEFAULT_ADD_TO, if t.add_to_bottom { "bottom" } else { "top" })?;

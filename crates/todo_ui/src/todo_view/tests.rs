@@ -338,6 +338,37 @@ fn clicking_the_selected_title_edits_and_saves_it_in_the_list(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn clicking_empty_space_in_title_field_starts_inline_title_edit(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Original").unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    let selector = format!("task-title-{}", task.id).leak();
+    let bounds = cx.debug_bounds(selector).expect("task title is rendered");
+    let empty_space = point(bounds.right() + px(24.), bounds.center().y);
+    let modifiers = Modifiers::default();
+    cx.simulate_mouse_move(empty_space, None, modifiers);
+    cx.simulate_click(empty_space, modifiers);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert_eq!(view.read(cx).selected, Some(task.id));
+        let (_, input, _) = view
+            .read(cx)
+            .title_edit
+            .as_ref()
+            .expect("inline editor opens when clicking empty space in the title field");
+        assert!(input.focus_handle(cx).is_focused(window));
+        let selection = input.read(cx).selection();
+        assert!(selection.is_empty());
+        assert_eq!(selection.start, "Original".len());
+    });
+}
+
+#[gpui::test]
 fn escape_closes_the_sort_menu_and_restores_focus(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     cx.update(|cx| {
@@ -477,13 +508,15 @@ fn backspace_edits_text_and_modified_delete_trashes_the_selected_task(cx: &mut T
     });
     let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
     let selector = format!("task-title-{}", task.id).leak();
+    let field_selector = format!("task-title-field-{}", task.id).leak();
     let bounds = cx.debug_bounds(selector).expect("task title is rendered");
-    let row_empty_space = point(bounds.right() + px(24.), bounds.center().y);
+    let field_bounds = cx.debug_bounds(field_selector).expect("task title field is rendered");
+    let row_outside_title = point(field_bounds.right() + px(12.), bounds.center().y);
     let title_click = point(bounds.left() + px(8.), bounds.center().y);
     let modifiers = Modifiers::default();
 
-    cx.simulate_mouse_move(row_empty_space, None, modifiers);
-    cx.simulate_click(row_empty_space, modifiers);
+    cx.simulate_mouse_move(row_outside_title, None, modifiers);
+    cx.simulate_click(row_outside_title, modifiers);
     cx.update(|window, cx| {
         let view = view.read(cx);
         assert_eq!(view.selected, Some(task.id));

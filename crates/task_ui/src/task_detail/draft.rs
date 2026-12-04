@@ -13,8 +13,8 @@ pub(super) struct NewTask {
     pub deadline_changed: bool,
     pub reminders_changed: bool,
     pub kind_changed: bool,
-    timed_reminder: Option<i64>,
-    all_day_reminder: Option<i64>,
+    timed_reminders: Vec<i64>,
+    all_day_reminders: Vec<i64>,
     recognition: Recognition,
     parsed_title: ParsedTask,
     pub priority_changed: bool,
@@ -39,11 +39,11 @@ impl NewTask {
         }
     }
 
-    pub fn default_reminder(&self, timed: bool) -> Option<i64> {
+    pub fn default_reminders(&self, timed: bool) -> &[i64] {
         if timed {
-            self.timed_reminder
+            &self.timed_reminders
         } else {
-            self.all_day_reminder
+            &self.all_day_reminders
         }
     }
 
@@ -70,10 +70,7 @@ impl NewTask {
         if due.date.is_none() && due.deadline.is_none() {
             due.reminders.clear();
         } else if !self.reminders_changed {
-            due.reminders = self
-                .default_reminder(due.time.is_some())
-                .into_iter()
-                .collect();
+            due.reminders = self.default_reminders(due.time.is_some()).to_vec();
         }
         due.reminders_changed = self.reminders_changed;
         due
@@ -155,7 +152,7 @@ impl TaskDetail {
             pinned_at: None,
             section_id: None,
             modified_at: None,
-            reminders: defaults.all_day_reminder.into_iter().collect(),
+            reminders: defaults.all_day_reminders.clone(),
             estimate: None,
             start_date: None,
             schedule_bucket: fern_core::ScheduleBucket::None,
@@ -175,8 +172,8 @@ impl TaskDetail {
             deadline_changed: false,
             reminders_changed: false,
             kind_changed: false,
-            timed_reminder: defaults.timed_reminder,
-            all_day_reminder: defaults.all_day_reminder,
+            timed_reminders: defaults.timed_reminders,
+            all_day_reminders: defaults.all_day_reminders,
             recognition: preferences.recognition,
             parsed_title: ParsedTask::default(),
             priority_changed: false,
@@ -753,8 +750,8 @@ mod tests {
     fn picker_time_gets_timed_default_and_manual_removal_survives_commit(cx: &mut TestAppContext) {
         let store = Rc::new(Store::open_in_memory().unwrap());
         let mut preferences = store.preferences().unwrap();
-        preferences.task_defaults.all_day_reminder = Some(24 * 60);
-        preferences.task_defaults.timed_reminder = Some(15);
+        preferences.task_defaults.all_day_reminders = vec![24 * 60];
+        preferences.task_defaults.timed_reminders = vec![15];
         store.save_preferences(&preferences).unwrap();
         let day = Local::now().date_naive();
         let time = chrono::NaiveTime::from_hms_opt(10, 0, 0).unwrap();

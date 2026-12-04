@@ -497,12 +497,7 @@ pub fn build_quick_add_draft_json(
     };
     let due_time = if from_picker { None } else { parsed.due_time };
     let reminders: Vec<i64> = if due_date.is_some() || parsed.deadline.is_some() {
-        let offset = if due_time.is_some() {
-            defaults.timed_reminder
-        } else {
-            defaults.all_day_reminder
-        };
-        offset.into_iter().collect()
+        defaults.reminders_for(due_time.is_some()).to_vec()
     } else {
         Vec::new()
     };

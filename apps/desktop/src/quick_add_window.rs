@@ -715,7 +715,7 @@ mod tests {
         prefs.task_defaults.date = Some(fern_core::DefaultDate::Today);
         prefs.task_defaults.priority = Priority::Medium;
         prefs.task_defaults.tag = Some("default-tag".to_owned());
-        prefs.task_defaults.all_day_reminder = Some(0);
+        prefs.task_defaults.all_day_reminders = vec![0];
         prefs.task_defaults.add_to_bottom = true;
 
         // 1. Plain input inherits all user task_defaults and default_list.

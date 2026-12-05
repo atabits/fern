@@ -62,6 +62,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.2" date="2026-12-05">
+      <description>
+        <p>Editable completion timestamps for completed tasks, custom and multiple default reminders, macOS Dock and badge count controls, and sync foreign-key reliability fixes.</p>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-12-04">
       <description>
         <p>Inline image attachment thumbnails and clickable Markdown preview images with clean aspect-ratio scaling and sync-aware retry.</p>

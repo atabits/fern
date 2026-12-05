@@ -1,5 +1,5 @@
 Name:           fern-tasks
-Version:        0.4.1
+Version:        0.4.2
 Release:        1%{?dist}
 Summary:        Tasks, horizons, calendar, habits, focus, and plugins in one native app
 
@@ -72,6 +72,9 @@ appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/io.github.atabit
 %{_datadir}/icons/hicolor/scalable/apps/fern.svg
 
 %changelog
+* Sat Dec 05 2026 Amin Atabiev <endlessspring.of@gmail.com> - 0.4.2-1
+- Add editable completion time for completed tasks, custom default reminders, macOS Dock/badge settings, and sync fixes
+
 * Fri Dec 04 2026 Amin Atabiev <endlessspring.of@gmail.com> - 0.4.1-1
 - Add inline image attachment previews and clickable Markdown preview images
 

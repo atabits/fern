@@ -249,6 +249,16 @@ impl Store {
         self.complete(id, completed).map(|_| ())
     }
 
+    /// Updates the completion timestamp (Unix milliseconds) of an already-completed, non-deleted task.
+    /// Does nothing if the task is open, deleted, or missing.
+    pub fn set_completed_at(&self, id: Id, completed_at: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE tasks SET completed_at = ?2 WHERE id = ?1 AND completed_at IS NOT NULL AND deleted_at IS NULL",
+            params![id.to_string(), completed_at],
+        )?;
+        Ok(())
+    }
+
     /// Completes or reopens a task. Completing a repeating task keeps a completed copy and moves
     /// the task to its next date; the copy is returned so that it can be undone.
     pub fn complete(&self, id: Id, completed: bool) -> Result<Option<Id>> {

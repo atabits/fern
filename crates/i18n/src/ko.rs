@@ -615,6 +615,9 @@ pub const KO: Strings = Strings {
     tray_start_pomo: "뽀모도로 시작",
     tray_stopwatch: "스톱워치",
     tray_always_on_top: "항상 위에 표시",
+    hide_dock_icon: "Dock 아이콘 숨기기",
+    task_count_badge: "메뉴 막대 및 Dock 배지",
+    badge_count_off: "끄기",
     tray_quit: "종료",
     wayland_hotkeys_hint: "Wayland에서는 데스크톱 단축키를 fern --quick-add, fern --toggle, fern --focus-mini에 연결해 사용하세요.",
     wayland_window_controls_hint: "Wayland 컴포지터에서는 창 규칙이나 패널을 통해 항상 위에 표시 및 트레이 최소화를 관리합니다.",
@@ -1345,4 +1348,8 @@ pub const KO: Strings = Strings {
     converted_to_project: "프로젝트로 변환됨",
     expand_all_subprojects: "모든 하위 프로젝트 펼치기",
     collapse_all_subprojects: "모든 하위 프로젝트 접기",
+    completion_time: "완료 시간",
+    completed_at_label: "완료: {when}",
+    edit_completion_time: "완료 시간 편집",
+    completion_time_updated: "완료 시간을 변경했습니다",
 };

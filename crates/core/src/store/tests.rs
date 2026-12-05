@@ -3403,3 +3403,110 @@ fn move_dates_and_rollover_heal_inverted_legacy_spans_and_resize_clears_snooze()
     assert_eq!(orphan_after.end_time, None);
     Ok(())
 }
+
+#[test]
+fn badge_count_matches_modes_and_excludes_closed_and_hidden_tasks() -> Result<()> {
+    use crate::BadgeCountMode;
+
+    for mode in BadgeCountMode::ALL {
+        assert_eq!(BadgeCountMode::from_code(mode.code()), Some(mode));
+    }
+    assert_eq!(BadgeCountMode::from_code("unknown"), None);
+    assert_eq!(BadgeCountMode::default(), BadgeCountMode::Off);
+
+    let store = Store::open_in_memory()?;
+    let today = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+    let yesterday = today - Duration::days(1);
+    let two_days_ago = today - Duration::days(2);
+    let tomorrow = today + Duration::days(1);
+
+    // 1. Overdue single-day task -> counts in Overdue, Today, All.
+    let overdue = store.add_task("Overdue task")?;
+    store.set_due(overdue.id, Some(yesterday), None)?;
+
+    // 2. Overdue deadline on unscheduled task -> counts in Overdue, Today, All.
+    let overdue_dl = store.add_task("Overdue deadline")?;
+    store.set_deadline(overdue_dl.id, Some(yesterday))?;
+
+    // 3. Multi-day span covering today (yesterday..tomorrow) -> NOT overdue, counts in Today, All.
+    let spanning = store.add_task("Spanning task")?;
+    store.set_due(spanning.id, Some(yesterday), None)?;
+    store.set_due_end(spanning.id, Some((tomorrow, None)))?;
+
+    // 4. Multi-day span that already ended (two_days_ago..yesterday) -> Overdue, Today, All.
+    let ended_span = store.add_task("Ended span")?;
+    store.set_due(ended_span.id, Some(two_days_ago), None)?;
+    store.set_due_end(ended_span.id, Some((yesterday, None)))?;
+
+    // 5. Due today -> counts in Today, All (not Overdue).
+    let due_today = store.add_task("Due today")?;
+    store.set_due(due_today.id, Some(today), None)?;
+
+    // 6. Future / unscheduled -> counts only in All.
+    let due_tomorrow = store.add_task("Due tomorrow")?;
+    store.set_due(due_tomorrow.id, Some(tomorrow), None)?;
+    let _inbox_no_date = store.add_task("Unscheduled inbox")?;
+
+    // Excluded: completed, deleted, won't-do, and hidden-list tasks.
+    let done = store.add_task("Completed overdue")?;
+    store.set_due(done.id, Some(yesterday), None)?;
+    store.set_completed(done.id, true)?;
+
+    let deleted = store.add_task("Deleted today")?;
+    store.set_due(deleted.id, Some(today), None)?;
+    store.delete_task(deleted.id)?;
+
+    let wont_do = store.add_task("Won't do overdue")?;
+    store.set_due(wont_do.id, Some(yesterday), None)?;
+    store.set_wont_do(wont_do.id, true)?;
+
+    let hidden_list = store.create_list("Archived")?;
+    store.set_list_archived(hidden_list.id, true)?;
+    let hidden_task = store.create_task(
+        TaskDraft {
+            title: "Hidden overdue".into(),
+            list_id: Some(hidden_list.id),
+            due_date: Some(yesterday),
+            ..Default::default()
+        },
+        true,
+    )?;
+    assert_eq!(hidden_task.list_id, Some(hidden_list.id));
+
+    let counts = store.counts(today)?;
+    assert_eq!(store.badge_count(BadgeCountMode::Off, today)?, None);
+    assert_eq!(store.badge_count(BadgeCountMode::Overdue, today)?, Some(3));
+    assert_eq!(store.badge_count(BadgeCountMode::Today, today)?, Some(5));
+    assert_eq!(store.badge_count(BadgeCountMode::All, today)?, Some(7));
+    assert_eq!(store.badge_count(BadgeCountMode::Today, today)?, Some(counts.today));
+    assert_eq!(store.badge_count(BadgeCountMode::All, today)?, Some(counts.all));
+    Ok(())
+}
+
+#[test]
+fn set_completed_at_updates_completed_task_only() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let open = store.add_task("Still open")?;
+    let done = store.add_task("Done earlier")?;
+    store.set_completed(done.id, true)?;
+    let deleted_done = store.add_task("Deleted done")?;
+    store.set_completed(deleted_done.id, true)?;
+    let deleted_orig = store.task(deleted_done.id)?.unwrap().completed_at;
+    store.delete_task(deleted_done.id)?;
+
+    let custom_ts = 1_700_000_000_000_i64;
+    // Open task must remain uncompleted.
+    store.set_completed_at(open.id, custom_ts)?;
+    assert_eq!(store.task(open.id)?.unwrap().completed_at, None);
+
+    // Trashed task must remain unchanged.
+    store.set_completed_at(deleted_done.id, custom_ts)?;
+    assert_eq!(store.task(deleted_done.id)?.unwrap().completed_at, deleted_orig);
+
+    // Completed live task updates its completion timestamp and modified_at.
+    store.set_completed_at(done.id, custom_ts)?;
+    let updated = store.task(done.id)?.unwrap();
+    assert_eq!(updated.completed_at, Some(custom_ts));
+    assert!(updated.modified_at.is_some());
+    Ok(())
+}

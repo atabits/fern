@@ -615,6 +615,9 @@ pub const TR: Strings = Strings {
     tray_start_pomo: "Pomo Başlat",
     tray_stopwatch: "Kronometre",
     tray_always_on_top: "Her Zaman Üstte Tut",
+    hide_dock_icon: "Dock simgesini gizle",
+    task_count_badge: "Menü çubuğu ve Dock sayacı",
+    badge_count_off: "Kapalı",
     tray_quit: "Çık",
     wayland_hotkeys_hint: "Wayland'de masaüstü kısayollarını şu komutlara atayın: fern --quick-add, fern --toggle, fern --focus-mini.",
     wayland_window_controls_hint: "Wayland pencere yöneticileri Her Zaman Üstte Tut ve tepsiye küçültme özelliklerini pencere kuralları veya panel üzerinden yönetir.",
@@ -1345,4 +1348,8 @@ pub const TR: Strings = Strings {
     converted_to_project: "Projeye dönüştürüldü",
     expand_all_subprojects: "Tüm Alt Projeleri Genişlet",
     collapse_all_subprojects: "Tüm Alt Projeleri Daralt",
+    completion_time: "Tamamlanma Zamanı",
+    completed_at_label: "Tamamlandı: {when}",
+    edit_completion_time: "Tamamlanma zamanını düzenle",
+    completion_time_updated: "Tamamlanma zamanı değiştirildi",
 };

@@ -615,6 +615,9 @@ pub const ES: Strings = Strings {
     tray_start_pomo: "Iniciar Pomo",
     tray_stopwatch: "Cronómetro",
     tray_always_on_top: "Mantener siempre visible",
+    hide_dock_icon: "Ocultar icono del Dock",
+    task_count_badge: "Contador en barra de menús y Dock",
+    badge_count_off: "Desactivado",
     tray_quit: "Salir",
     wayland_hotkeys_hint: "En Wayland, asigna atajos del escritorio a: fern --quick-add, fern --toggle, fern --focus-mini.",
     wayland_window_controls_hint: "Los compositores de Wayland gestionan «Mantener siempre visible» y «Minimizar a la bandeja» mediante reglas de ventana o el panel.",
@@ -1345,4 +1348,8 @@ pub const ES: Strings = Strings {
     converted_to_project: "Convertido en proyecto",
     expand_all_subprojects: "Expandir todos los subproyectos",
     collapse_all_subprojects: "Contraer todos los subproyectos",
+    completion_time: "Hora de finalización",
+    completed_at_label: "Completada {when}",
+    edit_completion_time: "Editar hora de finalización",
+    completion_time_updated: "Hora de finalización cambiada",
 };

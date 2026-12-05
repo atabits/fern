@@ -597,3 +597,97 @@ fn custom_default_reminder_supports_enter_and_escape(cx: &mut gpui::TestAppConte
         assert!(!s.is_closing());
     });
 }
+
+#[gpui::test]
+fn notifications_page_gates_and_wires_macos_dock_and_badge_settings(cx: &mut gpui::TestAppContext) {
+    use std::cell::Cell;
+    use fern_core::BadgeCountMode;
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(Locale::En));
+    });
+
+    // 1. Non-macOS host (`dock_settings_available: false`) must hide Dock/badge rows.
+    let (_hidden_settings, hidden_cx) = cx.add_window_view(|window, cx| {
+        let mut settings = SettingsWindow::new(store.clone(), SettingsHost::noop(cx), cx);
+        settings.attach_window(window, cx);
+        settings.set_page(Page::Notifications, cx);
+        settings
+    });
+    hidden_cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(760.)));
+    hidden_cx.run_until_parked();
+    assert!(
+        hidden_cx.debug_bounds("settings-hide-dock-icon").is_none(),
+        "Dock icon switch must not render when dock_settings_available is false"
+    );
+    assert!(
+        hidden_cx.debug_bounds("settings-row-BadgeCount").is_none(),
+        "Badge counter row must not render when dock_settings_available is false"
+    );
+
+    // 2. macOS host (`dock_settings_available: true`) renders both controls and invokes host setters.
+    let hide_dock_saved = Rc::new(Cell::new(false));
+    let badge_mode_saved = Rc::new(Cell::new(BadgeCountMode::Off));
+    let hide_dock_ref = Rc::clone(&hide_dock_saved);
+    let badge_mode_ref = Rc::clone(&badge_mode_saved);
+
+    let (settings, cx) = cx.add_window_view(|window, cx| {
+        let mut host = SettingsHost::noop(cx);
+        host.tray_state = Rc::new(|_, _| super::TrayState {
+            dock_settings_available: true,
+            ..Default::default()
+        });
+        host.set_hide_dock_icon = Rc::new(move |_, hide, _| {
+            hide_dock_ref.set(hide);
+            Ok(())
+        });
+        host.set_badge_count_mode = Rc::new(move |_, mode, _| {
+            badge_mode_ref.set(mode);
+            Ok(())
+        });
+        let mut settings = SettingsWindow::new(store.clone(), host, cx);
+        settings.attach_window(window, cx);
+        settings.set_page(Page::Notifications, cx);
+        settings
+    });
+    cx.simulate_resize(gpui::size(gpui::px(900.), gpui::px(760.)));
+    cx.run_until_parked();
+
+    let dock_bounds = cx
+        .debug_bounds("settings-hide-dock-icon")
+        .expect("Dock icon switch must render when dock_settings_available is true");
+    assert!(
+        cx.debug_bounds("settings-row-BadgeCount").is_some(),
+        "Badge counter row must render when dock_settings_available is true"
+    );
+
+    // Clicking the Hide Dock icon row toggles state and calls host setter.
+    cx.simulate_click(dock_bounds.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(hide_dock_saved.get());
+    cx.update(|_, cx| {
+        assert!(settings.read(cx).tray.hide_dock_icon);
+    });
+
+    // Opening BadgeCount dropdown renders popover and updates mode when clicked.
+    cx.update(|_, cx| {
+        settings.update(cx, |s, cx| s.set_menu(Some(Menu::BadgeCount), cx));
+    });
+    cx.run_until_parked();
+    let popover_bounds = cx
+        .debug_bounds("settings-select-popover-BadgeCount")
+        .expect("BadgeCount popover must open");
+    // Four options stacked vertically: Off (0), Today (1), Overdue (2), All (3).
+    let today_y = popover_bounds.origin.y + popover_bounds.size.height * (1.5 / 4.0);
+    let today_pt = gpui::point(popover_bounds.center().x, today_y);
+    cx.simulate_click(today_pt, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(badge_mode_saved.get(), BadgeCountMode::Today);
+    cx.update(|_, cx| {
+        let s = settings.read(cx);
+        assert_eq!(s.tray.badge_count_mode, BadgeCountMode::Today);
+        assert!(s.menu.is_none(), "picking a badge count mode must close the menu");
+    });
+}

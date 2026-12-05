@@ -614,6 +614,9 @@ pub const ZH_TW: Strings = Strings {
     tray_start_pomo: "開始番茄鐘",
     tray_stopwatch: "碼錶",
     tray_always_on_top: "視窗置頂",
+    hide_dock_icon: "隱藏 Dock 圖示",
+    task_count_badge: "選單列與 Dock 標記",
+    badge_count_off: "關閉",
     tray_quit: "結束",
     wayland_hotkeys_hint: "在 Wayland 下，請將系統快速鍵綁定至指令：fern --quick-add、fern --toggle、fern --focus-mini。",
     wayland_window_controls_hint: "在 Wayland 下，視窗置頂與最小化至系統匣由桌面合成器的視窗規則管理。",
@@ -1345,4 +1348,8 @@ pub const ZH_TW: Strings = Strings {
     converted_to_project: "已轉為專案",
     expand_all_subprojects: "展開所有子專案",
     collapse_all_subprojects: "收合所有子專案",
+    completion_time: "完成時間",
+    completed_at_label: "完成於 {when}",
+    edit_completion_time: "編輯完成時間",
+    completion_time_updated: "已修改完成時間",
 };

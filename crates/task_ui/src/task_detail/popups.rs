@@ -55,6 +55,12 @@ impl TaskDetail {
                             this.close_popup(cx);
                             this.toggle_completed(cx);
                         })))
+                        .when(task.completed_at.is_some(), |menu| {
+                            menu.child(item("sticky-completed-at", IconName::Clock, strings.edit_completion_time)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_popup_from_ui(Popup::CompletedAt, window, cx);
+                                })))
+                        })
                 })
                 .child(item("sticky-checklist", IconName::ListChecks, strings.checklist)
                     .on_click(cx.listener(|this, _, _, cx| {

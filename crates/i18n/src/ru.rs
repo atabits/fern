@@ -621,6 +621,9 @@ pub static RU: Strings = Strings {
     tray_start_pomo: "Запустить Pomo",
     tray_stopwatch: "Секундомер",
     tray_always_on_top: "Поверх всех окон",
+    hide_dock_icon: "Скрыть иконку в Dock",
+    task_count_badge: "Счётчик в меню-баре и Dock",
+    badge_count_off: "Выкл",
     tray_quit: "Выход",
     wayland_hotkeys_hint: "В Wayland назначьте системные сочетания на команды: fern --quick-add, fern --toggle, fern --focus-mini.",
     wayland_window_controls_hint: "В Wayland закрепление поверх окон и сворачивание в трей управляются правилами композитора.",
@@ -1352,4 +1355,8 @@ pub static RU: Strings = Strings {
     converted_to_project: "Превращено в проект",
     expand_all_subprojects: "Развернуть все подпроекты",
     collapse_all_subprojects: "Свернуть все подпроекты",
+    completion_time: "Время завершения",
+    completed_at_label: "Выполнено: {when}",
+    edit_completion_time: "Изменить время завершения",
+    completion_time_updated: "Изменено время завершения",
 };

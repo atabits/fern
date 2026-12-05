@@ -414,6 +414,60 @@ impl Store {
             .collect())
     }
 
+    /// Counts open tasks (excluding hidden lists, completed, deleted, and Won't Do) for the
+    /// configured menu bar / Dock badge mode. Returns `Ok(None)` without querying SQLite when
+    /// `mode` is [`crate::BadgeCountMode::Off`].
+    pub fn badge_count(&self, mode: crate::BadgeCountMode, today: NaiveDate) -> Result<Option<usize>> {
+        if mode == crate::BadgeCountMode::Off {
+            return Ok(None);
+        }
+        let hidden = self.hidden_lists()?;
+        let tomorrow = today + Duration::days(1);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT list_id, due_date, end_date, deadline
+             FROM tasks
+             WHERE completed_at IS NULL AND deleted_at IS NULL AND wont_do_at IS NULL",
+        )?;
+        let mut count = 0usize;
+        let rows = stmt.query_map([], |row| {
+            let list_id = row
+                .get::<_, Option<String>>(0)?
+                .map(|l| parse_uuid(&l, 0))
+                .transpose()?;
+            let due_date = row
+                .get::<_, Option<String>>(1)?
+                .and_then(|d| NaiveDate::parse_from_str(&d, DATE_FORMAT).ok());
+            let end_date = row
+                .get::<_, Option<String>>(2)?
+                .and_then(|d| NaiveDate::parse_from_str(&d, DATE_FORMAT).ok());
+            let deadline = row
+                .get::<_, Option<String>>(3)?
+                .and_then(|d| NaiveDate::parse_from_str(&d, DATE_FORMAT).ok());
+            Ok((list_id, due_date, end_date, deadline))
+        })?;
+        for row in rows {
+            let (list_id, due_date, end_date, deadline) = row?;
+            if list_id.is_some_and(|l| hidden.contains(&l)) {
+                continue;
+            }
+            let matched = match mode {
+                crate::BadgeCountMode::Off => false,
+                crate::BadgeCountMode::All => true,
+                crate::BadgeCountMode::Today => {
+                    due_date.is_some_and(|d| d < tomorrow) || deadline.is_some_and(|d| d < tomorrow)
+                }
+                crate::BadgeCountMode::Overdue => {
+                    let effective_end = due_date.map(|start| end_date.map_or(start, |end| end.max(start)));
+                    effective_end.is_some_and(|end| end < today) || deadline.is_some_and(|dl| dl < today)
+                }
+            };
+            if matched {
+                count += 1;
+            }
+        }
+        Ok(Some(count))
+    }
+
     pub fn counts(&self, today: NaiveDate) -> Result<ViewCounts> {
         self.counts_from(&self.tasks()?, today)
     }

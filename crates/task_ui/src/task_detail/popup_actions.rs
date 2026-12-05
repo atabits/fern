@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use chrono::Local;
+use chrono::{Duration, Local, NaiveDate, NaiveTime, TimeZone as _};
 use fern_core::{Id, Kind, Priority, Task};
 use gpui::{Entity, FocusHandle, Focusable, WeakFocusHandle};
 use ui::prelude::*;
@@ -11,7 +11,7 @@ use crate::lists_panel;
 use crate::text_input::TextInput;
 
 use super::{
-    EstimateDraft, PendingDelete, Popup, PopupWindow, TagDraft, TaskDetail, TaskUpdated, same_tag,
+    CompletedAtDraft, EstimateDraft, PendingDelete, Popup, PopupWindow, TagDraft, TaskDetail, TaskUpdated, same_tag,
 };
 
 impl TaskDetail {
@@ -53,6 +53,7 @@ impl TaskDetail {
         match self.session.popup {
             Some(Popup::Due) => self.render_due_popup_in(available, strings, cx),
             Some(Popup::Deadline) => self.render_deadline_popup_in(available, strings, cx),
+            Some(Popup::CompletedAt) => self.render_completed_at_popup_in(available, strings, cx),
             Some(Popup::More) => self.render_more_popup_in(Some(available.height), strings, cx),
             Some(Popup::Priority) => self.render_priority_popup(strings, cx),
             Some(Popup::List) => self.render_list_popup(strings, cx),
@@ -126,6 +127,23 @@ impl TaskDetail {
                     }
                 });
                 self.session.deadline_draft = Some((current, calendar::month_start(current.unwrap_or(today))));
+            }
+            Popup::CompletedAt => {
+                let Some(completed_at) = self.session.task.as_ref().and_then(|task| task.completed_at) else {
+                    return;
+                };
+                let dt = Local
+                    .timestamp_millis_opt(completed_at)
+                    .single()
+                    .unwrap_or_else(Local::now);
+                let date = dt.date_naive();
+                self.time_input.update(cx, |input, cx| input.set_text("", cx));
+                self.session.completed_at_draft = Some(CompletedAtDraft {
+                    date,
+                    time: dt.time(),
+                    month: calendar::month_start(date),
+                    time_open: false,
+                });
             }
             Popup::Tags | Popup::InlineTags => {
                 self.session.all_tags = self.session.store.tags().unwrap_or_default();
@@ -225,6 +243,7 @@ impl TaskDetail {
         let popup = match popup {
             "due" => Popup::Due,
             "deadline" => Popup::Deadline,
+            "completed-at" => Popup::CompletedAt,
             "priority" => Popup::Priority,
             "tags" => Popup::Tags,
             "list" => Popup::List,
@@ -332,6 +351,7 @@ impl TaskDetail {
         self.editor_window.popup_return_focus = None;
         self.session.tag_draft = None;
         self.session.deadline_draft = None;
+        self.session.completed_at_draft = None;
         self.focus_submenu = false;
         cx.notify();
     }
@@ -350,6 +370,7 @@ impl TaskDetail {
                         .as_ref()
                         .is_some_and(|input| input.focus_handle(cx).is_focused(window))
             }
+            Some(Popup::CompletedAt) => self.time_input.focus_handle(cx).is_focused(window),
             Some(Popup::List) => self
                 .list_search
                 .as_ref()
@@ -589,6 +610,39 @@ impl TaskDetail {
         self.dismiss_popup(window, cx);
     }
 
+    /// Saves the edited completion timestamp from `Popup::CompletedAt`, emitting an `Undoable`
+    /// action so Ctrl+Z restores the previous completion timestamp cleanly.
+    pub(super) fn apply_completed_at(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut draft) = self.session.completed_at_draft.take() {
+            let typed = self.time_input.read(cx).text().trim().to_owned();
+            if draft.time_open
+                && !typed.is_empty()
+                && let Some(parsed) = due_picker::parse_time(&typed)
+            {
+                draft.time = parsed;
+            }
+            self.time_input.update(cx, |input, cx| input.clear(window, cx));
+            let previous = self.session.task.as_ref().and_then(|t| t.completed_at);
+            let task_id = self.session.task.as_ref().map(|t| t.id);
+            if let (Some(id), Some(before), Some(after)) =
+                (task_id, previous, local_datetime_to_millis(draft.date, draft.time))
+                && before != after
+            {
+                self.save(cx, |store, id| store.set_completed_at(id, after));
+                self.reload_current_task();
+                if self.session.activity.is_some() {
+                    self.open_activity(cx);
+                }
+                let label = crate::i18n::t(cx).completion_time_updated.to_owned();
+                cx.emit(super::Undoable(
+                    desktop_common::undo::UndoAction::RestoreCompletedAt { id, before, after },
+                    label,
+                ));
+            }
+        }
+        self.dismiss_popup(window, cx);
+    }
+
     /// "Clear": removes the due date, time, timezone, reminders, horizon, and repeat.
     pub(super) fn clear_due(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.session.due_draft = None;
@@ -657,8 +711,17 @@ impl TaskDetail {
 
     pub fn pick_typed_time(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(time) = due_picker::parse_time(text) {
-            self.update_draft(cx, |d| d.pick_time(Some(time), Local::now().date_naive()));
-            self.time_input.update(cx, |input, cx| input.clear(window, cx));
+            if self.session.popup == Some(Popup::CompletedAt) {
+                if let Some(draft) = self.session.completed_at_draft.as_mut() {
+                    draft.time = time;
+                    draft.time_open = false;
+                }
+                self.time_input.update(cx, |input, cx| input.clear(window, cx));
+                cx.notify();
+            } else {
+                self.update_draft(cx, |d| d.pick_time(Some(time), Local::now().date_naive()));
+                self.time_input.update(cx, |input, cx| input.clear(window, cx));
+            }
         }
     }
 
@@ -746,5 +809,22 @@ impl TaskDetail {
             .find(|t| t.name == name)
             .and_then(|t| t.color.as_deref());
         lists_panel::color(color, cx)
+    }
+}
+
+/// Converts a local calendar date and time of day into Unix milliseconds, handling DST gaps and
+/// ambiguous fold hours gracefully without panicking.
+pub(super) fn local_datetime_to_millis(date: NaiveDate, time: NaiveTime) -> Option<i64> {
+    let naive = date.and_time(time);
+    match Local.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(dt) => Some(dt.timestamp_millis()),
+        chrono::LocalResult::Ambiguous(earliest, _) => Some(earliest.timestamp_millis()),
+        chrono::LocalResult::None => {
+            let shifted = naive + Duration::hours(1);
+            Local
+                .from_local_datetime(&shifted)
+                .earliest()
+                .map(|dt| dt.timestamp_millis())
+        }
     }
 }

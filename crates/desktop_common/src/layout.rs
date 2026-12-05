@@ -24,14 +24,21 @@ pub fn with_linux_csd_pad(inner: Size<Pixels>) -> Size<Pixels> {
     }
 }
 
-/// Width of the left navigation rail: wide enough on macOS to center the 52 pt traffic lights
-/// with symmetric 14 pt / 13 pt clearance (inside the 1 px right border) and clear macOS Tahoe's
-/// larger window corner radius.
-pub const SIDEBAR_WIDTH: f32 = if cfg!(target_os = "macos") { 80. } else { 50. };
+/// Width of the left navigation rail on macOS: compact like TickTick, just wide enough to center
+/// the 52 pt traffic lights with balanced 7 pt / 6 pt horizontal clearance inside the 1 px right
+/// border.
+const MACOS_SIDEBAR_WIDTH: f32 = 66.;
 
-/// Main-window macOS traffic light origin: visual 12 pt circles land at x=14..66 pt inside the
-/// 80 pt rail (14 pt left, 13 pt right before the 1 px border) and y=16..28 pt vertically.
-pub const MACOS_MAIN_TRAFFIC_LIGHTS: Point<Pixels> = point(px(13.), px(14.));
+/// Width of the left navigation rail.
+pub const SIDEBAR_WIDTH: f32 = if cfg!(target_os = "macos") {
+    MACOS_SIDEBAR_WIDTH
+} else {
+    50.
+};
+
+/// Main-window macOS traffic light origin: visual 12 pt circles land at x=7..59 pt inside the
+/// 66 pt rail (7 pt left, 6 pt right before the 1 px border) and y=16..28 pt vertically.
+pub const MACOS_MAIN_TRAFFIC_LIGHTS: Point<Pixels> = point(px(6.), px(14.));
 
 /// Tracks whether the main window's overlaid title bar currently displays action buttons
 /// (such as "What's New" / "Restart to Update") so compact macOS / Linux SSD headers expand
@@ -465,11 +472,12 @@ mod tests {
     #[test]
     fn macos_traffic_lights_are_balanced_inside_rail() {
         // Visual 12 pt macOS traffic lights span x + 1..x + 53 (52 pt wide) and y + 2..y + 14.
-        let rail_inner = 79.0_f32; // 80 pt rail minus 1 px right border
+        let rail_inner = MACOS_SIDEBAR_WIDTH - 1.0; // rail width minus 1 px right border
         let left_margin = f32::from(MACOS_MAIN_TRAFFIC_LIGHTS.x) + 1.0;
         let right_margin = rail_inner - (f32::from(MACOS_MAIN_TRAFFIC_LIGHTS.x) + 53.0);
         assert!((left_margin - right_margin).abs() <= 1.0);
-        assert!(left_margin >= 13.0);
+        assert!(left_margin >= 6.0);
+        assert!(right_margin >= 6.0);
         let visual_bottom = f32::from(MACOS_MAIN_TRAFFIC_LIGHTS.y) + 14.0;
         let sidebar_top = f32::from(sidebar_top_inset_for_platform(
             TitleBarPlatform::MacOs,

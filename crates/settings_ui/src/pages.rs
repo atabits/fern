@@ -1289,7 +1289,33 @@ impl SettingsWindow {
         );
         let enabled = self.tray.minimize_to_tray;
         let topmost = self.tray.always_on_top;
+        let hide_dock = self.tray.hide_dock_icon;
+        let badge_mode = self.tray.badge_count_mode;
+        let show_dock_settings = self.tray.dock_settings_available;
         let is_wayland = paths::is_wayland_session();
+        let badge_mode_label = |mode: fern_core::BadgeCountMode| match mode {
+            fern_core::BadgeCountMode::Off => strings.badge_count_off,
+            fern_core::BadgeCountMode::Today => strings.today,
+            fern_core::BadgeCountMode::Overdue => strings.group_overdue,
+            fern_core::BadgeCountMode::All => strings.all,
+        };
+        let badge_options: Vec<SelectOption> = fern_core::BadgeCountMode::ALL
+            .into_iter()
+            .map(|mode| {
+                let pick: SelectPick = Box::new(move |this, _, cx| {
+                    if let Err(err) = (this.host.set_badge_count_mode)(&this.store, mode, cx) {
+                        desktop_common::logging::log_error(
+                            "settings",
+                            format!("failed to save badge_count_mode setting: {err:#}"),
+                        );
+                    } else {
+                        this.tray.badge_count_mode = mode;
+                    }
+                    this.set_menu(None, cx);
+                });
+                (SharedString::from(badge_mode_label(mode)), mode == badge_mode, pick)
+            })
+            .collect();
         body.child(
             page_group(colors.surface_background)
                 .child(
@@ -1335,6 +1361,39 @@ impl SettingsWindow {
                                 cx.notify();
                             })),
                     )
+                })
+                .when(show_dock_settings, |group| {
+                    group
+                        .child(
+                            h_flex()
+                                .id("hide-dock-icon")
+                                .debug_selector(|| "settings-hide-dock-icon".to_owned())
+                                .h(px(ROW_HEIGHT))
+                                .px_4()
+                                .cursor_pointer()
+                                .child(div().flex_1().child(Label::new(strings.hide_dock_icon)))
+                                .child(Switch::new().toggle_state(hide_dock))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let next = !this.tray.hide_dock_icon;
+                                    if let Err(err) = (this.host.set_hide_dock_icon)(&this.store, next, cx) {
+                                        desktop_common::logging::log_error(
+                                            "settings",
+                                            format!("failed to save hide_dock_icon setting: {err:#}"),
+                                        );
+                                    } else {
+                                        this.tray.hide_dock_icon = next;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(self.select_row(
+                            None,
+                            strings.task_count_badge,
+                            badge_mode_label(badge_mode).into(),
+                            Menu::BadgeCount,
+                            badge_options,
+                            cx,
+                        ))
                 })
                 .when(is_wayland, |group| {
                     group.child(

@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone as _};
 use fern_core::{Kind, Task};
 use gpui::{Focusable, MouseButton};
 use ui::prelude::*;
@@ -475,6 +475,82 @@ impl TaskDetail {
                             Placement::BelowRight,
                             self.render_priority_popup(strings, cx),
                         ))
+                    }),
+            )
+    }
+
+    pub(super) fn render_completed_bar(
+        &self,
+        completed_at: i64,
+        meta: &RenderMeta<'_>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let RenderMeta {
+            read_only,
+            muted,
+            button_hover,
+            strings,
+            theme,
+            ..
+        } = *meta;
+        let today = Local::now().date_naive();
+        let when = Local
+            .timestamp_millis_opt(completed_at)
+            .single()
+            .map(|dt| {
+                let day = dt.date_naive();
+                let date_label = if day == today {
+                    strings.today.to_owned()
+                } else if day == today - Duration::days(1) {
+                    strings.yesterday.to_owned()
+                } else if day.year() == today.year() {
+                    calendar::short_date(day, strings)
+                } else {
+                    calendar::format_date(day, strings, cx)
+                };
+                format!("{date_label}, {}", calendar::format_time(dt.time(), strings, cx))
+            })
+            .unwrap_or_default();
+        let label = strings.completed_at_label.replace("{when}", &when);
+        h_flex()
+            .debug_selector(|| "task-detail-completed-bar".into())
+            .flex_none()
+            .h(px(34.))
+            .px_5()
+            .border_b_1()
+            .border_color(theme.colors().border)
+            .items_center()
+            .child(
+                h_flex()
+                    .id("completed-at")
+                    .debug_selector(|| "task-detail-completed-at".into())
+                    .relative()
+                    .gap_1p5()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(px(6.))
+                    .when(read_only, |el| el.opacity(0.75))
+                    .when(!read_only, |el| el.cursor_pointer().hover(move |s| s.bg(button_hover)))
+                    .child(Icon::new(IconName::CircleCheck).size(IconSize::Small).color(muted))
+                    .child(Label::new(label).size(LabelSize::Small).color(muted))
+                    .when(!read_only, |el| {
+                        el.child(Icon::new(IconName::Pencil).size(IconSize::XSmall).color(muted))
+                            .when(self.session.popup != Some(Popup::CompletedAt), |el| {
+                                el.tooltip(Tooltip::text(strings.edit_completion_time))
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_popup_from_ui(Popup::CompletedAt, window, cx);
+                            }))
+                            .when(
+                                self.sticky_style.is_none() && self.session.popup == Some(Popup::CompletedAt),
+                                |el| {
+                                    el.child(PopoverAttachment::new(
+                                        Placement::BelowLeft,
+                                        self.render_completed_at_popup(strings, window, cx),
+                                    ))
+                                },
+                            )
                     }),
             )
     }

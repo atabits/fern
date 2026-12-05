@@ -405,6 +405,12 @@ impl Render for TaskDetail {
             })
             // Top bar: checkbox | due date ……… priority
             .when(!sticky, |panel| panel.child(self.render_header(&meta, window, cx)))
+            // Completion timestamp bar for completed tasks: shows when it was completed and allows editing.
+            .when(!sticky && self.session.draft.is_none(), |panel| {
+                panel.when_some(task.completed_at, |panel, completed_at| {
+                    panel.child(self.render_completed_bar(completed_at, &meta, window, cx))
+                })
+            })
             // Title, checklist, notes and tags; clicking empty space puts the caret into the notes.
             .child(
                 v_scroll(

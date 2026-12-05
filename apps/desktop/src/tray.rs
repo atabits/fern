@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use fern_core::Store;
+use fern_core::{BadgeCountMode, Store};
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{App, Global, Window, WindowHandle};
@@ -57,6 +57,8 @@ mod platform {
 
 const SETTING: &str = "minimize_to_tray";
 const TOPMOST_SETTING: &str = "always_on_top";
+const HIDE_DOCK_ICON_SETTING: &str = "hide_dock_icon";
+const BADGE_COUNT_MODE_SETTING: &str = "badge_count_mode";
 
 /// Cached tray preferences stored as a GPUI Global so `render()` never queries SQLite
 /// and tray/hotkey toggles keep Settings and Account Menu in sync.
@@ -64,6 +66,8 @@ const TOPMOST_SETTING: &str = "always_on_top";
 pub struct TrayPrefs {
     pub minimize_to_tray: bool,
     pub always_on_top: bool,
+    pub hide_dock_icon: bool,
+    pub badge_count_mode: BadgeCountMode,
 }
 
 impl Global for TrayPrefs {}
@@ -73,6 +77,8 @@ impl TrayPrefs {
         Self {
             minimize_to_tray: enabled(store),
             always_on_top: always_on_top(store),
+            hide_dock_icon: hide_dock_icon(store),
+            badge_count_mode: badge_count_mode(store),
         }
     }
 
@@ -85,6 +91,25 @@ impl TrayPrefs {
             prefs
         }
     }
+}
+
+/// Formats the macOS menu bar title shown beside the template icon.
+/// A running Focus timer takes precedence over the task counter; zero hides the counter.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(super) fn format_status_title(focus_title: &str, badge_count: Option<usize>) -> String {
+    if !focus_title.is_empty() {
+        format!(" {focus_title}")
+    } else if let Some(count) = badge_count.filter(|&n| n > 0) {
+        format!(" {count}")
+    } else {
+        String::new()
+    }
+}
+
+/// Formats the macOS Dock tile badge label (`None` hides the badge when disabled or zero).
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(super) fn format_dock_badge(badge_count: Option<usize>) -> Option<String> {
+    badge_count.filter(|&n| n > 0).map(|n| n.to_string())
 }
 
 #[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
@@ -151,6 +176,54 @@ pub fn set_always_on_top(store: &Store, topmost: bool, cx: &mut App) -> anyhow::
     Ok(())
 }
 
+pub fn hide_dock_icon(store: &Store) -> bool {
+    store.setting(HIDE_DOCK_ICON_SETTING).ok().flatten().as_deref() == Some("1")
+}
+
+pub fn set_hide_dock_icon(store: &Store, hide: bool, cx: &mut App) -> anyhow::Result<()> {
+    store.set_setting(HIDE_DOCK_ICON_SETTING, if hide { "1" } else { "0" })?;
+    #[cfg(target_os = "macos")]
+    platform::set_hide_dock_icon(hide);
+    let mut prefs = TrayPrefs::current(store, cx);
+    prefs.hide_dock_icon = hide;
+    cx.set_global(prefs);
+    cx.refresh_windows();
+    Ok(())
+}
+
+pub fn badge_count_mode(store: &Store) -> BadgeCountMode {
+    store
+        .setting(BADGE_COUNT_MODE_SETTING)
+        .ok()
+        .flatten()
+        .as_deref()
+        .and_then(BadgeCountMode::from_code)
+        .unwrap_or_default()
+}
+
+pub fn set_badge_count_mode(store: &Store, mode: BadgeCountMode, cx: &mut App) -> anyhow::Result<()> {
+    store.set_setting(BADGE_COUNT_MODE_SETTING, mode.code())?;
+    let mut prefs = TrayPrefs::current(store, cx);
+    prefs.badge_count_mode = mode;
+    cx.set_global(prefs);
+    #[cfg(target_os = "macos")]
+    refresh_badge_count(store, mode);
+    cx.refresh_windows();
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn refresh_badge_count(store: &Store, mode: BadgeCountMode) {
+    let count = match store.badge_count(mode, chrono::Local::now().date_naive()) {
+        Ok(count) => count,
+        Err(err) => {
+            desktop_common::logging::log_error("tray", format!("failed to compute badge count: {err:#}"));
+            return;
+        }
+    };
+    platform::set_badge_count(count);
+}
+
 /// Hides the main window into the system tray instead of closing it.
 /// Returns `false` when the tray is unavailable (e.g. in tests or unsupported Wayland WMs)
 /// or when quitting.
@@ -189,6 +262,8 @@ pub fn init(window: &Window, store: &Store, cx: &mut App) {
     let prefs = TrayPrefs::load(store);
     cx.set_global(prefs);
     platform::init(window, prefs, labels);
+    #[cfg(target_os = "macos")]
+    refresh_badge_count(store, prefs.badge_count_mode);
 }
 
 pub fn connect(
@@ -198,6 +273,44 @@ pub fn connect(
     cx: &mut App,
 ) {
     cx.observe_global::<CurrentLocale>(|cx| update_labels(i18n::t(cx))).detach();
+    #[cfg(target_os = "macos")]
+    {
+        let store_for_data = store.clone();
+        let seen = std::cell::Cell::new(desktop_common::data_version::DataVersion::snapshot(cx));
+        cx.observe_global::<desktop_common::data_version::DataVersion>(move |cx| {
+            let current = desktop_common::data_version::DataVersion::snapshot(cx);
+            let prev = seen.replace(current);
+            // DataScope::TASKS (bit 0) and DataScope::LISTS (bit 1) affect badge counts.
+            if current[0] != prev[0] || current[1] != prev[1] {
+                let mode = TrayPrefs::current(&store_for_data, cx).badge_count_mode;
+                refresh_badge_count(&store_for_data, mode);
+            }
+        })
+        .detach();
+
+        // Recompute once the local calendar date rolls over past midnight.
+        let store_for_day = store.clone();
+        cx.spawn(async move |cx| {
+            let mut last_day = chrono::Local::now().date_naive();
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(60))
+                    .await;
+                if main_window.update(cx, |_, _, _| ()).is_err() {
+                    break;
+                }
+                let today = chrono::Local::now().date_naive();
+                if today != last_day {
+                    last_day = today;
+                    cx.update(|cx| {
+                        let mode = TrayPrefs::current(&store_for_day, cx).badge_count_mode;
+                        refresh_badge_count(&store_for_day, mode);
+                    });
+                }
+            }
+        })
+        .detach();
+    }
     cx.spawn(async move |cx| {
         while let Some(action) = rx.next().await {
             match action {
@@ -240,10 +353,48 @@ pub fn connect(
     .detach();
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn tray_badge_formatting_prefers_focus_timer_and_hides_zero() {
+        assert_eq!(format_status_title("", None), "");
+        assert_eq!(format_status_title("", Some(0)), "");
+        assert_eq!(format_status_title("", Some(3)), " 3");
+        assert_eq!(format_status_title("24:59", Some(3)), " 24:59");
+        assert_eq!(format_status_title("12:00 (Paused)", None), " 12:00 (Paused)");
+
+        assert_eq!(format_dock_badge(None), None);
+        assert_eq!(format_dock_badge(Some(0)), None);
+        assert_eq!(format_dock_badge(Some(12)), Some("12".to_owned()));
+    }
+
+    #[gpui::test]
+    fn dock_and_badge_prefs_round_trip_through_store_and_global(cx: &mut gpui::TestAppContext) {
+        let store = Store::open_in_memory().unwrap();
+        cx.update(|cx| {
+            let initial = TrayPrefs::current(&store, cx);
+            assert!(!initial.hide_dock_icon);
+            assert_eq!(initial.badge_count_mode, BadgeCountMode::Off);
+
+            set_hide_dock_icon(&store, true, cx).unwrap();
+            assert!(hide_dock_icon(&store));
+            assert!(TrayPrefs::current(&store, cx).hide_dock_icon);
+
+            set_badge_count_mode(&store, BadgeCountMode::Today, cx).unwrap();
+            assert_eq!(badge_count_mode(&store), BadgeCountMode::Today);
+            assert_eq!(TrayPrefs::current(&store, cx).badge_count_mode, BadgeCountMode::Today);
+
+            set_badge_count_mode(&store, BadgeCountMode::Overdue, cx).unwrap();
+            assert_eq!(TrayPrefs::load(&store).badge_count_mode, BadgeCountMode::Overdue);
+
+            set_hide_dock_icon(&store, false, cx).unwrap();
+            assert!(!TrayPrefs::load(&store).hide_dock_icon);
+        });
+    }
+
+    #[cfg(windows)]
     #[test]
     fn windows_monochrome_tray_icons_decode_to_valid_hicons() {
         for light_taskbar in [false, true] {

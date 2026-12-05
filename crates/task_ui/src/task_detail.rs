@@ -8,7 +8,7 @@ use fern_core::attachment::PreparedAttachment;
 #[cfg(test)]
 use fern_core::{Frequency, Recurrence};
 use fern_core::{ChecklistItem, Id, Kind, List, Priority, Store, Tag, Task};
-use chrono::{Local, NaiveDate};
+use chrono::{Local, NaiveDate, NaiveTime};
 use gpui::{Entity, EventEmitter, FocusHandle, Focusable, Subscription, WeakFocusHandle};
 use ui::prelude::*;
 use ui::popover;
@@ -44,6 +44,7 @@ pub use window::PopupWindow;
 enum Popup {
     Due,
     Deadline,
+    CompletedAt,
     Priority,
     Tags,
     InlineTags,
@@ -60,6 +61,16 @@ struct TagDraft {
     original: Vec<String>,
     picked: Vec<String>,
     save_failed: bool,
+}
+
+/// The completion-time popover's draft: local calendar date, time of day, shown month, and
+/// whether the time picker sub-section is expanded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CompletedAtDraft {
+    pub(super) date: NaiveDate,
+    pub(super) time: NaiveTime,
+    pub(super) month: NaiveDate,
+    pub(super) time_open: bool,
 }
 
 /// The Estimation popover's draft: minutes instead of pomos, and the amount.
@@ -275,6 +286,7 @@ impl TaskDetail {
                 this.flush_pending_text_edits(cx);
             }),
             cx.subscribe(&tag_input, |_, _, _: &Changed, cx| cx.notify()),
+            cx.subscribe(&time_input, |_, _, _: &Changed, cx| cx.notify()),
             cx.observe_global::<CurrentLocale>(|this, cx| {
                 let strings = i18n::t(cx);
                 let placeholder = if this.session.draft.is_some() { strings.new_task_prompt } else { strings.untitled };
@@ -454,6 +466,8 @@ impl TaskDetail {
             self.subtask_open = false;
             self.session.popup = None;
             self.session.tag_draft = None;
+            self.session.deadline_draft = None;
+            self.session.completed_at_draft = None;
             self.clear_pending_delete();
         }
         self.sync_read_only_inputs(cx);
@@ -502,6 +516,8 @@ impl TaskDetail {
         self.clear_pending_delete();
         self.editor_window.popup_return_focus = None;
         self.session.tag_draft = None;
+        self.session.deadline_draft = None;
+        self.session.completed_at_draft = None;
         self.session.attachment_errors.clear();
         self.subtask_open = false;
         self.session.activity = None;
@@ -792,6 +808,10 @@ impl TaskDetail {
                     }
                 }
                 self.location_open |= task.location.is_some();
+                if self.session.popup == Some(Popup::CompletedAt) && task.completed_at.is_none() {
+                    self.session.popup = None;
+                    self.session.completed_at_draft = None;
+                }
                 self.session.task = Some(task);
                 self.sync_read_only(cx);
                 self.sync_checklist(cx);
@@ -990,6 +1010,12 @@ impl TaskDetail {
         }
         if let Ok(Some(fresh)) = self.session.store.task(task.id) {
             *task = fresh;
+        }
+        if self.session.popup == Some(Popup::CompletedAt)
+            && self.session.task.as_ref().is_none_or(|t| t.completed_at.is_none())
+        {
+            self.session.popup = None;
+            self.session.completed_at_draft = None;
         }
         self.sync_sticky_inputs(cx);
         cx.emit(TaskUpdated);

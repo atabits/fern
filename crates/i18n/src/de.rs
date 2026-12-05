@@ -615,6 +615,9 @@ pub const DE: Strings = Strings {
     tray_start_pomo: "Pomo starten",
     tray_stopwatch: "Stoppuhr",
     tray_always_on_top: "Immer im Vordergrund",
+    hide_dock_icon: "Dock-Symbol ausblenden",
+    task_count_badge: "Menüleisten- & Dock-Zähler",
+    badge_count_off: "Aus",
     tray_quit: "Beenden",
     wayland_hotkeys_hint: "Unter Wayland Desktop-Kürzel zuweisen für: fern --quick-add, fern --toggle, fern --focus-mini.",
     wayland_window_controls_hint: "Wayland-Compositoren steuern „Immer im Vordergrund“ und Tray-Minimierung über Fensterregeln oder das Panel.",
@@ -1345,4 +1348,8 @@ pub const DE: Strings = Strings {
     converted_to_project: "In Projekt umgewandelt",
     expand_all_subprojects: "Alle Unterprojekte aufklappen",
     collapse_all_subprojects: "Alle Unterprojekte zuklappen",
+    completion_time: "Abschlusszeit",
+    completed_at_label: "Erledigt {when}",
+    edit_completion_time: "Abschlusszeit bearbeiten",
+    completion_time_updated: "Abschlusszeit geändert",
 };

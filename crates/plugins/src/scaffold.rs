@@ -52,6 +52,7 @@ pub const FERN_D_TS: &str = r#"declare module "fern" {
     title: string;
     notes?: string;
     listId?: string | null;
+    parentId?: string | null;
     sectionId?: string | null;
     kind?: TaskKind;
     priority?: Priority;
@@ -91,6 +92,7 @@ pub const FERN_D_TS: &str = r#"declare module "fern" {
     horizon?: string | null;
     completed?: boolean;
     includeDeleted?: boolean;
+    modifiedAfter?: number;
     search?: string;
   }
 
@@ -101,6 +103,7 @@ pub const FERN_D_TS: &str = r#"declare module "fern" {
     openCount: number;
     icon: string | null;
     folderId: string | null;
+    parentId: string | null;
     kind: TaskKind;
     inSmartLists: boolean;
     archived: boolean;
@@ -114,6 +117,7 @@ pub const FERN_D_TS: &str = r#"declare module "fern" {
     color?: string | null;
     icon?: string | null;
     folderId?: string | null;
+    parentId?: string | null;
     kind?: TaskKind;
     inSmartLists?: boolean;
     notes?: string;
@@ -185,6 +189,7 @@ pub const FERN_D_TS: &str = r#"declare module "fern" {
     subtasks(id: string): Task[];
     addSubtask(parentId: string, title: string): Task;
     checklist(id: string): Array<{ id: string; taskId: string; title: string; completed: boolean }>;
+    checklists(ids: string[]): Record<string, Array<{ id: string; taskId: string; title: string; completed: boolean }>>;
   };
 
   export const lists: {
@@ -636,6 +641,9 @@ mod tests {
         assert!(dts.contains("export function registerHandler"));
         assert!(dts.contains("declare var console: Console;"));
         assert!(dts.contains("18481"));
+        assert!(dts.contains("parentId: string | null;"));
+        assert!(dts.contains("modifiedAfter?: number;"));
+        assert!(dts.contains("checklists(ids: string[])"));
 
         let jsconfig: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(dir.join("jsconfig.json"))?)?;

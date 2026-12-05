@@ -615,6 +615,9 @@ pub const PL: Strings = Strings {
     tray_start_pomo: "Rozpocznij Pomo",
     tray_stopwatch: "Stoper",
     tray_always_on_top: "Zawsze na wierzchu",
+    hide_dock_icon: "Ukryj ikonę w Docku",
+    task_count_badge: "Licznik na pasku menu i w Docku",
+    badge_count_off: "Wył.",
     tray_quit: "Zakończ",
     wayland_hotkeys_hint: "W środowisku Wayland przypisz skróty pulpitu do poleceń: fern --quick-add, fern --toggle, fern --focus-mini.",
     wayland_window_controls_hint: "Kompozytory Wayland zarządzają opcją Zawsze na wierzchu i minimalizowaniem do zasobnika poprzez reguły okien lub panel.",
@@ -1345,4 +1348,8 @@ pub const PL: Strings = Strings {
     converted_to_project: "Zamieniono w projekt",
     expand_all_subprojects: "Rozwiń wszystkie podprojekty",
     collapse_all_subprojects: "Zwiń wszystkie podprojekty",
+    completion_time: "Czas ukończenia",
+    completed_at_label: "Ukończono: {when}",
+    edit_completion_time: "Edytuj czas ukończenia",
+    completion_time_updated: "Zmieniono czas ukończenia",
 };

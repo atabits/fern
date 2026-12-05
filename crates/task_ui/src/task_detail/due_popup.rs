@@ -1,4 +1,4 @@
-use chrono::{Datelike, Local, NaiveDate};
+use chrono::{Datelike, Duration, Local, NaiveDate, Timelike};
 use fern_core::{Frequency, Recurrence};
 use ui::prelude::*;
 use ui::popover;
@@ -958,6 +958,287 @@ impl TaskDetail {
                         button("deadline-ok", strings.ok, true)
                             .debug_selector(|| "deadline-popup-ok".into())
                             .on_click(cx.listener(move |this, _, window, cx| this.apply_deadline(picked, window, cx))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_completed_at_popup(
+        &self,
+        strings: &'static Strings,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.render_completed_at_popup_in(window.viewport_size() - gpui::size(px(16.), px(16.)), strings, cx)
+    }
+
+    pub(super) fn render_completed_at_popup_in(
+        &self,
+        available: gpui::Size<Pixels>,
+        strings: &'static Strings,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(draft) = self.session.completed_at_draft else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme().clone();
+        let today = Local::now().date_naive();
+        let yesterday = today - Duration::days(1);
+        let task_due = self.session.task.as_ref().and_then(|t| t.due_date);
+
+        let quick_pill = |id: &'static str, label: &'static str, date: NaiveDate, selected: bool, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .flex_1()
+                .h(px(26.))
+                .px_1p5()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .bg(if selected {
+                    theme.colors().accent.opacity(0.16)
+                } else {
+                    theme.colors().surface_background
+                })
+                .hover(|s| s.bg(theme.colors().element_hover))
+                .child(
+                    Label::new(label)
+                        .size(LabelSize::XSmall)
+                        .color(if selected { Color::Accent } else { Color::Default })
+                        .truncate(),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(d) = this.session.completed_at_draft.as_mut() {
+                        d.date = date;
+                        d.month = calendar::month_start(date);
+                        cx.notify();
+                    }
+                }))
+        };
+
+        let mut grid_cfg = desktop_common::month_calendar::MonthGridConfig::single("completed-at", draft.month, today);
+        grid_cfg.selected = Some(draft.date);
+        grid_cfg.other_endpoint = task_due;
+        grid_cfg.debug_prefix = Some("completed-at");
+        grid_cfg.cell_size = px(28.);
+        let entity_pick = cx.entity();
+        let weeks = desktop_common::month_calendar::render_month_grid(&grid_cfg, cx, move |date, _, cx| {
+            entity_pick.update(cx, |this, cx| {
+                if let Some(d) = this.session.completed_at_draft.as_mut() {
+                    d.date = date;
+                    d.month = calendar::month_start(date);
+                    cx.notify();
+                }
+            });
+        });
+
+        let entity_shift = cx.entity();
+        let entity_today = cx.entity();
+        let mut header_cfg = desktop_common::month_calendar::MonthHeaderConfig::surface(
+            draft.month,
+            strings,
+            "completed-at-prev-month",
+            "completed-at-next-month",
+        );
+        header_cfg.today_id = Some("completed-at-this-month");
+        header_cfg.today_tooltip = Some(strings.this_month);
+
+        let typed_time = self.time_input.read(cx).text().trim().to_owned();
+        let typed_invalid = !typed_time.is_empty() && due_picker::parse_time(&typed_time).is_none();
+        let time_label: SharedString = calendar::format_time(draft.time, strings, cx).into();
+
+        let button = |id: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .when(primary, |el| el.bg(theme.colors().accent).hover(|s| s.opacity(0.9)))
+                .when(!primary, |el| {
+                    el.border_1()
+                        .border_color(theme.colors().border)
+                        .hover(|s| s.bg(theme.colors().element_hover))
+                })
+                .child(Label::new(label).size(LabelSize::Small).when(primary, |label| label.color(Color::OnAccent)))
+        };
+
+        let content = v_flex()
+            .gap_2()
+            .child(
+                h_flex()
+                    .px_1()
+                    .gap_1p5()
+                    .child(Icon::new(IconName::CircleCheck).size(IconSize::Small).color(Color::Accent))
+                    .child(Label::new(strings.completion_time).size(LabelSize::Small).weight(gpui::FontWeight::MEDIUM)),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(quick_pill("completed-at-quick-today", strings.today, today, draft.date == today, cx))
+                    .child(quick_pill(
+                        "completed-at-quick-yesterday",
+                        strings.yesterday,
+                        yesterday,
+                        draft.date == yesterday,
+                        cx,
+                    ))
+                    .when_some(task_due, |el, due| {
+                        el.child(quick_pill(
+                            "completed-at-quick-due",
+                            strings.due_date,
+                            due,
+                            draft.date == due && due != today && due != yesterday,
+                            cx,
+                        ))
+                    }),
+            )
+            .child(div().px_1().child(desktop_common::month_calendar::render_month_header(
+                header_cfg,
+                cx,
+                move |delta, _, cx| {
+                    entity_shift.update(cx, |this, cx| {
+                        if let Some(d) = this.session.completed_at_draft.as_mut() {
+                            d.month = calendar::add_months(d.month, delta);
+                            cx.notify();
+                        }
+                    });
+                },
+                Some(Box::new(move |_, cx| {
+                    entity_today.update(cx, |this, cx| {
+                        let today = Local::now().date_naive();
+                        if let Some(d) = this.session.completed_at_draft.as_mut() {
+                            d.month = calendar::month_start(today);
+                            cx.notify();
+                        }
+                    });
+                })),
+            )))
+            .child(desktop_common::month_calendar::render_weekday_row(
+                strings,
+                desktop_common::month_calendar::WeekdayStyle::Narrow,
+                false,
+                cx,
+            ))
+            .child(v_flex().gap_0p5().children(weeks))
+            .child(Divider::horizontal())
+            .child(
+                h_flex()
+                    .id("completed-at-time-row")
+                    .debug_selector(|| "completed-at-time-row".into())
+                    .h(px(32.))
+                    .px_1()
+                    .gap_2()
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.colors().element_hover))
+                    .child(Icon::new(IconName::Clock).color(Color::Accent))
+                    .child(div().flex_1().child(Label::new(strings.time).size(LabelSize::Small)))
+                    .child(Label::new(time_label).size(LabelSize::Small).color(Color::Accent))
+                    .child(
+                        Icon::new(if draft.time_open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(IconSize::XSmall),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(d) = this.session.completed_at_draft.as_mut() {
+                            d.time_open = !d.time_open;
+                            if d.time_open {
+                                this.time_input.update(cx, |input, cx| input.set_text("", cx));
+                            }
+                            cx.notify();
+                        }
+                    })),
+            )
+            .when(draft.time_open, |el| {
+                el.child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            h_flex()
+                                .h(px(28.))
+                                .px_2()
+                                .rounded(px(6.))
+                                .bg(theme.colors().background)
+                                .border_1()
+                                .border_color(if typed_invalid {
+                                    theme.status().error
+                                } else {
+                                    theme.colors().border_variant
+                                })
+                                .text_size(px(12.))
+                                .child(self.time_input.clone()),
+                        )
+                        .child(
+                            v_scroll(
+                                "completed-at-time-options-scroll",
+                                v_flex().id("completed-at-time-options").children(
+                                    due_picker::time_options().into_iter().map(|t| {
+                                        let label: SharedString = calendar::format_time(t, strings, cx).into();
+                                        let matched = draft.time.hour() == t.hour() && draft.time.minute() == t.minute();
+                                        ListItem::new(SharedString::from(format!("completed-time-{t}")))
+                                            .height(px(28.))
+                                            .child(Label::new(label).size(LabelSize::Small))
+                                            .when(matched, |item| item.end_slot(check_mark()))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if let Some(d) = this.session.completed_at_draft.as_mut() {
+                                                    d.time = t;
+                                                    d.time_open = false;
+                                                }
+                                                this.time_input.update(cx, |input, cx| input.clear(window, cx));
+                                                cx.notify();
+                                            }))
+                                    }),
+                                ),
+                            )
+                            .max_h(px(160.))
+                            .compact(),
+                        ),
+                )
+            });
+
+        popover(cx)
+            .debug_selector(|| "task-detail-completed-at-popover".to_owned())
+            .w(px(260.).min(available.width.max(px(0.))))
+            .max_h(available.height.max(px(0.)))
+            .p_2()
+            .gap_2()
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                this.dismiss_popup(window, cx);
+            }))
+            .child(
+                v_scroll(
+                    "completed-at-popup-content-scroll",
+                    v_flex().id("completed-at-popup-content").child(content),
+                )
+                .min_h_0()
+                .compact(),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .pt_1()
+                    .child(
+                        button("completed-at-cancel", strings.cancel, false)
+                            .debug_selector(|| "completed-at-popup-cancel".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.dismiss_popup(window, cx);
+                            })),
+                    )
+                    .child(
+                        button("completed-at-ok", strings.ok, true)
+                            .debug_selector(|| "completed-at-popup-ok".into())
+                            .on_click(cx.listener(|this, _, window, cx| this.apply_completed_at(window, cx))),
                     ),
             )
             .into_any_element()

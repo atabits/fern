@@ -9,9 +9,10 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{AnyThread as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSFloatingWindowLevel, NSImage,
-    NSMenu, NSMenuItem, NSNormalWindowLevel, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
-    NSWindow, NSWindowButton, NSWindowDidMiniaturizeNotification,
+    NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn,
+    NSFloatingWindowLevel, NSImage, NSMenu, NSMenuItem, NSNormalWindowLevel, NSStatusBar,
+    NSStatusItem, NSVariableStatusItemLength, NSWindow, NSWindowButton,
+    NSWindowDidMiniaturizeNotification,
 };
 use objc2_foundation::{
     NSData, NSInteger, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSSize,
@@ -153,10 +154,49 @@ struct State {
     target: Retained<FernTrayTarget>,
     enabled: bool,
     always_on_top: bool,
+    hide_dock_icon: bool,
     quitting: bool,
     hiding_from_minimize: bool,
     labels: TrayLabels,
     last_tip: String,
+    focus_title: String,
+    badge_count: Option<usize>,
+}
+
+fn apply_dock_badge(badge_count: Option<usize>, mtm: MainThreadMarker) {
+    let app = NSApplication::sharedApplication(mtm);
+    let dock_tile = app.dockTile();
+    match super::format_dock_badge(badge_count) {
+        Some(label) => dock_tile.setBadgeLabel(Some(&NSString::from_str(&label))),
+        None => dock_tile.setBadgeLabel(None),
+    }
+}
+
+fn apply_dock_policy(
+    hide_dock_icon: bool,
+    badge_count: Option<usize>,
+    keep_front: bool,
+    mtm: MainThreadMarker,
+) {
+    let app = NSApplication::sharedApplication(mtm);
+    let policy = if hide_dock_icon {
+        NSApplicationActivationPolicy::Accessory
+    } else {
+        NSApplicationActivationPolicy::Regular
+    };
+    let _ = app.setActivationPolicy(policy);
+    apply_dock_badge(if hide_dock_icon { None } else { badge_count }, mtm);
+    if keep_front {
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
+}
+
+fn sync_status_title(state: &State, mtm: MainThreadMarker) {
+    if let Some(button) = state.status_item.button(mtm) {
+        let title = super::format_status_title(&state.focus_title, state.badge_count);
+        button.setTitle(&NSString::from_str(&title));
+    }
 }
 
 thread_local! {
@@ -302,13 +342,19 @@ pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
         target,
         enabled: prefs.minimize_to_tray,
         always_on_top: prefs.always_on_top,
+        hide_dock_icon: prefs.hide_dock_icon,
         quitting: false,
         hiding_from_minimize: false,
         labels,
         last_tip: "Fern".to_owned(),
+        focus_title: String::new(),
+        badge_count: None,
     };
     if state.enabled {
         sync_minimize_button(&state);
+    }
+    if state.hide_dock_icon {
+        apply_dock_policy(true, None, false, mtm);
     }
 
     STATE.with(|slot| {
@@ -326,16 +372,41 @@ pub(super) fn set_tooltip(tip: &str) {
         }
         state.last_tip.clear();
         state.last_tip.push_str(tip);
+        state.focus_title.clear();
+        if let Some(title) = tip.strip_prefix("Fern — ") {
+            state.focus_title.push_str(title);
+        }
         if let Some(button) = state.status_item.button(mtm) {
             button.setToolTip(Some(&NSString::from_str(tip)));
-            // Show compact running clock beside the menu bar icon when Focus is active.
-            let title = tip.strip_prefix("Fern — ").unwrap_or("");
-            if title.is_empty() {
-                button.setTitle(&NSString::from_str(""));
-            } else {
-                button.setTitle(&NSString::from_str(&format!(" {title}")));
-            }
         }
+        sync_status_title(state, mtm);
+    });
+}
+
+pub(super) fn set_hide_dock_icon(hide: bool) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    STATE.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let Some(state) = borrow.as_mut() else { return };
+        if state.hide_dock_icon == hide {
+            return;
+        }
+        state.hide_dock_icon = hide;
+        apply_dock_policy(hide, state.badge_count, true, mtm);
+    });
+}
+
+pub(super) fn set_badge_count(count: Option<usize>) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    STATE.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let Some(state) = borrow.as_mut() else { return };
+        if state.badge_count == count {
+            return;
+        }
+        state.badge_count = count;
+        sync_status_title(state, mtm);
+        apply_dock_badge(if state.hide_dock_icon { None } else { count }, mtm);
     });
 }
 
@@ -432,6 +503,9 @@ pub(super) fn prepare_quit() {
         state.status_item.setMenu(None);
         state.menu.removeAllItems();
         NSStatusBar::systemStatusBar().removeStatusItem(&state.status_item);
+        if let Some(mtm) = MainThreadMarker::new() {
+            apply_dock_badge(None, mtm);
+        }
     }
     SENDER.with(|slot| *slot.borrow_mut() = None);
 }

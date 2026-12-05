@@ -615,6 +615,9 @@ pub const PT_BR: Strings = Strings {
     tray_start_pomo: "Iniciar Pomo",
     tray_stopwatch: "Cronômetro",
     tray_always_on_top: "Manter no Topo",
+    hide_dock_icon: "Ocultar ícone no Dock",
+    task_count_badge: "Contador na barra de menus e no Dock",
+    badge_count_off: "Desativado",
     tray_quit: "Sair",
     wayland_hotkeys_hint: "No Wayland, associe atalhos do sistema a: fern --quick-add, fern --toggle, fern --focus-mini.",
     wayland_window_controls_hint: "Compositores Wayland controlam Manter no Topo e minimizar para a bandeja via regras de janela ou painel.",
@@ -1345,4 +1348,8 @@ pub const PT_BR: Strings = Strings {
     converted_to_project: "Convertido em projeto",
     expand_all_subprojects: "Expandir Todos os Subprojetos",
     collapse_all_subprojects: "Recolher Todos os Subprojetos",
+    completion_time: "Horário de conclusão",
+    completed_at_label: "Concluída em {when}",
+    edit_completion_time: "Editar horário de conclusão",
+    completion_time_updated: "Horário de conclusão alterado",
 };

@@ -614,6 +614,9 @@ pub static ZH_CN: Strings = Strings {
     tray_start_pomo: "开始番茄",
     tray_stopwatch: "正计时",
     tray_always_on_top: "窗口置顶",
+    hide_dock_icon: "隐藏程序坞图标",
+    task_count_badge: "菜单栏和程序坞角标",
+    badge_count_off: "关闭",
     tray_quit: "退出",
     wayland_hotkeys_hint: "在 Wayland 下，请将系统快捷键绑定到命令：fern --quick-add、fern --toggle、fern --focus-mini。",
     wayland_window_controls_hint: "在 Wayland 下，窗口置顶与最小化到托盘由桌面合成器的窗口规则管理。",
@@ -1341,4 +1344,8 @@ pub static ZH_CN: Strings = Strings {
     converted_to_project: "已转为项目",
     expand_all_subprojects: "展开所有子项目",
     collapse_all_subprojects: "折叠所有子项目",
+    completion_time: "完成时间",
+    completed_at_label: "完成于 {when}",
+    edit_completion_time: "编辑完成时间",
+    completion_time_updated: "已修改完成时间",
 };

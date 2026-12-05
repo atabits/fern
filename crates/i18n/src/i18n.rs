@@ -761,6 +761,9 @@ pub struct Strings {
     pub tray_start_pomo: &'static str,
     pub tray_stopwatch: &'static str,
     pub tray_always_on_top: &'static str,
+    pub hide_dock_icon: &'static str,
+    pub task_count_badge: &'static str,
+    pub badge_count_off: &'static str,
     pub tray_quit: &'static str,
     pub wayland_hotkeys_hint: &'static str,
     pub wayland_window_controls_hint: &'static str,
@@ -1522,6 +1525,10 @@ pub struct Strings {
     pub converted_to_project: &'static str,
     pub expand_all_subprojects: &'static str,
     pub collapse_all_subprojects: &'static str,
+    pub completion_time: &'static str,
+    pub completed_at_label: &'static str,
+    pub edit_completion_time: &'static str,
+    pub completion_time_updated: &'static str,
 }
 
 mod de;
@@ -1800,6 +1807,14 @@ mod tests {
             assert_eq!(s.feature_items[6].0, s.section_horizons, "{locale:?}");
             assert!(!s.feature_items[6].1.is_empty(), "{locale:?}");
             assert!(s.horizons_rollover_label.contains("{n}"), "{locale:?}");
+            assert!(s.completed_at_label.contains("{when}"), "{locale:?}");
+            for field in [
+                s.completion_time,
+                s.edit_completion_time,
+                s.completion_time_updated,
+            ] {
+                assert!(!field.is_empty(), "{locale:?}");
+            }
             for field in [
                 s.horizons_move_all_here,
                 s.horizon_this_week,

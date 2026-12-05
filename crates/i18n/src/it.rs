@@ -615,6 +615,9 @@ pub const IT: Strings = Strings {
     tray_start_pomo: "Avvia Pomodoro",
     tray_stopwatch: "Cronometro",
     tray_always_on_top: "Sempre in primo piano",
+    hide_dock_icon: "Nascondi icona nel Dock",
+    task_count_badge: "Contatore nella barra dei menu e nel Dock",
+    badge_count_off: "Disattivato",
     tray_quit: "Esci",
     wayland_hotkeys_hint: "Su Wayland, associa le scorciatoie desktop a: fern --quick-add, fern --toggle, fern --focus-mini.",
     wayland_window_controls_hint: "I compositor Wayland gestiscono Sempre in primo piano e la riduzione nell'area di notifica tramite le regole finestra o il pannello.",
@@ -1345,4 +1348,8 @@ pub const IT: Strings = Strings {
     converted_to_project: "Convertito in progetto",
     expand_all_subprojects: "Espandi tutti i sottoprogetti",
     collapse_all_subprojects: "Comprimi tutti i sottoprogetti",
+    completion_time: "Ora di completamento",
+    completed_at_label: "Completata: {when}",
+    edit_completion_time: "Modifica ora di completamento",
+    completion_time_updated: "Ora di completamento modificata",
 };

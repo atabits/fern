@@ -89,6 +89,7 @@ enum Menu {
     Language,
     DefaultList,
     DailyTime,
+    BadgeCount,
     ChinaHolidays(Option<Id>),
 }
 
@@ -128,6 +129,9 @@ pub struct UpdateSnapshot {
 pub struct TrayState {
     pub minimize_to_tray: bool,
     pub always_on_top: bool,
+    pub hide_dock_icon: bool,
+    pub badge_count_mode: fern_core::BadgeCountMode,
+    pub dock_settings_available: bool,
 }
 
 pub type RenderOverlaysFn = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -135,6 +139,8 @@ pub type PluginLogOpenerFn = Rc<dyn Fn(&str, &mut App)>;
 pub type AppearanceChangedFn = Rc<dyn Fn(Option<String>, Option<String>, &mut App)>;
 pub type TrayStateFn = Rc<dyn Fn(&Store, &mut App) -> TrayState>;
 pub type TrayToggleFn = Rc<dyn Fn(&Store, bool, &mut App) -> anyhow::Result<()>>;
+pub type BadgeCountModeFn =
+    Rc<dyn Fn(&Store, fern_core::BadgeCountMode, &mut App) -> anyhow::Result<()>>;
 pub type SettingsObserverFn = Rc<dyn Fn(&mut Context<SettingsWindow>) -> Option<Subscription>>;
 pub type GlobalShortcutsFn = Rc<dyn Fn(&'static Strings, &App) -> Vec<GlobalShortcutEntry>>;
 pub type SetGlobalHotkeyFn = Rc<dyn Fn(usize, Option<&Keystroke>, &mut App) -> bool>;
@@ -154,6 +160,8 @@ pub struct SettingsHost {
     pub tray_state: TrayStateFn,
     pub set_minimize_to_tray: TrayToggleFn,
     pub set_always_on_top: TrayToggleFn,
+    pub set_hide_dock_icon: TrayToggleFn,
+    pub set_badge_count_mode: BadgeCountModeFn,
     pub observe_tray: SettingsObserverFn,
     pub global_shortcuts: GlobalShortcutsFn,
     pub set_global_hotkey: SetGlobalHotkeyFn,
@@ -189,6 +197,8 @@ impl SettingsHost {
             tray_state: Rc::new(|_, _| TrayState::default()),
             set_minimize_to_tray: Rc::new(|_, _, _| Ok(())),
             set_always_on_top: Rc::new(|_, _, _| Ok(())),
+            set_hide_dock_icon: Rc::new(|_, _, _| Ok(())),
+            set_badge_count_mode: Rc::new(|_, _, _| Ok(())),
             observe_tray: Rc::new(|_| None),
             global_shortcuts: Rc::new(|_, _| Vec::new()),
             set_global_hotkey: Rc::new(|_, _, _| false),

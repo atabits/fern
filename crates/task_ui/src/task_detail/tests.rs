@@ -1081,3 +1081,161 @@ fn markdown_images_fit_aspect_ratio_open_safely_and_fallback_clicks_edit_notes(
 
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn completed_task_shows_completion_bar_and_edits_completion_time_with_undo(cx: &mut TestAppContext) {
+    use chrono::{Duration, Local, NaiveTime, TimeZone as _, Timelike as _};
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Finished task").unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(i18n::Locale::En));
+    });
+
+    let updated_count = Rc::new(std::cell::Cell::new(0usize));
+    let undo_actions = Rc::new(std::cell::RefCell::new(Vec::<crate::undo::UndoAction>::new()));
+    let updated_sub = updated_count.clone();
+    let undo_sub = undo_actions.clone();
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store.clone(), window, cx);
+        detail.show(Some(task.clone()), cx);
+        detail
+    });
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, _: &TaskUpdated, _| {
+            updated_sub.set(updated_sub.get() + 1);
+        })
+        .detach();
+        cx.subscribe(&view, move |_, event: &Undoable, _| {
+            undo_sub.borrow_mut().push(event.0.clone());
+        })
+        .detach();
+    });
+    cx.simulate_resize(gpui::size(px(460.), px(900.)));
+    cx.run_until_parked();
+
+    // Open tasks do not show the completion bar.
+    assert!(cx.debug_bounds("task-detail-completed-bar").is_none());
+
+    // Complete the task and refresh the detail view.
+    store.set_completed(task.id, true).unwrap();
+    let completed_task = store.task(task.id).unwrap().unwrap();
+    let original_completed_at = completed_task.completed_at.expect("completed_at set");
+    cx.update(|_, cx| view.update(cx, |detail, cx| detail.refresh(Some(completed_task), cx)));
+    cx.run_until_parked();
+
+    let badge = cx
+        .debug_bounds("task-detail-completed-at")
+        .expect("completed task shows completion bar");
+    cx.simulate_click(badge.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("task-detail-completed-at-popover").is_some(),
+        "clicking completion badge opens completion time popover"
+    );
+
+    // Pick Yesterday, expand time picker, type 14:45, and click OK.
+    let yesterday_btn = cx
+        .debug_bounds("completed-at-quick-yesterday")
+        .expect("yesterday quick pill visible");
+    cx.simulate_click(yesterday_btn.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+
+    let time_row = cx
+        .debug_bounds("completed-at-time-row")
+        .expect("time row visible");
+    cx.simulate_click(time_row.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        view.update(cx, |detail, cx| {
+            detail.time_input.update(cx, |input, cx| input.set_text("14:45", cx));
+        });
+    });
+    cx.run_until_parked();
+
+    let ok_btn = cx
+        .debug_bounds("completed-at-popup-ok")
+        .expect("OK button visible");
+    cx.simulate_click(ok_btn.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("task-detail-completed-at-popover").is_none());
+    assert_eq!(updated_count.get(), 1);
+
+    let saved = store.task(task.id).unwrap().unwrap();
+    let new_ms = saved.completed_at.expect("completed_at persisted");
+    let dt = Local.timestamp_millis_opt(new_ms).single().expect("valid local timestamp");
+    let expected_day = Local::now().date_naive() - Duration::days(1);
+    assert_eq!(dt.date_naive(), expected_day);
+    assert_eq!(
+        NaiveTime::from_hms_opt(dt.hour(), dt.minute(), 0),
+        NaiveTime::from_hms_opt(14, 45, 0)
+    );
+
+    // Undo restores the previous completion timestamp.
+    let undo_list = undo_actions.borrow();
+    assert_eq!(
+        undo_list.as_slice(),
+        &[crate::undo::UndoAction::RestoreCompletedAt {
+            id: task.id,
+            before: original_completed_at,
+            after: new_ms,
+        }]
+    );
+    undo_list[0].apply(&store).unwrap();
+    assert_eq!(store.task(task.id).unwrap().unwrap().completed_at, Some(original_completed_at));
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn read_only_and_reopened_tasks_guard_completion_time_popup(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let archived_list = store.create_list("Archived").unwrap();
+    store.set_list_archived(archived_list.id, true).unwrap();
+    let archived_task = store.add_task("Archived done").unwrap();
+    store.set_list(archived_task.id, Some(archived_list.id)).unwrap();
+    store.set_completed(archived_task.id, true).unwrap();
+    let archived_task = store.task(archived_task.id).unwrap().unwrap();
+
+    let live_task = store.add_task("Live done").unwrap();
+    store.set_completed(live_task.id, true).unwrap();
+    let live_task = store.task(live_task.id).unwrap().unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(i18n::Locale::En));
+    });
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store.clone(), window, cx);
+        detail.show(Some(archived_task), cx);
+        detail
+    });
+    cx.simulate_resize(gpui::size(px(460.), px(900.)));
+    cx.run_until_parked();
+
+    // Archived completed task displays the completion bar read-only and does not open the editor.
+    let badge = cx
+        .debug_bounds("task-detail-completed-at")
+        .expect("read-only completed task still shows when it was completed");
+    cx.simulate_click(badge.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("task-detail-completed-at-popover").is_none());
+
+    // Opening the popover on a live completed task and then reopening it dismisses the popover and bar.
+    cx.update(|_, cx| view.update(cx, |detail, cx| detail.show(Some(live_task), cx)));
+    cx.run_until_parked();
+    let badge = cx.debug_bounds("task-detail-completed-at").unwrap();
+    cx.simulate_click(badge.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("task-detail-completed-at-popover").is_some());
+
+    cx.update(|_, cx| view.update(cx, |detail, cx| detail.toggle_completed(cx)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("task-detail-completed-at-popover").is_none());
+    assert!(cx.debug_bounds("task-detail-completed-bar").is_none());
+}

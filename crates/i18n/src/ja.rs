@@ -615,6 +615,9 @@ pub const JA: Strings = Strings {
     tray_start_pomo: "ポモドーロを開始",
     tray_stopwatch: "ストップウォッチ",
     tray_always_on_top: "常に手前に表示",
+    hide_dock_icon: "Dock アイコンを隠す",
+    task_count_badge: "メニューバーと Dock のバッジ",
+    badge_count_off: "オフ",
     tray_quit: "終了",
     wayland_hotkeys_hint: "Wayland 環境では、デスクトップのショートカットに fern --quick-add、fern --toggle、fern --focus-mini を割り当ててください。",
     wayland_window_controls_hint: "Wayland コンポジタでは、「常に手前に表示」やトレイ最小化はウィンドウルールやパネル側で管理されます。",
@@ -1345,4 +1348,8 @@ pub const JA: Strings = Strings {
     converted_to_project: "プロジェクトに変換しました",
     expand_all_subprojects: "すべてのサブプロジェクトを展開",
     collapse_all_subprojects: "すべてのサブプロジェクトを折りたたむ",
+    completion_time: "完了日時",
+    completed_at_label: "完了: {when}",
+    edit_completion_time: "完了日時を編集",
+    completion_time_updated: "完了日時を変更しました",
 };

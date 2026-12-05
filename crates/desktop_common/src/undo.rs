@@ -79,6 +79,12 @@ pub enum UndoAction {
         before: Option<NaiveDate>,
         after: Option<NaiveDate>,
     },
+    /// A completed task's completion timestamp changed.
+    RestoreCompletedAt {
+        id: Id,
+        before: i64,
+        after: i64,
+    },
     /// A project was reparented (e.g. indented, outdented, or dragged in the tree).
     RestoreProjectParent {
         id: Id,
@@ -137,6 +143,15 @@ impl UndoAction {
                     return Ok(());
                 }
                 store.set_deadline(*id, *before)
+            }
+            Self::RestoreCompletedAt { id, before, .. } => {
+                let Some(task) = store.task(*id)? else {
+                    return Ok(());
+                };
+                if task.is_deleted() || !task.is_completed() {
+                    return Ok(());
+                }
+                store.set_completed_at(*id, *before)
             }
             Self::RestoreProjectParent { id, before, .. } => {
                 let lists = store.lists()?;
@@ -218,6 +233,18 @@ impl UndoAction {
                 }
                 store.set_deadline(*id, *after)?;
                 Ok(Some(Self::RestoreDeadline {
+                    id: *id,
+                    before: *before,
+                    after: *after,
+                }))
+            }
+            Self::RestoreCompletedAt { id, before, after } => {
+                let Some(task) = store.task(*id)? else { return Ok(None) };
+                if task.is_deleted() || task.completed_at != Some(*before) {
+                    return Ok(None);
+                }
+                store.set_completed_at(*id, *after)?;
+                Ok(Some(Self::RestoreCompletedAt {
                     id: *id,
                     before: *before,
                     after: *after,
@@ -689,5 +716,28 @@ mod tests {
         };
         undo_mid.apply(&store).unwrap();
         assert_eq!(siblings_of(Some(root_a.id)), vec![a1.id, a2.id, a4.id]);
+    }
+
+    #[test]
+    fn restore_completed_at_undoes_and_redoes_only_while_completed() {
+        let store = Store::open_in_memory().unwrap();
+        let task = store.add_task("Ship release").unwrap();
+        store.set_completed(task.id, true).unwrap();
+        let before = store.task(task.id).unwrap().unwrap().completed_at.unwrap();
+        let after = before - 86_400_000;
+        store.set_completed_at(task.id, after).unwrap();
+
+        let action = UndoAction::RestoreCompletedAt { id: task.id, before, after };
+        action.apply(&store).unwrap();
+        assert_eq!(store.task(task.id).unwrap().unwrap().completed_at, Some(before));
+
+        let redone = action.redo(&store).unwrap().expect("redo reapplies timestamp");
+        assert_eq!(store.task(task.id).unwrap().unwrap().completed_at, Some(after));
+
+        // Reopening the task disables stale undo/redo so it cannot silently re-complete it.
+        store.set_completed(task.id, false).unwrap();
+        redone.apply(&store).unwrap();
+        assert_eq!(store.task(task.id).unwrap().unwrap().completed_at, None);
+        assert!(action.redo(&store).unwrap().is_none());
     }
 }

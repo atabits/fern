@@ -46,10 +46,15 @@ fn build_host_with_plugins(
             TrayState {
                 minimize_to_tray: prefs.minimize_to_tray,
                 always_on_top: prefs.always_on_top,
+                hide_dock_icon: prefs.hide_dock_icon,
+                badge_count_mode: prefs.badge_count_mode,
+                dock_settings_available: cfg!(target_os = "macos"),
             }
         }),
         set_minimize_to_tray: Rc::new(tray::set_enabled),
         set_always_on_top: Rc::new(tray::set_always_on_top),
+        set_hide_dock_icon: Rc::new(tray::set_hide_dock_icon),
+        set_badge_count_mode: Rc::new(tray::set_badge_count_mode),
         observe_tray: Rc::new(|cx| {
             Some(cx.observe_global::<TrayPrefs>(|this, cx| {
                 let prefs = *cx.global::<TrayPrefs>();
@@ -57,6 +62,9 @@ fn build_host_with_plugins(
                     TrayState {
                         minimize_to_tray: prefs.minimize_to_tray,
                         always_on_top: prefs.always_on_top,
+                        hide_dock_icon: prefs.hide_dock_icon,
+                        badge_count_mode: prefs.badge_count_mode,
+                        dock_settings_available: cfg!(target_os = "macos"),
                     },
                     cx,
                 );

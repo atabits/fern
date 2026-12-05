@@ -17,6 +17,33 @@ pub enum ThemeMode {
     System,
 }
 
+/// Which open tasks are counted in the macOS menu bar and Dock badge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BadgeCountMode {
+    #[default]
+    Off,
+    Today,
+    Overdue,
+    All,
+}
+
+impl BadgeCountMode {
+    pub const ALL: [Self; 4] = [Self::Off, Self::Today, Self::Overdue, Self::All];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Today => "today",
+            Self::Overdue => "overdue",
+            Self::All => "all",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.code() == code)
+    }
+}
+
 impl ThemeMode {
     pub const ALL: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
 

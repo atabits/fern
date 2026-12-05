@@ -615,6 +615,9 @@ pub static EN: Strings = Strings {
     tray_start_pomo: "Start Pomo",
     tray_stopwatch: "Stopwatch",
     tray_always_on_top: "Keep on Top",
+    hide_dock_icon: "Hide Dock icon",
+    task_count_badge: "Menu bar & Dock badge",
+    badge_count_off: "Off",
     tray_quit: "Quit",
     wayland_hotkeys_hint: "On Wayland, bind desktop shortcuts to: fern --quick-add, fern --toggle, fern --focus-mini.",
     wayland_window_controls_hint: "Wayland compositors manage Keep on Top and minimize-to-tray via window rules or the panel.",
@@ -1345,4 +1348,8 @@ pub static EN: Strings = Strings {
     converted_to_project: "Converted to project",
     expand_all_subprojects: "Expand All Subprojects",
     collapse_all_subprojects: "Collapse All Subprojects",
+    completion_time: "Completion Time",
+    completed_at_label: "Completed {when}",
+    edit_completion_time: "Edit completion time",
+    completion_time_updated: "Changed completion time",
 };

@@ -278,6 +278,7 @@ impl TaskDetail {
             }),
             cx.on_focus_out(&title.focus_handle(cx), window, |this, _, _, cx| {
                 this.flush_pending_text_edits(cx);
+                cx.notify();
             }),
             cx.on_focus_out(&notes.focus_handle(cx), window, |this, _, _, cx| {
                 this.flush_pending_text_edits(cx);

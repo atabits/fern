@@ -1137,14 +1137,35 @@ impl TodoView {
                                     .max_w_full()
                                     .min_w_0()
                                     .self_start()
-                                    .child(Label::new(if task.title.is_empty() {
+                                    .child(if !fern_core::title_links::links(&task.title).is_empty() {
+                                        let view = cx.entity().downgrade();
+                                        desktop_common::title_links::render(
+                                            format!("list-title-links-{id}").into(),
+                                            &task.title,
+                                            read_only,
+                                            false,
+                                            Rc::new(move |original, updated, cx| {
+                                                view.update(cx, |this, cx| {
+                                                    if this.tasks.iter().any(|task| task.id == id
+                                                        && task.title == original && !this.is_task_read_only(task)) {
+                                                        let result = this.store.set_title(id, &updated);
+                                                        if this.check(result).is_some() {
+                                                            this.reload(cx);
+                                                        }
+                                                    }
+                                                }).ok();
+                                            }),
+                                        ).into_any_element()
+                                    } else {
+                                        Label::new(if task.title.is_empty() {
                                         SharedString::new_static(strings.untitled)
                                     } else {
                                         task.title.clone().into()
                                     })
                                     // As the original: closed tasks are muted, not struck through.
                                     .color(if done || wont_do || task.title.is_empty() { Color::Muted } else { Color::Default })
-                                    .truncate())
+                                    .truncate().into_any_element()
+                                    })
                                     .debug_selector(|| format!("task-title-{id}"))
                                     .into_any_element()
                             })

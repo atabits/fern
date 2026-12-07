@@ -19,6 +19,7 @@ pub mod link;
 pub mod list_tree;
 pub mod lunar;
 pub mod markdown;
+pub mod title_links;
 pub mod matrix;
 pub mod model;
 pub mod plugin_store;

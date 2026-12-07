@@ -189,7 +189,7 @@ impl Render for TitlePreview {
             .id("title-link-preview")
             .relative()
             .min_w_0()
-            .on_hover(cx.listener(|this, hovered, _, cx| {
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered && this.editor.is_none() && this.hovered.take().is_some() {
                     cx.notify();
                 }
@@ -207,6 +207,7 @@ impl Render for TitlePreview {
                     .overflow_hidden().child(input)
             };
             let menu = popover(cx)
+                .id("title-link-editor")
                 .w(px(320.)).p_3().gap_2()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
@@ -239,7 +240,7 @@ impl Render for TitlePreview {
             && let Some(link) = self.links.get(index)
         {
             let url = link.url.clone();
-            let menu = popover(cx).flex_row().items_center().gap_1()
+            let menu = popover(cx).id("title-link-hover-card").flex_row().items_center().gap_1()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(div().max_w(px(250.)).overflow_hidden()

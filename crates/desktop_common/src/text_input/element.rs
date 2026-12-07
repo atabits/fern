@@ -154,6 +154,29 @@ fn display_runs(
             .filter(|run| run.len > 0)
             .collect()
         }
+        _ if !is_placeholder && input.title_document.as_ref().is_some_and(|doc| !doc.spans.is_empty()) => {
+            let mut runs = Vec::new();
+            let mut at = 0;
+            let blue = gpui::rgb(0x4285e9).into();
+            if let Some(doc) = &input.title_document {
+                for (range, _) in &doc.spans {
+                    if range.start > at {
+                        runs.push(TextRun { len: range.start - at, ..run.clone() });
+                    }
+                    runs.push(TextRun {
+                        len: range.len(),
+                        color: blue,
+                        underline: Some(UnderlineStyle { color: Some(blue), thickness: px(1.), wavy: false }),
+                        ..run.clone()
+                    });
+                    at = range.end;
+                }
+            }
+            if at < text_len {
+                runs.push(TextRun { len: text_len - at, ..run });
+            }
+            runs
+        }
         // Highlighted ranges take the accent color.
         _ if !is_placeholder && !input.highlights.is_empty() => {
             let mut runs = Vec::new();

@@ -863,7 +863,7 @@ impl TodoView {
             self.select(id, cx);
         }
         let input = cx.new(|cx| {
-            let mut input = TextInput::new(Mode::SingleLine, "", cx);
+            let mut input = TextInput::new(Mode::SingleLine, "", cx).with_title_links();
             input.set_text(title, cx);
             if let Some(position) = click {
                 input.place_cursor_at(position, cx);

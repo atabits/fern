@@ -163,6 +163,84 @@ pub fn replace(text: &str, link: &TitleLink, label: &str, url: Option<&str>) -> 
     Some(format!("{}{}{}", &text[..link.source.start], replacement, &text[link.source.end..]))
 }
 
+/// Editable visible title, with link destinations kept outside the text buffer.
+/// Unchanged links retain their exact source spelling for sync.
+#[derive(Clone, Debug, Default)]
+pub struct TitleDocument {
+    pub visible: String,
+    pub spans: Vec<(Range<usize>, TitleLink)>,
+    source: String,
+}
+
+impl TitleDocument {
+    pub fn new(source: &str) -> Self {
+        let mut doc = Self { source: source.to_owned(), ..Self::default() };
+        let mut at = 0;
+        for link in links(source) {
+            doc.visible.push_str(&source[at..link.source.start]);
+            let start = doc.visible.len();
+            doc.visible.push_str(&link.label);
+            at = link.source.end;
+            doc.spans.push((start..doc.visible.len(), link));
+        }
+        doc.visible.push_str(&source[at..]);
+        doc
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn replace_visible(&mut self, range: Range<usize>, inserted: &str) {
+        let old_source = self.source.clone();
+        let shifted = |offset: usize| offset - range.end + range.start + inserted.len();
+        self.visible.replace_range(range.clone(), inserted);
+        self.spans.retain_mut(|(span, _)| {
+            if span.end <= range.start {
+                return true;
+            }
+            if span.start >= range.end {
+                *span = shifted(span.start)..shifted(span.end);
+                return true;
+            }
+            if span.start <= range.start && range.end <= span.end {
+                span.end = shifted(span.end);
+            } else if span.start < range.start {
+                span.end = range.start;
+            } else if range.end < span.end {
+                *span = range.start + inserted.len()..shifted(span.end);
+            } else {
+                return false;
+            }
+            span.start < span.end && !self.visible[span.clone()].trim().is_empty()
+        });
+        let mut source = String::new();
+        let mut at = 0;
+        for (span, link) in &mut self.spans {
+            source.push_str(&self.visible[at..span.start]);
+            let label = &self.visible[span.clone()];
+            let start = source.len();
+            if label == link.label {
+                source.push_str(&old_source[link.source.clone()]);
+            } else {
+                // Use the source-aware serializer to escape the new label and destination.
+                let original = &old_source[link.source.clone()];
+                let local = TitleLink { source: 0..original.len(), ..link.clone() };
+                if let Some(updated) = replace(original, &local, label, Some(&link.url)) {
+                    source.push_str(&updated);
+                } else {
+                    source.push_str(label);
+                }
+            }
+            link.source = start..source.len();
+            link.label = label.to_owned();
+            at = span.end;
+        }
+        source.push_str(&self.visible[at..]);
+        self.source = source;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,5 +279,39 @@ mod tests {
         assert_eq!(links(&edited)[0].url, "https://new.test/a_(b)");
         assert_eq!(links(&edited)[0].label, "新(标题)");
         assert!(replace("changed", &parsed[0], "x", None).is_none());
+    }
+
+    #[test]
+    fn rich_title_edits_labels_without_exposing_or_losing_destinations() {
+        let source = "前 [活动](https://a.test/?x=1&y=2) 后 [two](https://b.test)";
+        let mut doc = TitleDocument::new(source);
+        assert_eq!(doc.visible, "前 活动 后 two");
+        assert_eq!(doc.source(), source);
+        let at = doc.spans[0].0.start + "活".len();
+        doc.replace_visible(at..at, "新");
+        assert_eq!(doc.visible, "前 活新动 后 two");
+        assert_eq!(links(doc.source())[0].label, "活新动");
+        assert_eq!(links(doc.source())[0].url, "https://a.test/?x=1&y=2");
+        assert!(doc.source().ends_with("[two](https://b.test)"));
+        let end = doc.visible.len();
+        doc.replace_visible(end..end, "!");
+        assert!(doc.source().ends_with("[two](https://b.test)!"));
+        let span = doc.spans[0].0.clone();
+        doc.replace_visible(span, "");
+        assert_eq!(links(doc.source()).len(), 1);
+        assert_eq!(links(doc.source())[0].url, "https://b.test");
+    }
+
+    #[test]
+    fn rich_title_cross_link_deletion_and_whole_label_replacement() {
+        let mut doc = TitleDocument::new("[abc](https://a.test) / [def](https://b.test)");
+        doc.replace_visible(1..7, "X");
+        assert_eq!(doc.visible, "aXef");
+        assert_eq!(doc.spans.iter().map(|(r, _)| &doc.visible[r.clone()]).collect::<Vec<_>>(), ["a", "ef"]);
+        assert_eq!(links(doc.source()).len(), 2);
+        let first = doc.spans[0].0.clone();
+        doc.replace_visible(first, "新[名字]");
+        assert_eq!(links(doc.source())[0].label, "新[名字]");
+        assert_eq!(TitleDocument::new(doc.source()).visible, doc.visible);
     }
 }

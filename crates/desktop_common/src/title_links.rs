@@ -26,6 +26,9 @@ struct TitlePreview {
     over_text: bool,
     over_card: bool,
     hover_dismiss: Option<gpui::Task<()>>,
+    copied: bool,
+    copied_reset: Option<gpui::Task<()>>,
+    suppress_hover: bool,
     editor: Option<Editor>,
     on_change: OnChange,
 }
@@ -62,6 +65,9 @@ impl RenderOnce for TitleLinks {
             over_text: false,
             over_card: false,
             hover_dismiss: None,
+            copied: false,
+            copied_reset: None,
+            suppress_hover: false,
             editor: None,
             on_change: on_change.clone(),
         });
@@ -73,6 +79,9 @@ impl RenderOnce for TitleLinks {
                 this.hover_dismiss = None;
                 this.over_card = false;
                 this.editor = None;
+                this.copied = false;
+                this.copied_reset = None;
+                this.suppress_hover = false;
             }
             this.read_only = read_only;
             this.wrap = wrap;
@@ -86,11 +95,33 @@ impl RenderOnce for TitleLinks {
 }
 
 impl TitlePreview {
+    fn copy_link(&mut self, url: String, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        cx.write_to_clipboard(ClipboardItem::new_string(url));
+        self.hovered = None;
+        self.over_card = false;
+        self.hover_dismiss = None;
+        self.suppress_hover = true;
+        self.copied = true;
+        self.copied_reset = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+            this.update(cx, |this, cx| {
+                this.copied = false;
+                this.copied_reset = None;
+                cx.notify();
+            }).ok();
+        }));
+        cx.notify();
+    }
+
     fn hover_surface(&mut self, card: bool, on: bool, cx: &mut Context<Self>) {
         if card {
             self.over_card = on;
         } else {
             self.over_text = on;
+            if !on {
+                self.suppress_hover = false;
+            }
         }
         self.hover_dismiss = None;
         if !self.over_text && !self.over_card && self.editor.is_none() {
@@ -158,7 +189,7 @@ impl TitlePreview {
 }
 
 impl Render for TitlePreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
         // A fixed blue keeps links recognizable even with a green/red application accent.
         let blue = gpui::rgb(0x4285e9).into();
@@ -193,7 +224,7 @@ impl Render for TitlePreview {
             .when(!self.wrap, |el| el.truncate())
             .child(text)
             .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                if this.editor.is_some() {
+                if this.editor.is_some() || this.copied || this.suppress_hover {
                     return;
                 }
                 let at = layout.index_for_position(event.position).ok();
@@ -267,11 +298,11 @@ impl Render for TitlePreview {
         {
             let url = link.url.clone();
             let menu = popover(cx).id("title-link-hover-card").flex_row().items_center().gap_1()
+                .debug_selector(|| "title-link-hover-card".to_owned())
+                .w(px(if self.read_only { 40. } else { 72. }))
                 .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.hover_surface(true, *hovered, cx)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .child(div().max_w(px(250.)).overflow_hidden()
-                    .child(Label::new(link.url.clone()).size(LabelSize::Small).truncate()))
                 .when(!self.read_only, |el| el.child(
                     div().debug_selector(|| "title-link-edit".to_owned()).child(
                         IconButton::new("title-link-edit", IconName::Pencil)
@@ -282,13 +313,30 @@ impl Render for TitlePreview {
                 .child(div().debug_selector(|| "title-link-copy".to_owned()).child(
                     IconButton::new("title-link-copy", IconName::Copy)
                         .tooltip(Tooltip::text(strings.copy_link))
-                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.copy_link(url.clone(), cx))),
                 ));
             // No gap between text and hover card: the pointer can reach the buttons.
             root = root.child(div().absolute().top(gpui::relative(1.)).left_0().child(
                 gpui::deferred(gpui::anchored().anchor(gpui::Anchor::TopLeft)
                     .snap_to_window_with_margin(px(8.)).child(menu)).priority(3),
             ));
+        }
+        if self.copied {
+            let viewport = window.viewport_size();
+            root = root.child(gpui::deferred(
+                gpui::anchored()
+                    .position(gpui::point(viewport.width / 2. - px(40.), viewport.height - px(40.)))
+                    .anchor(gpui::Anchor::BottomLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(div()
+                        .debug_selector(|| "title-link-copied".to_owned())
+                        .px_4().py_2().rounded(px(7.))
+                        .bg(gpui::rgba(0x303030ee))
+                        .text_color(gpui::rgb(0xffffff))
+                        .text_size(px(13.))
+                        .font_weight(gpui::FontWeight::NORMAL)
+                        .child(strings.summary_copied)),
+            ).priority(4));
         }
         root
     }
@@ -313,6 +361,9 @@ mod tests {
             over_text: false,
             over_card: false,
             hover_dismiss: None,
+            copied: false,
+            copied_reset: None,
+            suppress_hover: false,
             editor: None,
             on_change: Rc::new(|_, _, _| panic!("copy must not modify the title")),
         });
@@ -323,6 +374,8 @@ mod tests {
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(view.read(cx).hovered, Some(0)));
         let copy = cx.debug_bounds("title-link-copy").unwrap();
+        assert!(cx.debug_bounds("title-link-hover-card").unwrap().size.width <= px(80.),
+            "hover actions must not contain a URL label");
         cx.simulate_mouse_move(copy.center(), None, Modifiers::default());
         cx.run_until_parked();
         assert!(cx.debug_bounds("title-link-copy").is_some(), "hover card must stay open while moving onto it");
@@ -330,7 +383,12 @@ mod tests {
         cx.update(|_, cx| {
             assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "https://example.test/path?a=1&b=2");
             assert!(view.read(cx).editor.is_none());
+            assert!(view.read(cx).copied);
+            assert!(view.read(cx).hovered.is_none());
         });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("title-link-copy").is_none());
+        assert!(cx.debug_bounds("title-link-copied").is_some());
     }
 
     #[gpui::test]
@@ -347,6 +405,9 @@ mod tests {
             over_text: false,
             over_card: false,
             hover_dismiss: None,
+            copied: false,
+            copied_reset: None,
+            suppress_hover: false,
             editor: None,
             on_change: {
                 let saved = saved.clone();
@@ -387,6 +448,9 @@ mod tests {
             over_text: false,
             over_card: false,
             hover_dismiss: None,
+            copied: false,
+            copied_reset: None,
+            suppress_hover: false,
             editor: None,
             on_change: Rc::new(|_, _, _| panic!("invalid URL must not be saved")),
         });

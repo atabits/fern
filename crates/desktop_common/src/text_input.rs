@@ -100,6 +100,8 @@ pub struct TextInput {
     focus_handle: FocusHandle,
     mode: Mode,
     content: SharedString,
+    /// Title-only rich editing: display labels, but expose lossless Markdown to storage.
+    title_document: Option<fern_core::title_links::TitleDocument>,
     placeholder: SharedString,
     text_color: Option<gpui::Hsla>,
     placeholder_color: Option<gpui::Hsla>,
@@ -134,6 +136,7 @@ impl TextInput {
             focus_handle: cx.focus_handle(),
             mode,
             content: "".into(),
+            title_document: None,
             placeholder: placeholder.into(),
             text_color: None,
             placeholder_color: None,
@@ -158,6 +161,11 @@ impl TextInput {
     /// Lets the containing view handle Escape when this field has no edit to cancel.
     pub fn without_cancel(mut self) -> Self {
         self.cancellable = false;
+        self
+    }
+
+    pub fn with_title_links(mut self) -> Self {
+        self.title_document = Some(fern_core::title_links::TitleDocument::new(&self.content));
         self
     }
 
@@ -202,7 +210,17 @@ impl TextInput {
     }
 
     pub fn text(&self) -> &str {
-        &self.content
+        self.title_document.as_ref().map_or(self.content.as_ref(), |doc| doc.source())
+    }
+
+    fn load_source(&mut self, text: SharedString) {
+        if self.title_document.is_some() {
+            let doc = fern_core::title_links::TitleDocument::new(&text);
+            self.content = doc.visible.clone().into();
+            self.title_document = Some(doc);
+        } else {
+            self.content = text;
+        }
     }
 
     pub fn set_placeholder_color(&mut self, color: gpui::Hsla, cx: &mut Context<Self>) {
@@ -232,7 +250,7 @@ impl TextInput {
 
     /// Replaces the text without emitting [`Changed`], for loading data from outside.
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.content = text.into();
+        self.load_source(text.into());
         let end = self.content.len();
         self.selected_range = end..end;
         self.selection_reversed = false;
@@ -273,8 +291,8 @@ impl TextInput {
         self.push_undo_snapshot();
         let start = snap_char_boundary(&text, selection.start);
         let end = snap_char_boundary(&text, selection.end).max(start);
-        self.content = text.into();
-        self.selected_range = start..end;
+        self.load_source(text.into());
+        self.selected_range = snap_char_boundary(&self.content, start)..snap_char_boundary(&self.content, end);
         self.selection_reversed = false;
         self.marked_range = None;
         self.pending_click = None;
@@ -338,14 +356,14 @@ impl TextInput {
         if self.masked {
             return;
         }
-        if self.undo_stack.last().is_some_and(|(text, _)| *text == self.content) {
+        if self.undo_stack.last().is_some_and(|(text, _)| text.as_ref() == self.text()) {
             return;
         }
         const MAX_UNDO: usize = 64;
         if self.undo_stack.len() >= MAX_UNDO {
             self.undo_stack.remove(0);
         }
-        self.undo_stack.push((self.content.clone(), self.selected_range.clone()));
+        self.undo_stack.push((self.text().to_owned().into(), self.selected_range.clone()));
         self.redo_stack.clear();
     }
 
@@ -357,8 +375,8 @@ impl TextInput {
             cx.propagate();
             return;
         };
-        self.redo_stack.push((self.content.clone(), self.selected_range.clone()));
-        self.content = prev_text;
+        self.redo_stack.push((self.text().to_owned().into(), self.selected_range.clone()));
+        self.load_source(prev_text);
         self.selected_range = prev_sel;
         self.selection_reversed = false;
         self.marked_range = None;
@@ -376,8 +394,8 @@ impl TextInput {
             cx.propagate();
             return;
         };
-        self.undo_stack.push((self.content.clone(), self.selected_range.clone()));
-        self.content = next_text;
+        self.undo_stack.push((self.text().to_owned().into(), self.selected_range.clone()));
+        self.load_source(next_text);
         self.selected_range = next_sel;
         self.selection_reversed = false;
         self.marked_range = None;
@@ -413,7 +431,7 @@ impl TextInput {
             }
             self.replace_text_in_range(None, "\n", window, cx);
         } else {
-            cx.emit(Submitted(self.content.to_string()));
+            cx.emit(Submitted(self.text().to_owned()));
         }
     }
 
@@ -1046,6 +1064,9 @@ impl EntityInputHandler for TextInput {
         if !was_marked {
             self.push_undo_snapshot();
         }
+        if let Some(doc) = &mut self.title_document {
+            doc.replace_visible(range.clone(), new_text);
+        }
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -1055,7 +1076,7 @@ impl EntityInputHandler for TextInput {
         self.highlights.clear();
         // If an IME composition ended back at the exact pre-composition content, drop the
         // redundant snapshot so Undo reverts the prior edit instead of being a no-op.
-        if was_marked && self.undo_stack.last().is_some_and(|(text, _)| *text == self.content) {
+        if was_marked && self.undo_stack.last().is_some_and(|(text, _)| text.as_ref() == self.text()) {
             self.undo_stack.pop();
         }
         window.notify_text_input_changed(&self.focus_handle);
@@ -1086,6 +1107,9 @@ impl EntityInputHandler for TextInput {
         if !was_marked && !(range.is_empty() && new_text.is_empty()) {
             self.push_undo_snapshot();
         }
+        if let Some(doc) = &mut self.title_document {
+            doc.replace_visible(range.clone(), new_text);
+        }
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
                 .into();
@@ -1093,7 +1117,7 @@ impl EntityInputHandler for TextInput {
             self.marked_range = Some(range.start..range.start + new_text.len());
         } else {
             self.marked_range = None;
-            if was_marked && self.undo_stack.last().is_some_and(|(text, _)| *text == self.content) {
+            if was_marked && self.undo_stack.last().is_some_and(|(text, _)| text.as_ref() == self.text()) {
                 self.undo_stack.pop();
             }
         }

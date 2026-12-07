@@ -235,7 +235,7 @@ impl EventEmitter<RequestDeleteForever> for TaskDetail {}
 impl TaskDetail {
     pub fn new(store: Rc<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let strings = i18n::t(cx);
-        let title = cx.new(|cx| TextInput::new(Mode::Wrapped, strings.untitled, cx).without_cancel());
+        let title = cx.new(|cx| TextInput::new(Mode::Wrapped, strings.untitled, cx).without_cancel().with_title_links());
         let notes = cx.new(|cx| TextInput::new(Mode::MultiLine, strings.notes_placeholder, cx).without_cancel());
         let tag_input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.type_in_tag, cx).without_cancel());
         let new_item = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.add_item, cx).without_cancel());

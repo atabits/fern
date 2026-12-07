@@ -1,6 +1,46 @@
 use super::*;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
+#[gpui::test]
+fn rich_title_keeps_labels_and_underlines_while_focused_and_preserves_urls_on_undo(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let source = "[Example](https://example.test/?a=1&b=2) tail";
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(Mode::SingleLine, "", cx).with_title_links();
+            input.set_text(source, cx);
+            input
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        InputHost { input }
+    });
+    cx.simulate_resize(size(px(600.), px(200.)));
+    cx.run_until_parked();
+    let input = cx.update(|window, cx| {
+        assert!(!window.painted_underlines().is_empty(), "focused links remain underlined");
+        let input = host.read(cx).input.clone();
+        assert_eq!(input.read(cx).content.as_ref(), "Example tail");
+        assert_eq!(input.read(cx).text(), source);
+        input
+    });
+    cx.update(|window, cx| input.update(cx, |input, cx| {
+        input.selected_range = 3..3;
+        input.replace_text_in_range(None, "新", window, cx);
+        assert_eq!(input.content.as_ref(), "Exa新mple tail");
+        assert_eq!(fern_core::title_links::links(input.text())[0].url, "https://example.test/?a=1&b=2");
+        input.undo(&Undo, window, cx);
+        assert_eq!(input.text(), source);
+        assert_eq!(input.content.as_ref(), "Example tail");
+        input.redo(&Redo, window, cx);
+        assert_eq!(input.content.as_ref(), "Exa新mple tail");
+        input.selected_range = 0..input.content.len();
+        input.replace_text_in_range(None, "", window, cx);
+        assert!(input.text().is_empty());
+        input.undo(&Undo, window, cx);
+        assert_eq!(fern_core::title_links::links(input.text()).len(), 1);
+    }));
+}
+
 struct InputHost {
     input: Entity<TextInput>,
 }

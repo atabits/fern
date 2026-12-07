@@ -23,6 +23,9 @@ struct TitlePreview {
     read_only: bool,
     wrap: bool,
     hovered: Option<usize>,
+    over_text: bool,
+    over_card: bool,
+    hover_dismiss: Option<gpui::Task<()>>,
     editor: Option<Editor>,
     on_change: OnChange,
 }
@@ -56,6 +59,9 @@ impl RenderOnce for TitleLinks {
             read_only,
             wrap,
             hovered: None,
+            over_text: false,
+            over_card: false,
+            hover_dismiss: None,
             editor: None,
             on_change: on_change.clone(),
         });
@@ -64,6 +70,8 @@ impl RenderOnce for TitleLinks {
                 this.source = source.clone();
                 this.links = title_links::links(&source);
                 this.hovered = None;
+                this.hover_dismiss = None;
+                this.over_card = false;
                 this.editor = None;
             }
             this.read_only = read_only;
@@ -78,6 +86,28 @@ impl RenderOnce for TitleLinks {
 }
 
 impl TitlePreview {
+    fn hover_surface(&mut self, card: bool, on: bool, cx: &mut Context<Self>) {
+        if card {
+            self.over_card = on;
+        } else {
+            self.over_text = on;
+        }
+        self.hover_dismiss = None;
+        if !self.over_text && !self.over_card && self.editor.is_none() {
+            // Deferred popovers have their own hitbox. Give the pointer time to enter it
+            // before dismissing, rather than treating a text mouse-leave as a card leave.
+            self.hover_dismiss = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+                this.update(cx, |this, cx| {
+                    if !this.over_text && !this.over_card && this.editor.is_none() {
+                        this.hovered = None;
+                        cx.notify();
+                    }
+                }).ok();
+            }));
+        }
+    }
+
     fn begin_edit(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only {
             return;
@@ -189,11 +219,7 @@ impl Render for TitlePreview {
             .id("title-link-preview")
             .relative()
             .min_w_0()
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !*hovered && this.editor.is_none() && this.hovered.take().is_some() {
-                    cx.notify();
-                }
-            }))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.hover_surface(false, *hovered, cx)))
             .child(body);
 
         if let Some(editor) = &self.editor {
@@ -241,6 +267,7 @@ impl Render for TitlePreview {
         {
             let url = link.url.clone();
             let menu = popover(cx).id("title-link-hover-card").flex_row().items_center().gap_1()
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.hover_surface(true, *hovered, cx)))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .child(div().max_w(px(250.)).overflow_hidden()
@@ -283,6 +310,9 @@ mod tests {
             read_only: false,
             wrap: false,
             hovered: None,
+            over_text: false,
+            over_card: false,
+            hover_dismiss: None,
             editor: None,
             on_change: Rc::new(|_, _, _| panic!("copy must not modify the title")),
         });
@@ -314,6 +344,9 @@ mod tests {
             read_only: false,
             wrap: true,
             hovered: None,
+            over_text: false,
+            over_card: false,
+            hover_dismiss: None,
             editor: None,
             on_change: {
                 let saved = saved.clone();
@@ -351,6 +384,9 @@ mod tests {
             read_only: false,
             wrap: true,
             hovered: None,
+            over_text: false,
+            over_card: false,
+            hover_dismiss: None,
             editor: None,
             on_change: Rc::new(|_, _, _| panic!("invalid URL must not be saved")),
         });

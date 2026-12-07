@@ -1213,8 +1213,8 @@ pub enum MiniAction {
     Toggle,
     /// The month arrows.
     Shift(i32),
-    /// The circle between them: back to this month.
-    ThisMonth,
+    /// The circle between them: back to today (and this month).
+    Today,
 }
 
 /// The calendar pinned to the bottom of the column, as in TickTick: the current week, or a month
@@ -1314,7 +1314,7 @@ fn mini_calendar(
             "mini-back",
             "mini-forward",
         );
-        header_cfg.today_id = Some("mini-this-month");
+        header_cfg.today_id = Some("mini-today");
         header_cfg.today_tooltip = Some(strings.today);
         header_cfg.small_title = true;
         header_cfg.title_weight = gpui::FontWeight::NORMAL;
@@ -1327,7 +1327,7 @@ fn mini_calendar(
                 cx,
                 move |delta, window, cx| on_shift(MiniAction::Shift(delta), window, cx),
                 Some(Box::new(move |window, cx| {
-                    on_today(MiniAction::ThisMonth, window, cx)
+                    on_today(MiniAction::Today, window, cx)
                 })),
             ))
             .child(weekdays)

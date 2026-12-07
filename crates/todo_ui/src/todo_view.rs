@@ -629,7 +629,7 @@ impl TodoView {
     }
 
     /// The mini calendar's tab and arrows; whether it is expanded is remembered.
-    fn mini_action(&mut self, action: lists_panel::MiniAction, cx: &mut Context<Self>) {
+    fn mini_action(&mut self, action: lists_panel::MiniAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             lists_panel::MiniAction::Toggle => {
                 self.mini_expanded = !self.mini_expanded;
@@ -638,7 +638,10 @@ impl TodoView {
                 self.check(result);
             }
             lists_panel::MiniAction::Shift(delta) => self.mini_month = crate::calendar::add_months(self.mini_month, delta),
-            lists_panel::MiniAction::ThisMonth => self.mini_month = crate::calendar::month_start(Self::today()),
+            lists_panel::MiniAction::Today => {
+                self.mini_month = crate::calendar::month_start(Self::today());
+                self.select_view(View::Today, window, cx);
+            }
         }
         cx.notify();
     }
@@ -1250,8 +1253,8 @@ impl Render for TodoView {
                     cx.listener(|this, _, window, cx| this.open_filter_edit(None, window, cx)),
                     {
                         let this = cx.entity().downgrade();
-                        move |action, _: &mut Window, cx: &mut App| {
-                            this.update(cx, |this, cx| this.mini_action(action, cx)).ok();
+                        move |action, window: &mut Window, cx: &mut App| {
+                            this.update(cx, |this, cx| this.mini_action(action, window, cx)).ok();
                         }
                     },
                     window,

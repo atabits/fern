@@ -3678,3 +3678,44 @@ fn kanban_card_due_shortcuts_and_sidebar_drops_sync_card_detail(cx: &mut TestApp
         );
     });
 }
+
+#[gpui::test]
+fn mini_calendar_today_button_navigates_to_today_and_this_month(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = TodoView::today();
+    let this_month = crate::calendar::month_start(today);
+    let prev_month = crate::calendar::add_months(this_month, -1);
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.run_until_parked();
+
+    // Shift the mini calendar to the previous month and select a day in that month.
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| {
+            tv.mini_action(lists_panel::MiniAction::Shift(-1), window, cx);
+            tv.select_view(View::Day(prev_month), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let tv = view.read(cx);
+        assert_eq!(tv.mini_month, prev_month);
+        assert_eq!(tv.view, View::Day(prev_month));
+    });
+
+    // Clicking "Today" resets the mini calendar to this month AND navigates to View::Today.
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| tv.mini_action(lists_panel::MiniAction::Today, window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let tv = view.read(cx);
+        assert_eq!(tv.mini_month, this_month);
+        assert_eq!(tv.view, View::Today);
+    });
+}

@@ -158,7 +158,7 @@ pub fn replace(text: &str, link: &TitleLink, label: &str, url: Option<&str>) -> 
         }
         format!("[{}]({})", escape(label), escape(url))
     } else {
-        escape(label)
+        label.to_owned()
     };
     Some(format!("{}{}{}", &text[..link.source.start], replacement, &text[link.source.end..]))
 }

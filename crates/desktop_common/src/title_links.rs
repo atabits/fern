@@ -49,31 +49,31 @@ pub fn render(
 
 impl RenderOnce for TitleLinks {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let Self { key, source, read_only, wrap, on_change } = self;
-    let preview = window.use_keyed_state(key, cx, |_, _| TitlePreview {
-        source: source.to_owned(),
-        links: title_links::links(&source),
-        read_only,
-        wrap,
-        hovered: None,
-        editor: None,
-        on_change: on_change.clone(),
-    });
-    preview.update(cx, |this, _| {
-        if this.source != source {
-            this.source = source.to_owned();
-            this.links = title_links::links(&source);
-            this.hovered = None;
-            this.editor = None;
-        }
-        this.read_only = read_only;
-        this.wrap = wrap;
-        this.on_change = on_change;
-        if read_only {
-            this.editor = None;
-        }
-    });
-    preview.into_any_element()
+        let Self { key, source, read_only, wrap, on_change } = self;
+        let preview = window.use_keyed_state(key, cx, |_, _| TitlePreview {
+            source: source.clone(),
+            links: title_links::links(&source),
+            read_only,
+            wrap,
+            hovered: None,
+            editor: None,
+            on_change: on_change.clone(),
+        });
+        preview.update(cx, |this, _| {
+            if this.source != source {
+                this.source = source.clone();
+                this.links = title_links::links(&source);
+                this.hovered = None;
+                this.editor = None;
+            }
+            this.read_only = read_only;
+            this.wrap = wrap;
+            this.on_change = on_change;
+            if read_only {
+                this.editor = None;
+            }
+        });
+        preview.into_any_element()
     }
 }
 
@@ -245,13 +245,17 @@ impl Render for TitlePreview {
                 .child(div().max_w(px(250.)).overflow_hidden()
                     .child(Label::new(link.url.clone()).size(LabelSize::Small).truncate()))
                 .when(!self.read_only, |el| el.child(
-                    IconButton::new("title-link-edit", IconName::Pencil)
-                        .tooltip(Tooltip::text(strings.edit))
-                        .on_click(cx.listener(move |this, _, window, cx| this.begin_edit(index, window, cx))),
+                    div().debug_selector(|| "title-link-edit".to_owned()).child(
+                        IconButton::new("title-link-edit", IconName::Pencil)
+                            .tooltip(Tooltip::text(strings.edit))
+                            .on_click(cx.listener(move |this, _, window, cx| this.begin_edit(index, window, cx))),
+                    ),
                 ))
-                .child(IconButton::new("title-link-copy", IconName::Copy)
-                    .tooltip(Tooltip::text(strings.copy_link))
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))));
+                .child(div().debug_selector(|| "title-link-copy".to_owned()).child(
+                    IconButton::new("title-link-copy", IconName::Copy)
+                        .tooltip(Tooltip::text(strings.copy_link))
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))),
+                ));
             // No gap between text and hover card: the pointer can reach the buttons.
             root = root.child(div().absolute().top(gpui::relative(1.)).left_0().child(
                 gpui::deferred(gpui::anchored().anchor(gpui::Anchor::TopLeft)
@@ -265,8 +269,38 @@ impl Render for TitlePreview {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use gpui::{TestAppContext, size};
+    use gpui::{Modifiers, TestAppContext, point, size};
     use super::*;
+
+    #[gpui::test]
+    fn hover_card_is_reachable_and_copies_the_url_not_markdown(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let source = "[Example](https://example.test/path?a=1&b=2)";
+        let (view, cx) = cx.add_window_view(|_, _| TitlePreview {
+            source: source.to_owned(),
+            links: title_links::links(source),
+            read_only: false,
+            wrap: false,
+            hovered: None,
+            editor: None,
+            on_change: Rc::new(|_, _, _| panic!("copy must not modify the title")),
+        });
+        cx.simulate_resize(size(px(600.), px(400.)));
+        cx.run_until_parked();
+        let body = cx.debug_bounds("title-link-body").unwrap();
+        cx.simulate_mouse_move(point(body.left() + px(10.), body.center().y), None, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).hovered, Some(0)));
+        let copy = cx.debug_bounds("title-link-copy").unwrap();
+        cx.simulate_mouse_move(copy.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("title-link-copy").is_some(), "hover card must stay open while moving onto it");
+        cx.simulate_click(copy.center(), Modifiers::default());
+        cx.update(|_, cx| {
+            assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "https://example.test/path?a=1&b=2");
+            assert!(view.read(cx).editor.is_none());
+        });
+    }
 
     #[gpui::test]
     fn editor_changes_one_link_and_unlink_keeps_visible_text(cx: &mut TestAppContext) {

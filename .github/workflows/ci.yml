@@ -50,6 +50,35 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+      # Temporary PR preview packaging; removed after desktop acceptance.
+      - name: Build Windows preview
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        run: cargo build --profile release-fast -p fern_desktop -p fern_server --locked
+
+      - name: Package Windows preview
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
+          $version = (Select-String '^version = "([^"]+)"' Cargo.toml | Select-Object -First 1).Matches[0].Groups[1].Value
+          $sha = git rev-parse --short=7 HEAD
+          $source = Join-Path $PWD "target/release-fast"
+          $output = Join-Path $PWD "dist"
+          New-Item -ItemType Directory -Force $output | Out-Null
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DVersion=$version-$sha-preview" "/DFileVersion=$version" "/DSourceDir=$source" "/DOutputDir=$output" "/DOutputName=fern-$version-$sha-windows-x86_64-setup" assets/windows/fern.iss
+          if ($LASTEXITCODE -ne 0) { throw "Preview packaging failed" }
+          Get-FileHash "$output/*-setup.exe" -Algorithm SHA256 | Format-List
+          Get-FileHash "$source/fern.exe" -Algorithm SHA256 | Format-List
+
+      - name: Upload Windows preview
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fern-windows-title-links-preview
+          path: dist/*-setup.exe
+          if-no-files-found: error
+
   wasm-check:
     name: WASM shared crates check
     runs-on: ubuntu-24.04

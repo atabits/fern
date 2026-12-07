@@ -160,7 +160,7 @@ impl Render for TitlePreview {
             .id("title-link-body")
             .debug_selector(|| "title-link-body".to_owned())
             .min_w_0()
-            .when(!self.wrap, |el| el.whitespace_nowrap().overflow_hidden().text_ellipsis())
+            .when(!self.wrap, |el| el.truncate())
             .child(text)
             .on_mouse_move(cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
                 if this.editor.is_some() {

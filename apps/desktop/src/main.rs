@@ -331,7 +331,6 @@ fn main() -> Result<()> {
         let _ = open_urls_tx.unbounded_send(urls);
     });
     app.run(move |cx: &mut App| {
-        let _keep_guard = &instance_guard;
         desktop_common::RuntimeConfig::init(cx);
         cx.on_app_quit(|cx| {
             crate::shutdown::AppShutdown::run_once(cx);
@@ -491,6 +490,9 @@ fn main() -> Result<()> {
         }
         cx.activate(true);
     });
+    // Keep the single-instance lock for the event loop, not just its startup closure.
+    #[cfg(any(windows, unix))]
+    drop(instance_guard);
     Ok(())
 }
 

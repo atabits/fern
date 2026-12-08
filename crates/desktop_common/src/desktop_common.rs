@@ -38,6 +38,7 @@ pub mod sync {
 }
 pub mod task_ops;
 pub mod text_input;
+pub mod title_links;
 pub mod touch;
 pub mod touch_keyboard;
 pub mod undo;

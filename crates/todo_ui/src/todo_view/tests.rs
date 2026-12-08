@@ -397,6 +397,34 @@ fn escape_closes_the_sort_menu_and_restores_focus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn clicking_link_title_blank_space_edits_visible_label_without_revealing_markdown(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let source = "[Example](https://example.test/?a=1&b=2)";
+    let task = store.add_task(source).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    let bounds = cx.debug_bounds(format!("task-title-{}", task.id).leak()).unwrap();
+    let empty_space = point(bounds.right() + px(24.), bounds.center().y);
+    cx.simulate_mouse_move(empty_space, None, Modifiers::default());
+    cx.simulate_click(empty_space, Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let (_, input, _) = view.read(cx).title_edit.as_ref().expect("rich inline editor opens");
+        assert!(input.focus_handle(cx).is_focused(window));
+        assert_eq!(input.read(cx).text(), source);
+        assert_eq!(input.read(cx).selection(), "Example".len().."Example".len());
+        assert!(!window.painted_underlines().is_empty());
+    });
+    cx.simulate_input("!");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(store.task(task.id).unwrap().unwrap().title, format!("{source}!"));
+}
+
+#[gpui::test]
 fn escape_returns_focus_to_the_board_when_it_closes_a_card(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     let task = store.add_task("Board task").unwrap();

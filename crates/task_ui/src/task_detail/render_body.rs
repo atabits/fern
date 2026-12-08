@@ -377,6 +377,43 @@ impl Render for TaskDetail {
             .unwrap_or_else(|| strings.inbox.into());
         let list_icon = if list_id.is_some() { IconName::List } else { IconName::Inbox };
         let task_id = task.id;
+        let title_focus = self.title.focus_handle(cx);
+        let formatted_title = !title_focus.is_focused(window)
+            && !fern_core::title_links::links(&task.title).is_empty();
+        let title_content = if formatted_title {
+            let view = cx.entity().downgrade();
+            div()
+                .id("detail-title-preview")
+                .cursor_text()
+                .on_click(move |_, window, cx| {
+                    if !read_only {
+                        window.focus(&title_focus, cx);
+                    }
+                })
+                .child(desktop_common::title_links::render(
+                    format!("detail-title-links-{task_id}").into(),
+                    &task.title,
+                    read_only,
+                    true,
+                    Rc::new(move |original, updated, cx| {
+                        view.update(cx, |this, cx| {
+                            if !this.is_read_only() && this.session.task.as_ref()
+                                .is_some_and(|task| task.id == task_id && task.title == original) {
+                                this.title.update(cx, |input, cx| input.set_text(updated.clone(), cx));
+                                if this.edit_draft(cx, |task, _| task.title = updated.clone()) {
+                                    this.refresh_draft_title(cx);
+                                } else {
+                                    this.save_text(cx, super::TaskTextField::Title(updated));
+                                    this.flush_pending_text_edits(cx);
+                                }
+                                cx.notify();
+                            }
+                        }).ok();
+                    }),
+                )).into_any_element()
+        } else {
+            self.title.clone().into_any_element()
+        };
         let drop_color = sticky_tokens.map_or_else(|| theme.colors().accent.opacity(0.08), |t| t.surface);
         let meta = RenderMeta {
             task,
@@ -454,7 +491,7 @@ impl Render for TaskDetail {
                                             el.text_color(sticky_tokens.map_or(theme.colors().text_muted, |t| t.muted))
                                         })
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                        .child(self.title.clone()),
+                                        .child(title_content),
                                 )
                                 .when(!sticky && !read_only, |title| {
                                     title.child(

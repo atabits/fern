@@ -367,9 +367,9 @@ pub const FR: Strings = Strings {
     reload_keymap: "Recharger les raccourcis",
     keymap_errors: "Erreurs dans keymap.json",
     shortcut_labels: [
-        // General (0..10)
+        // General (0..11)
         "Synchroniser maintenant", "Annuler", "Annuler l'action", "Rétablir", "Imprimer", "Imprimer les détails", "Menu de commandes et recherche",
-        "Raccourcis", "Réduire la fenêtre", "Quitter",
+        "Raccourcis", "Réduire la fenêtre", "Basculer en plein écran", "Quitter",
         // New Task (10..17)
         "Ajouter une tâche", "Ajouter une sous-tâche", "Ajouter un sous-projet", "Replier / déplier tous les groupes", "Déplier / replier toutes les sous-tâches",
         "Tâche suivante", "Tâche précédente",
@@ -508,6 +508,7 @@ pub const FR: Strings = Strings {
     global_show_hide: "Afficher / masquer Fern",
     global_focus_mini: "Ouvrir / fermer la fenêtre Focus",
     global_pin_window: "Épingler / désépingler la fenêtre",
+    global_new_blank_note: "Nouvelle note vide",
     press_shortcut: "Appuyez sur les touches…",
     shortcut_off: "Désactivé",
     shortcut_taken: "Déjà utilisé par une autre application",
@@ -596,6 +597,9 @@ pub const FR: Strings = Strings {
     batch_management: "Gestion par lot",
     n_selected: "{n} sélectionné(s)",
     select_all: "Tout sélectionner",
+    cut: "Couper",
+    copy: "Copier",
+    paste: "Coller",
     batch_filters: ["Date", "Durée", "Lien"],
     batch_dates: ["Toutes", "Aujourd'hui", "Hier", "Cette semaine", "Semaine dernière", "Ce mois-ci", "Mois dernier", "Personnalisé"],
     batch_lengths: ["Toutes", "Moins de 10 min", "Moins de 25 min", "Moins de 45 min", "Moins de 60 min", "Personnalisé"],
@@ -615,6 +619,7 @@ pub const FR: Strings = Strings {
     tray_start_pomo: "Démarrer Pomodoro",
     tray_stopwatch: "Chronomètre",
     tray_always_on_top: "Toujours au premier plan",
+    fullscreen: "Plein écran",
     hide_dock_icon: "Masquer l'icône du Dock",
     task_count_badge: "Compteur dans la barre des menus et le Dock",
     badge_count_off: "Désactivé",
@@ -976,6 +981,8 @@ pub const FR: Strings = Strings {
     days_left: "J-{n}",
     days_overdue: "{n} j de retard",
     comment_tip: "Commenter",
+    edit_comment: "Modifier le commentaire",
+    comment_time: "Date du commentaire",
     show_habits: "Afficher les habitudes",
     show_focus: "Afficher les sessions Focus",
     countdown_fixed_hint: "Tous les comptes à rebours utilisent la même couleur personnalisée (légèrement adoucie pour la lisibilité).",

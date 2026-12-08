@@ -367,9 +367,9 @@ pub const IT: Strings = Strings {
     reload_keymap: "Ricarica keymap",
     keymap_errors: "Errori in keymap.json",
     shortcut_labels: [
-        // General (0..10)
+        // General (0..11)
         "Sincronizza ora", "Annulla", "Annulla azione", "Ripeti", "Stampa", "Stampa dettagli", "Menu comandi e ricerca",
-        "Scorciatoie", "Riduci a icona", "Esci",
+        "Scorciatoie", "Riduci a icona", "Attiva/disattiva schermo intero", "Esci",
         // New Task (10..17)
         "Aggiungi attività", "Aggiungi sottoattività", "Aggiungi sottoprogetto", "Espandi/comprimi tutti i gruppi", "Espandi / comprimi tutte le sottoattività",
         "Attività successiva", "Attività precedente",
@@ -508,6 +508,7 @@ pub const IT: Strings = Strings {
     global_show_hide: "Mostra / Nascondi Fern",
     global_focus_mini: "Apri / Chiudi finestra Focus",
     global_pin_window: "Fissa / Sblocca finestra",
+    global_new_blank_note: "Nuova nota vuota",
     press_shortcut: "Premi i tasti…",
     shortcut_off: "Disattivata",
     shortcut_taken: "Già usata da un'altra app",
@@ -596,6 +597,9 @@ pub const IT: Strings = Strings {
     batch_management: "Gestione multipla",
     n_selected: "{n} selezionati",
     select_all: "Seleziona tutto",
+    cut: "Taglia",
+    copy: "Copia",
+    paste: "Incolla",
     batch_filters: ["Data", "Durata", "Stato collegamento"],
     batch_dates: ["Tutte", "Oggi", "Ieri", "Questa settimana", "Settimana scorsa", "Questo mese", "Mese scorso", "Personalizzato"],
     batch_lengths: ["Tutte", "Meno di 10 min", "Meno di 25 min", "Meno di 45 min", "Meno di 60 min", "Personalizzato"],
@@ -615,6 +619,7 @@ pub const IT: Strings = Strings {
     tray_start_pomo: "Avvia Pomodoro",
     tray_stopwatch: "Cronometro",
     tray_always_on_top: "Sempre in primo piano",
+    fullscreen: "Schermo intero",
     hide_dock_icon: "Nascondi icona nel Dock",
     task_count_badge: "Contatore nella barra dei menu e nel Dock",
     badge_count_off: "Disattivato",
@@ -976,6 +981,8 @@ pub const IT: Strings = Strings {
     days_left: "-{n}g",
     days_overdue: "+{n}g di ritardo",
     comment_tip: "Commento",
+    edit_comment: "Modifica commento",
+    comment_time: "Ora del commento",
     show_habits: "Mostra abitudini",
     show_focus: "Mostra sessioni Focus",
     countdown_fixed_hint: "Tutti i conti alla rovescia usano lo stesso colore personalizzato (leggermente attenuato per la leggibilità del testo).",

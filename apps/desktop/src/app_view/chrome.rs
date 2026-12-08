@@ -126,12 +126,13 @@ impl AppView {
         cx.notify();
     }
 
-    pub(super) fn render_account_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_account_menu(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
         let colors = theme.colors();
         let status = theme.status();
         let topmost = self.always_on_top;
+        let fullscreen = window.is_fullscreen();
         let cloud = cx
             .try_global::<desktop_common::sync::LiveCloudSnapshot>()
             .map(|g| g.0.clone())
@@ -221,8 +222,19 @@ impl AppView {
                         this.open_settings_page(settings_window::Page::Shortcuts, window, cx);
                     })),
             )
+            .child(div().my_1().child(Divider::horizontal()))
+            .child(
+                ListItem::new("account-fullscreen")
+                    .start_slot(Icon::new(if fullscreen { IconName::WindowRestore } else { IconName::WindowMaximize }).color(if fullscreen { Color::Accent } else { Color::Icon }))
+                    .child(Label::new(strings.fullscreen).color(if fullscreen { Color::Accent } else { Color::Default }))
+                    .when(fullscreen, |item| item.end_slot(Icon::new(IconName::Check).size(IconSize::Small).color(Color::Accent)))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.account_menu_open = false;
+                        this.toggle_fullscreen(&crate::actions::ToggleFullscreen, window, cx);
+                    })),
+            )
             .when(!desktop_common::is_wayland_session(), |menu| {
-                menu.child(div().my_1().child(Divider::horizontal())).child(
+                menu.child(
                     ListItem::new("account-always-on-top")
                         .start_slot(Icon::new(if topmost { IconName::PinOff } else { IconName::Pin }).color(if topmost { Color::Accent } else { Color::Icon }))
                         .child(Label::new(strings.tray_always_on_top).color(if topmost { Color::Accent } else { Color::Default }))

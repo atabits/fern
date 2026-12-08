@@ -147,6 +147,7 @@ pub struct CalendarView {
     habit_records: std::collections::HashMap<Id, Vec<fern_core::Checkin>>,
     focus_sessions: Vec<fern_core::FocusSession>,
     timed_resize: Option<TimedResize>,
+    timed_drop_hover: Option<(NaiveDate, NaiveTime)>,
     event_editor: Option<EventEditor>,
     pending_delete_event: Option<PendingDeleteEvent>,
     pending_complete: HashSet<Id>,
@@ -293,6 +294,7 @@ impl CalendarView {
             habit_records: std::collections::HashMap::new(),
             focus_sessions: Vec::new(),
             timed_resize: None,
+            timed_drop_hover: None,
             event_editor: None,
             pending_delete_event: None,
             pending_complete: HashSet::new(),
@@ -516,6 +518,7 @@ impl CalendarView {
 
     /// Moves a dropped task to `date`, keeping its time of day. Never alters `deadline`.
     fn drop_on_day(&mut self, id: Id, date: NaiveDate, cx: &mut Context<Self>) {
+        self.timed_drop_hover = None;
         if self.is_task_read_only(id) {
             return;
         }
@@ -530,6 +533,49 @@ impl CalendarView {
             crate::data_version::DataScope::TASKS,
             cx,
         );
+        }
+        self.reload(cx);
+    }
+
+    /// Moves or schedules a dropped task onto `date` at `time` (Day / Week / Multi-Day timed grid).
+    /// Preserves any existing timed duration and never alters `deadline`.
+    fn drop_on_time(&mut self, id: Id, date: NaiveDate, time: NaiveTime, cx: &mut Context<Self>) {
+        self.timed_drop_hover = None;
+        if self.is_task_read_only(id) {
+            return;
+        }
+        if let Err(err) = self.store.move_to_datetime(id, date, time) {
+            desktop_common::logging::log_error(
+                "calendar_ui",
+                format!("failed to move the task to time: {err:#}"),
+            );
+        } else {
+            crate::data_version::data_changed_scoped(
+                cx.entity_id(),
+                crate::data_version::DataScope::TASKS,
+                cx,
+            );
+        }
+        self.reload(cx);
+    }
+
+    /// Moves a dropped task onto `date` in the all-day strip, clearing any specific time of day.
+    fn drop_on_all_day(&mut self, id: Id, date: NaiveDate, cx: &mut Context<Self>) {
+        self.timed_drop_hover = None;
+        if self.is_task_read_only(id) {
+            return;
+        }
+        if let Err(err) = self.store.move_to_all_day(id, date) {
+            desktop_common::logging::log_error(
+                "calendar_ui",
+                format!("failed to move the task to all-day: {err:#}"),
+            );
+        } else {
+            crate::data_version::data_changed_scoped(
+                cx.entity_id(),
+                crate::data_version::DataScope::TASKS,
+                cx,
+            );
         }
         self.reload(cx);
     }
@@ -912,6 +958,9 @@ impl CalendarView {
 
 impl Render for CalendarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.timed_drop_hover = None;
+        }
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
         let today = Local::now().date_naive();

@@ -367,9 +367,9 @@ pub const DE: Strings = Strings {
     reload_keymap: "Tastenbelegung neu laden",
     keymap_errors: "Fehler in keymap.json",
     shortcut_labels: [
-        // Allgemein (0..10)
+        // Allgemein (0..11)
         "Jetzt synchronisieren", "Abbrechen", "Rückgängig", "Wiederholen", "Drucken", "Details drucken", "Befehlsmenü & Suche",
-        "Tastenkürzel", "Fenster minimieren", "Beenden",
+        "Tastenkürzel", "Fenster minimieren", "Vollbild umschalten", "Beenden",
         // Neue Aufgabe (10..17)
         "Aufgabe hinzufügen", "Unteraufgabe hinzufügen", "Unterprojekt hinzufügen", "Alle Gruppen umschalten", "Alle Unteraufgaben auf-/zuklappen",
         "Nächste Aufgabe", "Vorherige Aufgabe",
@@ -508,6 +508,7 @@ pub const DE: Strings = Strings {
     global_show_hide: "Fern ein-/ausblenden",
     global_focus_mini: "Fokus-Fenster öffnen/schließen",
     global_pin_window: "Fenster anheften/lösen",
+    global_new_blank_note: "Neue leere Notiz",
     press_shortcut: "Tasten drücken…",
     shortcut_off: "Aus",
     shortcut_taken: "Von anderer App belegt",
@@ -596,6 +597,9 @@ pub const DE: Strings = Strings {
     batch_management: "Stapelverwaltung",
     n_selected: "{n} ausgewählt",
     select_all: "Alle auswählen",
+    cut: "Ausschneiden",
+    copy: "Kopieren",
+    paste: "Einfügen",
     batch_filters: ["Datum", "Dauer", "Verknüpfung"],
     batch_dates: ["Alle", "Heute", "Gestern", "Diese Woche", "Letzte Woche", "Dieser Monat", "Letzter Monat", "Benutzerdefiniert"],
     batch_lengths: ["Alle", "Unter 10 Min.", "Unter 25 Min.", "Unter 45 Min.", "Unter 60 Min.", "Benutzerdefiniert"],
@@ -615,6 +619,7 @@ pub const DE: Strings = Strings {
     tray_start_pomo: "Pomo starten",
     tray_stopwatch: "Stoppuhr",
     tray_always_on_top: "Immer im Vordergrund",
+    fullscreen: "Vollbild",
     hide_dock_icon: "Dock-Symbol ausblenden",
     task_count_badge: "Menüleisten- & Dock-Zähler",
     badge_count_off: "Aus",
@@ -976,6 +981,8 @@ pub const DE: Strings = Strings {
     days_left: "noch {n} T.",
     days_overdue: "{n} T. überfällig",
     comment_tip: "Kommentar",
+    edit_comment: "Kommentar bearbeiten",
+    comment_time: "Kommentarzeit",
     show_habits: "Gewohnheiten anzeigen",
     show_focus: "Fokus-Einträge anzeigen",
     countdown_fixed_hint: "Alle Countdowns nutzen dieselbe Farbe (für gute Lesbarkeit leicht abgeschwächt).",

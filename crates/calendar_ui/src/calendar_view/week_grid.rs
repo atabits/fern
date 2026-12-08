@@ -304,7 +304,12 @@ impl CalendarView {
                     .border_l_1()
                     .border_color(line)
                     .drag_over::<DraggedTask>(move |style, _, _, _| style.bg(accent.opacity(0.12)))
-                    .on_drop(cx.listener(move |this, dragged: &DraggedTask, _, cx| this.drop_on_day(dragged.id, date, cx)))
+                    .on_drag_move::<DraggedTask>(cx.listener(move |this, event: &gpui::DragMoveEvent<DraggedTask>, _, cx| {
+                        if event.bounds.contains(&event.event.position) && this.timed_drop_hover.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
+                    .on_drop(cx.listener(move |this, dragged: &DraggedTask, _, cx| this.drop_on_all_day(dragged.id, date, cx)))
                     .drag_over::<super::month_grid::DraggedDeadline>(move |style, _, _, _| style.bg(warning.opacity(0.14)))
                     .on_drop(cx.listener(move |this, dl: &super::month_grid::DraggedDeadline, _, cx| {
                         this.drop_deadline_on_day(dl.id, date, cx);
@@ -312,6 +317,11 @@ impl CalendarView {
                     .drag_over::<ResizedTask>(move |style, _, _, _| style.bg(accent.opacity(0.14)))
                     .on_drop(cx.listener(move |this, resized: &ResizedTask, _, cx| this.resize_task_to_day(resized, date, cx)))
                     .drag_over::<DraggedEvent>(move |style, _, _, _| style.bg(accent.opacity(0.12)))
+                    .on_drag_move::<DraggedEvent>(cx.listener(move |this, event: &gpui::DragMoveEvent<DraggedEvent>, _, cx| {
+                        if event.bounds.contains(&event.event.position) && this.timed_drop_hover.take().is_some() {
+                            cx.notify();
+                        }
+                    }))
                     .on_drop(cx.listener(move |this, event: &DraggedEvent, _, cx| this.move_event_to_day(event, date, cx)))
                     .child(
                         h_flex()
@@ -607,8 +617,17 @@ impl CalendarView {
                     div().absolute().top(px(week_axis::offset(time))).left_0().right_0().h(px(1.)).bg(line).into_any_element(),
                 );
             }
+            let col_top = Rc::new(Cell::new(None::<Pixels>));
+            let col_top_capture = col_top.clone();
+            let col_top_task = col_top.clone();
+            let col_top_event = col_top;
+            let drop_indicator_time = cx
+                .has_active_drag()
+                .then(|| self.timed_drop_hover.filter(|(d, _)| *d == date).map(|(_, t)| t))
+                .flatten();
             div()
                 .id(SharedString::from(format!("week-day-{date}")))
+                .debug_selector(move || format!("week-day-{date}"))
                 .relative()
                 .flex_1()
                 .min_w_0()
@@ -616,9 +635,55 @@ impl CalendarView {
                 .border_l_1()
                 .border_color(line)
                 .drag_over::<DraggedTask>(move |style, _, _, _| style.bg(accent.opacity(0.08)))
-                .on_drop(cx.listener(move |this, dragged: &DraggedTask, _, cx| this.drop_on_day(dragged.id, date, cx)))
+                .on_drag_move::<DraggedTask>(cx.listener(move |this, event: &gpui::DragMoveEvent<DraggedTask>, _, cx| {
+                    if event.bounds.contains(&event.event.position) {
+                        let time = week_axis::time_at_offset(f32::from(event.event.position.y - event.bounds.top()));
+                        if this.timed_drop_hover != Some((date, time)) {
+                            this.timed_drop_hover = Some((date, time));
+                            cx.notify();
+                        }
+                    } else if this.timed_drop_hover.is_some_and(|(d, _)| d == date) {
+                        this.timed_drop_hover = None;
+                        cx.notify();
+                    }
+                }))
+                .on_drop(cx.listener(move |this, dragged: &DraggedTask, window, cx| {
+                    let time = col_top_task
+                        .get()
+                        .map(|top| week_axis::time_at_offset(f32::from(window.mouse_position().y - top)))
+                        .or_else(|| this.timed_drop_hover.filter(|(d, _)| *d == date).map(|(_, t)| t))
+                        .unwrap_or_else(|| NaiveTime::from_hms_opt(week_axis::FIRST_HOUR, 0, 0).unwrap_or(NaiveTime::MIN));
+                    this.drop_on_time(dragged.id, date, time, cx);
+                }))
                 .drag_over::<DraggedEvent>(move |style, _, _, _| style.bg(accent.opacity(0.08)))
-                .on_drop(cx.listener(move |this, event: &DraggedEvent, _, cx| this.move_event_to_day(event, date, cx)))
+                .on_drag_move::<DraggedEvent>(cx.listener(move |this, event: &gpui::DragMoveEvent<DraggedEvent>, _, cx| {
+                    if event.bounds.contains(&event.event.position) {
+                        let time = week_axis::time_at_offset(f32::from(event.event.position.y - event.bounds.top()));
+                        if this.timed_drop_hover != Some((date, time)) {
+                            this.timed_drop_hover = Some((date, time));
+                            cx.notify();
+                        }
+                    } else if this.timed_drop_hover.is_some_and(|(d, _)| d == date) {
+                        this.timed_drop_hover = None;
+                        cx.notify();
+                    }
+                }))
+                .on_drop(cx.listener(move |this, event: &DraggedEvent, window, cx| {
+                    let time = col_top_event
+                        .get()
+                        .map(|top| week_axis::time_at_offset(f32::from(window.mouse_position().y - top)))
+                        .or_else(|| this.timed_drop_hover.filter(|(d, _)| *d == date).map(|(_, t)| t))
+                        .unwrap_or_else(|| NaiveTime::from_hms_opt(week_axis::FIRST_HOUR, 0, 0).unwrap_or(NaiveTime::MIN));
+                    this.move_event_to_datetime(event, date, time, cx);
+                }))
+                .child(
+                    gpui::canvas(
+                        move |bounds, _, _| col_top_capture.set(Some(bounds.top())),
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
                 .children(hour_lines)
                 .children(timed_blocks)
                 // The original's red line at the current time, with a dot positioned cleanly inside
@@ -627,6 +692,24 @@ impl CalendarView {
                     let top = week_axis::offset(now);
                     el.child(div().absolute().top(px(top - 1.)).left(px(5.)).right_0().h(px(2.)).bg(now_color))
                         .child(div().absolute().top(px(top - 4.)).left(px(1.)).size(px(8.)).rounded_full().bg(now_color))
+                })
+                .when_some(drop_indicator_time, |el, hover_time| {
+                    let y = week_axis::offset(hover_time);
+                    let pill_top = (y - 9.).clamp(0., week_axis::total_height() - 18.);
+                    let label = calendar::format_time(hover_time, strings, cx);
+                    el.child(div().absolute().top(px(y - 1.)).left(px(5.)).right_0().h(px(2.)).bg(accent))
+                        .child(div().absolute().top(px(y - 4.)).left(px(1.)).size(px(8.)).rounded_full().bg(accent))
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(pill_top))
+                                .left(px(12.))
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(accent)
+                                .child(Label::new(label).size(LabelSize::XSmall).color(Color::OnAccent)),
+                        )
                 })
         });
 

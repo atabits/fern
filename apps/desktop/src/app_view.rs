@@ -19,7 +19,7 @@ use crate::actions::{
     CloseWindow, DismissTransient, GoToHorizons, GoToSummary, MinimizeWindow, NewTask,
     OpenSettings, PrintDetail, PrintList, Quit, Search, ShowAll, ShowCompleted, ShowInbox,
     ShowNext7Days, ShowShortcuts, ShowToday, ShowTomorrow, ShowTrash, ShowWontDo, StartStop,
-    SyncNow, TogglePause, ToggleSidebar,
+    SyncNow, ToggleFullscreen, TogglePause, ToggleSidebar,
 };
 use crate::calendar_view::{self, CalendarView};
 use crate::countdown_view::CountdownView;
@@ -456,13 +456,14 @@ impl AppView {
             statistics_open: false,
             nav_hovered: None,
             _modal_escape_sub,
-            last_window_state: Some(desktop_common::window_state::capture(window)),
+            last_window_state: (!window.is_fullscreen()).then(|| desktop_common::window_state::capture(window)),
             window_bounds_save_task: None,
             #[cfg(test)]
             minimized_count: 0,
         };
         cx.observe_window_bounds(window, |this, window, cx| {
             this.schedule_save_window_state(window, cx);
+            this.title_bar.update(cx, |_, cx| cx.notify());
         })
         .detach();
         reminders::start(this.store.clone(), window.window_handle(), cx);
@@ -485,7 +486,7 @@ impl AppView {
     }
 
     fn schedule_save_window_state(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if desktop_common::is_dev_state() {
+        if desktop_common::is_dev_state() || window.is_fullscreen() {
             return;
         }
         let state = desktop_common::window_state::capture(window);
@@ -1036,6 +1037,12 @@ impl AppView {
         }
     }
 
+    pub(super) fn toggle_fullscreen(&mut self, _: &ToggleFullscreen, window: &mut Window, cx: &mut Context<Self>) {
+        window.toggle_fullscreen();
+        self.title_bar.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
     /// Starts a Pomodoro (`stopwatch == false`) or stopwatch (`stopwatch == true`) from the tray
     /// without opening the main window, and opens the floating mini clock.
     pub fn start_focus_from_tray(&mut self, stopwatch: bool, cx: &mut Context<Self>) {
@@ -1113,7 +1120,7 @@ impl Render for AppView {
             })
             .unwrap_or_default();
         let account_menu = self.account_menu_open.then(|| {
-            PopoverAttachment::new(Placement::RightTop, self.render_account_menu(cx)).into_any_element()
+            PopoverAttachment::new(Placement::RightTop, self.render_account_menu(window, cx)).into_any_element()
         });
         let features = self.features;
         let sync_button = self.has_sync_config.then(|| sidebar::SyncButton {
@@ -1194,6 +1201,7 @@ impl Render for AppView {
             .w_full()
             .key_context("Workspace")
             .on_action(cx.listener(Self::minimize_window))
+            .on_action(cx.listener(Self::toggle_fullscreen))
             .on_action(cx.listener(Self::new_task))
             .on_action(cx.listener(Self::search))
             .on_action(cx.listener(|this, _: &SyncNow, _, cx| this.sync_now(cx)))

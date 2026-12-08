@@ -367,9 +367,9 @@ pub const PL: Strings = Strings {
     reload_keymap: "Przeładuj mapę skrótów",
     keymap_errors: "Błędy w keymap.json",
     shortcut_labels: [
-        // Ogólne (0..10)
+        // Ogólne (0..11)
         "Synchronizuj teraz", "Anuluj", "Cofnij", "Ponów", "Drukuj", "Drukuj szczegóły", "Menu poleceń i wyszukiwanie",
-        "Skróty klawiszowe", "Minimalizuj okno", "Zakończ",
+        "Skróty klawiszowe", "Minimalizuj okno", "Przełącz pełny ekran", "Zakończ",
         // Nowe zadanie (10..17)
         "Dodaj zadanie", "Dodaj podzadanie", "Dodaj podprojekt", "Przełącz wszystkie grupy", "Rozwiń / Zwiń wszystkie podzadania",
         "Następne zadanie", "Poprzednie zadanie",
@@ -508,6 +508,7 @@ pub const PL: Strings = Strings {
     global_show_hide: "Pokaż / Ukryj Fern",
     global_focus_mini: "Otwórz / Zamknij okno skupienia",
     global_pin_window: "Przypnij / Odepnij okno",
+    global_new_blank_note: "Nowa pusta notatka",
     press_shortcut: "Naciśnij klawisze…",
     shortcut_off: "Wył.",
     shortcut_taken: "Zajęty przez inną aplikację",
@@ -596,6 +597,9 @@ pub const PL: Strings = Strings {
     batch_management: "Zarządzanie zbiorcze",
     n_selected: "Zaznaczono: {n}",
     select_all: "Zaznacz wszystko",
+    cut: "Wytnij",
+    copy: "Kopiuj",
+    paste: "Wklej",
     batch_filters: ["Data", "Czas trwania", "Powiązanie"],
     batch_dates: ["Wszystkie", "Dzisiaj", "Wczoraj", "Ten tydzień", "Zeszły tydzień", "Ten miesiąc", "Zeszły miesiąc", "Własny"],
     batch_lengths: ["Wszystkie", "Poniżej 10 min", "Poniżej 25 min", "Poniżej 45 min", "Poniżej 60 min", "Własny"],
@@ -615,6 +619,7 @@ pub const PL: Strings = Strings {
     tray_start_pomo: "Rozpocznij Pomo",
     tray_stopwatch: "Stoper",
     tray_always_on_top: "Zawsze na wierzchu",
+    fullscreen: "Pełny ekran",
     hide_dock_icon: "Ukryj ikonę w Docku",
     task_count_badge: "Licznik na pasku menu i w Docku",
     badge_count_off: "Wył.",
@@ -976,6 +981,8 @@ pub const PL: Strings = Strings {
     days_left: "za {n} d.",
     days_overdue: "{n} d. po terminie",
     comment_tip: "Komentarz",
+    edit_comment: "Edytuj komentarz",
+    comment_time: "Czas komentarza",
     show_habits: "Pokazuj nawyki",
     show_focus: "Pokazuj wpisy skupienia",
     countdown_fixed_hint: "Wszystkie odliczania używają tego samego koloru (dla czytelności tekstu kolory są lekko stonowane).",

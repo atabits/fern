@@ -110,7 +110,7 @@ pub(super) enum ConfirmDeleteTarget {
 struct KanbanState {
     pub enabled: bool,
     pub cache: RefCell<Option<(kanban::KanbanCacheKey, Rc<Vec<kanban::BoardCol>>)>>,
-    pub column_add: Option<(usize, DropTarget, Entity<TextInput>)>,
+    pub column_add: Option<(String, DropTarget, Entity<TextInput>)>,
     pub column_menu: Option<(Id, bool)>,
     pub column_size: u8,
     pub column_color: bool,
@@ -269,6 +269,7 @@ pub struct TodoView {
     list_activity: Option<Vec<(fern_core::Activity, Id, String)>>,
     detail: Entity<TaskDetail>,
     card_detail: Entity<TaskDetail>,
+    card_focus: FocusHandle,
     card: Option<Id>,
     selected: Option<Id>,
     multi_selected: HashSet<Id>,
@@ -510,6 +511,7 @@ impl TodoView {
             list_activity: None,
             detail,
             card_detail,
+            card_focus: cx.focus_handle(),
             card: None,
             selected: None,
             multi_selected: HashSet::new(),
@@ -679,6 +681,31 @@ impl TodoView {
         })
     }
 
+    pub(super) fn fallback_selection_after_leave(
+        &self,
+        left_id: Id,
+        prev_visible_ids: &[Id],
+        cx: &App,
+    ) -> Option<Task> {
+        if matches!(self.view, View::Summary) || self.uses_board_layout() || self.uses_popup_details() {
+            return None;
+        }
+        let current_visible = self.visible_task_ids(i18n::t(cx), cx);
+        let visible_set: HashSet<Id> = current_visible.iter().copied().collect();
+        let neighbor_id = prev_visible_ids
+            .iter()
+            .position(|id| *id == left_id)
+            .and_then(|index| {
+                prev_visible_ids[index + 1..]
+                    .iter()
+                    .chain(prev_visible_ids[..index].iter().rev())
+                    .copied()
+                    .find(|id| visible_set.contains(id))
+            })
+            .or_else(|| current_visible.first().copied());
+        neighbor_id.and_then(|id| self.tasks.iter().find(|t| t.id == id).cloned())
+    }
+
     fn sync_layout_selection(&mut self, cx: &mut Context<Self>) {
         let selected = self.default_task_for_view(cx);
         self.selected = selected.as_ref().map(|t| t.id);
@@ -719,6 +746,23 @@ impl TodoView {
 
     pub(super) fn reload_inner(&mut self, mut switched: bool, notify_notes: bool, cx: &mut Context<Self>) {
         self.refresh.mark_clean(cx);
+        let prev_selected_in_view = !switched
+            && self.selected.is_some_and(|id| {
+                self.tasks.iter().any(|t| t.id == id) || self.completing.contains_key(&id)
+            });
+        let prev_card_in_view = !switched
+            && self.card.is_some_and(|id| {
+                self.tasks.iter().any(|t| t.id == id) || self.completing.contains_key(&id)
+            });
+        let prev_visible_ids = if prev_selected_in_view
+            && !matches!(self.view, View::Summary)
+            && !self.uses_board_layout()
+            && !self.uses_popup_details()
+        {
+            self.visible_task_ids(i18n::t(cx), cx)
+        } else {
+            Vec::new()
+        };
         // Sticky notes show data mutations, not view navigation.
         if notify_notes {
             crate::data_version::data_changed_scoped(
@@ -919,18 +963,49 @@ impl TodoView {
                 self.multi_selected.clear();
                 self.batch_menu = None;
             }
-            // Keep completed tasks open after they leave a view like Today. A deleted task is only
-            // shown in Trash; otherwise the detail panel returns to its empty state.
-            let selected = self.selected.and_then(|id| self.store.task(id).ok().flatten())
-                .filter(|task| task.is_deleted() == (self.view == View::Trash));
+            // Keep completed tasks open after they leave a view like Today, as well as tasks
+            // explicitly opened from outside the view (such as a subtask from the detail panel).
+            // When an open task leaves the current view (e.g. rescheduled to another day or moved
+            // to another list), advance selection to a visible neighbor or clear the detail panel.
+            let prev_selected = self.selected;
+            let keep_selected = prev_selected
+                .and_then(|id| self.store.task(id).ok().flatten())
+                .filter(|task| {
+                    let in_view = self.tasks.iter().any(|t| t.id == task.id)
+                        || self.completing.contains_key(&task.id);
+                    task.is_deleted() == (self.view == View::Trash)
+                        && (in_view
+                            || !prev_selected_in_view
+                            || (task.is_completed()
+                                && !task.is_wont_do()
+                                && !matches!(self.view, View::Completed)))
+                });
+            let selected = match keep_selected {
+                Some(task) => Some(task),
+                None => prev_selected.and_then(|left_id| {
+                    self.fallback_selection_after_leave(left_id, &prev_visible_ids, cx)
+                }),
+            };
             self.selected = selected.as_ref().map(|t| t.id);
+            if self.selected != prev_selected {
+                self.selection_anchor = self.selected;
+            }
             if let Some(card_id) = self.card {
+                let card_in_view = self.tasks.iter().any(|t| t.id == card_id)
+                    || self.completing.contains_key(&card_id);
                 let card_task = self
                     .store
                     .task(card_id)
                     .ok()
                     .flatten()
-                    .filter(|task| task.is_deleted() == (self.view == View::Trash));
+                    .filter(|task| {
+                        task.is_deleted() == (self.view == View::Trash)
+                            && (card_in_view
+                                || !prev_card_in_view
+                                || (task.is_completed()
+                                    && !task.is_wont_do()
+                                    && !matches!(self.view, View::Completed)))
+                    });
                 if let Some(card_task) = card_task {
                     let card_lists = lists.clone();
                     self.card_detail.update(cx, |detail, cx| {
@@ -1056,10 +1131,15 @@ impl TodoView {
     }
 
     fn save_preferences(&mut self, change: impl FnOnce(&mut fern_core::Preferences), cx: &mut Context<Self>) {
+        let prev_show_subs = self.preferences.show_subprojects_in_list;
         let result = self.store.update_preferences(change);
         if let Some(preferences) = self.check(result) {
+            let show_subs_changed = preferences.show_subprojects_in_list != prev_show_subs;
             self.preferences = preferences;
             self.sync_detail_inset(cx);
+            if show_subs_changed {
+                self.sync_kanban_column_state(cx);
+            }
             crate::data_version::data_changed(cx.entity_id(), cx);
         }
         cx.notify();

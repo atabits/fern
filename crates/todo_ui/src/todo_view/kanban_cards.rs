@@ -72,6 +72,7 @@ impl TodoView {
         tag_colors: &HashMap<String, Hsla>,
         column_tint: Option<Hsla>,
         show_list_name: bool,
+        subproject_badge_root: Option<Id>,
         today: NaiveDate,
         strings: &'static Strings,
         cx: &mut Context<Self>,
@@ -112,7 +113,9 @@ impl TodoView {
         let has_reminders = !task.reminders.is_empty() && !settled_done;
         let has_location = task.location.as_deref().is_some_and(|l| !l.trim().is_empty());
         let checklist = task.checklist.filter(|_| !settled_done);
-        let list_info = (depth == 0 && show_list_name).then(|| {
+        let show_subproject_badge = subproject_badge_root
+            .is_some_and(|root| task.list_id.is_some_and(|lid| lid != root));
+        let list_info = (depth == 0 && (show_list_name || show_subproject_badge)).then(|| {
             task.list_id
                 .and_then(|lid| self.lists.iter().find(|l| l.id == lid))
                 .map_or((SharedString::new_static(strings.inbox), None), |l| {

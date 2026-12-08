@@ -366,9 +366,9 @@ pub const ZH_TW: Strings = Strings {
     reload_keymap: "重新載入快速鍵",
     keymap_errors: "keymap.json 錯誤",
     shortcut_labels: [
-        // General (0..10)
+        // General (0..11)
         "立即同步", "取消", "復原", "重做", "列印", "列印詳情", "開啟指令選單與搜尋",
-        "快速鍵", "最小化視窗", "結束",
+        "快速鍵", "最小化視窗", "切換全螢幕", "結束",
         // New Task (10..17)
         "新增任務", "新增子任務", "新增子專案", "展開 / 收合所有分組", "展開 / 收合所有子任務",
         "下一個任務", "上一個任務",
@@ -507,6 +507,7 @@ pub const ZH_TW: Strings = Strings {
     global_show_hide: "顯示 / 隱藏 Fern",
     global_focus_mini: "開啟 / 關閉專注視窗",
     global_pin_window: "釘選 / 取消釘選視窗",
+    global_new_blank_note: "新增空白筆記",
     press_shortcut: "請按下快速鍵…",
     shortcut_off: "關閉",
     shortcut_taken: "已被其他程式佔用",
@@ -595,6 +596,9 @@ pub const ZH_TW: Strings = Strings {
     batch_management: "批次管理",
     n_selected: "已選 {n} 項",
     select_all: "全選",
+    cut: "剪下",
+    copy: "複製",
+    paste: "貼上",
     batch_filters: ["日期", "時長", "關聯狀態"],
     batch_dates: ["全部", "今天", "昨天", "本週", "上週", "本月", "上月", "自訂"],
     batch_lengths: ["全部", "少於 10 分鐘", "少於 25 分鐘", "少於 45 分鐘", "少於 60 分鐘", "自訂"],
@@ -614,6 +618,7 @@ pub const ZH_TW: Strings = Strings {
     tray_start_pomo: "開始番茄鐘",
     tray_stopwatch: "碼錶",
     tray_always_on_top: "視窗置頂",
+    fullscreen: "全螢幕",
     hide_dock_icon: "隱藏 Dock 圖示",
     task_count_badge: "選單列與 Dock 標記",
     badge_count_off: "關閉",
@@ -972,6 +977,8 @@ pub const ZH_TW: Strings = Strings {
     days_left: "剩餘 {n} 天",
     days_overdue: "已逾期 {n} 天",
     comment_tip: "留言",
+    edit_comment: "編輯留言",
+    comment_time: "留言時間",
     show_habits: "顯示習慣",
     show_focus: "顯示專注紀錄",
     countdown_fixed_hint: "所有倒數日共用同一個自訂顏色（為確保文字清晰易讀，顏色會稍微調淡）。",

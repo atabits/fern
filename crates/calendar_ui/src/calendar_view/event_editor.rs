@@ -522,6 +522,7 @@ impl CalendarView {
     }
 
     pub(super) fn move_event_to_day(&mut self, dragged: &DraggedEvent, target_day: NaiveDate, cx: &mut Context<Self>) {
+        self.timed_drop_hover = None;
         let range = self.events_between(self.anchor - chrono::Duration::days(365), self.anchor + chrono::Duration::days(365), cx);
         let Some(existing) = range.into_iter().find(|e| e.subscription_id == dragged.subscription_id && e.key == dragged.uid) else {
             return;
@@ -567,6 +568,79 @@ impl CalendarView {
             end_date,
             end_time,
             all_day: existing.start_time.is_none(),
+            timezone,
+        };
+        feeds.update(cx, |feeds, cx| {
+            if let Err(err) = feeds.save_event(dragged.subscription_id, &draft, cx) {
+                desktop_common::logging::log_error(
+                    "calendar_ui",
+                    format!("failed to move CalDAV event: {err:#}"),
+                );
+            }
+        });
+        cx.notify();
+    }
+
+    pub(super) fn move_event_to_datetime(
+        &mut self,
+        dragged: &DraggedEvent,
+        target_day: NaiveDate,
+        target_time: NaiveTime,
+        cx: &mut Context<Self>,
+    ) {
+        self.timed_drop_hover = None;
+        let range = self.events_between(self.anchor - chrono::Duration::days(365), self.anchor + chrono::Duration::days(365), cx);
+        let Some(existing) = range.into_iter().find(|e| e.subscription_id == dragged.subscription_id && e.key == dragged.uid) else {
+            return;
+        };
+        let Some(feeds) = crate::subscriptions::feeds(cx) else {
+            return;
+        };
+        let stored = feeds.read(cx).stored_event(dragged.subscription_id, &dragged.uid);
+        if existing.recurring || stored.as_ref().is_some_and(|s| ics_has_recurrence(&s.ics)) {
+            return;
+        }
+        let duration = match (existing.start_time, existing.end_time) {
+            (Some(st), Some(et)) => {
+                let start_dt = existing.start.and_time(st);
+                let end_day = if existing.end == existing.start && et <= st {
+                    existing.end + chrono::Duration::days(1)
+                } else {
+                    existing.end.max(existing.start)
+                };
+                let d = end_day.and_time(et) - start_dt;
+                if d > chrono::Duration::zero() {
+                    d
+                } else {
+                    chrono::Duration::hours(1)
+                }
+            }
+            _ => chrono::Duration::hours(1),
+        };
+        let new_start_dt = target_day.and_time(target_time);
+        let new_end_dt = new_start_dt + duration;
+        let preserved_tz = stored
+            .as_ref()
+            .and_then(|s| extract_ics_tzid(&s.ics))
+            .and_then(|z| calendar::canonical_timezone_name(&z));
+        let (start_date, start_time, end_date, end_time, timezone) = match preserved_tz {
+            Some(tz) => {
+                let (z_sd, z_st) = calendar::local_to_timezone(new_start_dt.date(), new_start_dt.time(), tz);
+                let (z_ed, z_et) = calendar::local_to_timezone(new_end_dt.date(), new_end_dt.time(), tz);
+                (z_sd, Some(z_st), z_ed.max(z_sd), Some(z_et), Some(tz.to_owned()))
+            }
+            None => (new_start_dt.date(), Some(new_start_dt.time()), new_end_dt.date(), Some(new_end_dt.time()), None),
+        };
+        let draft = fern_core::ical::EventDraft {
+            uid: existing.key,
+            title: existing.title,
+            location: existing.location,
+            notes: existing.notes,
+            start_date,
+            start_time,
+            end_date,
+            end_time,
+            all_day: false,
             timezone,
         };
         feeds.update(cx, |feeds, cx| {

@@ -81,6 +81,7 @@ pub const USER_KEYMAP_TEMPLATE: &str = r#"// Fern user keymap — overrides the 
 //   fern::OpenSettings          Open the Settings window
 //   fern::DismissTransient      Close the active menu, popover, or dialog
 //   fern::MinimizeWindow        Minimize the main window (after dismissing open popovers)
+//   fern::ToggleFullscreen      Toggle fullscreen mode for the main window
 //   fern::CloseWindow           Close the active window
 //   fern::Quit                  Quit Fern
 //
@@ -197,24 +198,25 @@ pub struct ShortcutSpec {
     pub allow_unmodified: bool,
 }
 
-pub const SHORTCUT_COUNT: usize = 62;
+pub const SHORTCUT_COUNT: usize = 63;
 
 /// All customizable in-app shortcuts in Settings → Shortcuts, matching `i18n::Strings::shortcut_labels` 1:1.
 pub const SHORTCUT_SPECS: [ShortcutSpec; SHORTCUT_COUNT] = [
-    // General (0..10)
+    // General (0..11)
     ShortcutSpec { action: "fern::SyncNow", section: ShortcutSection::General, context: Some("Workspace"), fixed_chord: None, allow_unmodified: false },
     ShortcutSpec { action: "fern::DismissTransient", section: ShortcutSection::General, context: None, fixed_chord: None, allow_unmodified: false },
-    ShortcutSpec { action: "task_list::Undo", section: ShortcutSection::General, context: Some("TaskList"), fixed_chord: None, allow_unmodified: false },
-    ShortcutSpec { action: "task_list::Redo", section: ShortcutSection::General, context: Some("TaskList"), fixed_chord: None, allow_unmodified: false },
+    ShortcutSpec { action: "task_list::Undo", section: ShortcutSection::General, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: false },
+    ShortcutSpec { action: "task_list::Redo", section: ShortcutSection::General, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: false },
     ShortcutSpec { action: "fern::PrintList", section: ShortcutSection::General, context: Some("Workspace"), fixed_chord: None, allow_unmodified: false },
     ShortcutSpec { action: "fern::PrintDetail", section: ShortcutSection::General, context: Some("Workspace"), fixed_chord: None, allow_unmodified: false },
     ShortcutSpec { action: "fern::Search", section: ShortcutSection::General, context: Some("Workspace"), fixed_chord: None, allow_unmodified: false },
     ShortcutSpec { action: "fern::ShowShortcuts", section: ShortcutSection::General, context: Some("Workspace"), fixed_chord: None, allow_unmodified: false },
     ShortcutSpec { action: "fern::MinimizeWindow", section: ShortcutSection::General, context: Some("Workspace && !TextInput"), fixed_chord: None, allow_unmodified: true },
+    ShortcutSpec { action: "fern::ToggleFullscreen", section: ShortcutSection::General, context: Some("Workspace"), fixed_chord: None, allow_unmodified: false },
     ShortcutSpec { action: "fern::Quit", section: ShortcutSection::General, context: None, fixed_chord: None, allow_unmodified: false },
     // New Task (10..17)
     ShortcutSpec { action: "fern::NewTask", section: ShortcutSection::NewTask, context: Some("Workspace"), fixed_chord: None, allow_unmodified: false },
-    ShortcutSpec { action: "task_list::AddSubtask", section: ShortcutSection::NewTask, context: Some("TaskList"), fixed_chord: None, allow_unmodified: true },
+    ShortcutSpec { action: "task_list::AddSubtask", section: ShortcutSection::NewTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::NewSubproject", section: ShortcutSection::NewTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::ToggleAllGroups", section: ShortcutSection::NewTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::ToggleAllSubtasks", section: ShortcutSection::NewTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
@@ -223,16 +225,16 @@ pub const SHORTCUT_SPECS: [ShortcutSpec; SHORTCUT_COUNT] = [
     // Edit Task (17..33)
     ShortcutSpec { action: "task_list::ToggleComplete", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::PinTask", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
-    ShortcutSpec { action: "task_list::DeleteTask", section: ShortcutSection::EditTask, context: Some("TaskList"), fixed_chord: None, allow_unmodified: true },
+    ShortcutSpec { action: "task_list::DeleteTask", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::SetDate", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::ClearDate", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::SetToday", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::SetTomorrow", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::SetNextWeek", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
-    ShortcutSpec { action: "task_list::PriorityNone", section: ShortcutSection::EditTask, context: Some("TaskList"), fixed_chord: None, allow_unmodified: true },
-    ShortcutSpec { action: "task_list::PriorityLow", section: ShortcutSection::EditTask, context: Some("TaskList"), fixed_chord: None, allow_unmodified: true },
-    ShortcutSpec { action: "task_list::PriorityMedium", section: ShortcutSection::EditTask, context: Some("TaskList"), fixed_chord: None, allow_unmodified: true },
-    ShortcutSpec { action: "task_list::PriorityHigh", section: ShortcutSection::EditTask, context: Some("TaskList"), fixed_chord: None, allow_unmodified: true },
+    ShortcutSpec { action: "task_list::PriorityNone", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
+    ShortcutSpec { action: "task_list::PriorityLow", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
+    ShortcutSpec { action: "task_list::PriorityMedium", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
+    ShortcutSpec { action: "task_list::PriorityHigh", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::OpenAsSticky", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::IndentProject", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::OutdentProject", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },

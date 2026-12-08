@@ -42,6 +42,7 @@ impl EditorWindow {
 
     pub fn new(
         title: &Entity<TextInput>,
+        notes: &Entity<TextInput>,
         new_item: &Entity<TextInput>,
         subtask: &Entity<TextInput>,
         comment: &Entity<TextInput>,
@@ -98,6 +99,26 @@ impl EditorWindow {
                     }
                     this.sync_comments();
                     cx.notify();
+                }
+            }, cx),
+            subscribe(window, detail.clone(), title, |this, _, ImagePasted(image), window, cx| {
+                this.attach_pasted_image(image.clone(), false, window, cx);
+            }, cx),
+            subscribe(window, detail.clone(), title, |this, _, FilesPasted(paths), _, cx| {
+                if !this.is_read_only()
+                    && let Some(task) = this.task_id()
+                {
+                    this.attach_paths(task, paths.clone(), cx);
+                }
+            }, cx),
+            subscribe(window, detail.clone(), notes, |this, _, ImagePasted(image), window, cx| {
+                this.attach_pasted_image(image.clone(), true, window, cx);
+            }, cx),
+            subscribe(window, detail.clone(), notes, |this, _, FilesPasted(paths), _, cx| {
+                if !this.is_read_only()
+                    && let Some(task) = this.task_id()
+                {
+                    this.attach_paths(task, paths.clone(), cx);
                 }
             }, cx),
             subscribe(window, detail, comment, |this, _, _: &Cancelled, window, cx| {

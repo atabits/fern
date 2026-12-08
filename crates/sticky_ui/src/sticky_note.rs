@@ -30,7 +30,7 @@ impl Global for OpenNotes {}
 pub fn restore(store: Rc<Store>, cx: &mut App) {
     for note in sticky_windows::load(&store).into_iter().filter(|n| n.open) {
         if store.task(note.task).ok().flatten().is_some_and(|task| !task.is_deleted()) {
-            open_note(store.clone(), note.task, false, cx);
+            open_note(store.clone(), note.task, false, false, cx);
         } else if let Err(err) = sticky_windows::close(&store, note.task) {
             desktop_common::logging::log_error(
                 "sticky_ui",
@@ -91,10 +91,33 @@ fn activate_existing(id: Id, cx: &mut App) -> bool {
 /// Opens a task as a sticky note: a window of its own, drawn by the app as the main one, which
 /// its pin keeps over the others.
 pub fn open(store: Rc<Store>, id: Id, cx: &mut App) {
-    open_note(store, id, true, cx);
+    open_note(store, id, true, false, cx);
 }
 
-fn open_note(store: Rc<Store>, id: Id, activate: bool, cx: &mut App) {
+/// Creates a new blank note in the store and immediately opens it as a focused sticky note window.
+pub fn open_blank_note(store: Rc<Store>, cx: &mut App) -> Option<Id> {
+    let prefs = store.preferences().unwrap_or_default();
+    let lists = store.lists().unwrap_or_default();
+    let list_id = prefs
+        .default_list
+        .filter(|id| lists.iter().any(|list| list.id == *id && !list.archived));
+    let draft = fern_core::TaskDraft {
+        kind: fern_core::Kind::Note,
+        list_id,
+        ..Default::default()
+    };
+    let task = match store.create_task(draft, !prefs.task_defaults.add_to_bottom) {
+        Ok(task) => task,
+        Err(err) => {
+            desktop_common::logging::log_error("sticky_ui", format!("failed to create blank note: {err:#}"));
+            return None;
+        }
+    };
+    open_note(store, task.id, true, true, cx);
+    Some(task.id)
+}
+
+fn open_note(store: Rc<Store>, id: Id, activate: bool, focus_title: bool, cx: &mut App) {
     let Some(task) = store.task(id).ok().flatten().filter(|task| !task.is_deleted()) else { return };
     if activate {
         if activate_existing(id, cx) {
@@ -126,7 +149,7 @@ fn open_note(store: Rc<Store>, id: Id, activate: bool, cx: &mut App) {
         #[cfg(windows)]
         let scale = window.scale_factor();
         let initial_bounds = if show { window.window_bounds().get_bounds() } else { bounds };
-        let view = cx.new(|cx| StickyNote::new(store, note, initial_bounds, settings, window, cx));
+        let view = cx.new(|cx| StickyNote::new(store, note, initial_bounds, settings, focus_title, window, cx));
         if !show {
             if activate {
                 window.activate_window();
@@ -140,6 +163,9 @@ fn open_note(store: Rc<Store>, id: Id, activate: bool, cx: &mut App) {
         view
     }) {
         Ok(handle) => {
+            if activate && focus_title {
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            }
             let live = cx.default_global::<OpenNotes>().0.clone().into_iter().filter(|h| h.read(cx).is_ok()).collect();
             cx.default_global::<OpenNotes>().0 = live;
             cx.default_global::<OpenNotes>().0.push(handle);
@@ -181,6 +207,7 @@ impl StickyNote {
         note: NoteWindow,
         initial_bounds: Bounds<Pixels>,
         settings: StickySettings,
+        focus_title: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -250,6 +277,14 @@ impl StickyNote {
             save_bounds_task: None,
         };
         this.show(note.task, window, cx);
+        if focus_title {
+            desktop_common::data_version::data_changed_scoped(
+                cx.entity_id(),
+                desktop_common::data_version::DataScope::TASKS,
+                cx,
+            );
+            this.detail.update(cx, |detail, cx| detail.focus_title(window, cx));
+        }
         this.remember_bounds(initial_bounds, cx);
         this
     }

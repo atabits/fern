@@ -1239,3 +1239,157 @@ fn read_only_and_reopened_tasks_guard_completion_time_popup(cx: &mut TestAppCont
     assert!(cx.debug_bounds("task-detail-completed-at-popover").is_none());
     assert!(cx.debug_bounds("task-detail-completed-bar").is_none());
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn edit_comment_updates_text_and_timestamp_and_reorders(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Task with comments").unwrap();
+    let first = store.add_comment(task.id, "Original first").unwrap();
+    let second = store.add_comment(task.id, "Original second").unwrap();
+    let task = store.task(task.id).unwrap().unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(i18n::Locale::En));
+    });
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store.clone(), window, cx);
+        detail.show(Some(task.clone()), cx);
+        detail
+    });
+    cx.simulate_resize(gpui::size(px(460.), px(900.)));
+    cx.run_until_parked();
+
+    // Start editing the second comment's text and time (moving it to yesterday 08:30 so it precedes first).
+    let target_date = Local::now().date_naive() - chrono::Duration::days(1);
+    let target_time = chrono::NaiveTime::from_hms_opt(8, 30, 0).unwrap();
+    let expected_ts = super::popup_actions::local_datetime_to_millis(target_date, target_time).unwrap();
+
+    cx.update(|window, cx| {
+        view.update(cx, |detail, cx| {
+            detail.start_edit_comment(&second, true, window, cx);
+            assert!(detail.has_focused_input(window, cx));
+            let edit = detail.editing_comment.as_mut().unwrap();
+            edit.input.update(cx, |input, cx| input.set_text("Updated second", cx));
+            edit.date = target_date;
+            edit.time = target_time;
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("task-comment-editor").is_some());
+    assert!(cx.debug_bounds("task-comment-time-picker").is_some());
+
+    // Save via the Save button.
+    let save_btn = cx.debug_bounds("task-comment-edit-save").unwrap().center();
+    cx.simulate_click(save_btn, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("task-comment-editor").is_none());
+
+    let comments = store.comments(task.id).unwrap();
+    assert_eq!(comments.len(), 2);
+    assert_eq!(comments[0].id, second.id);
+    assert_eq!(comments[0].text, "Updated second");
+    assert_eq!(comments[0].created_at, expected_ts);
+    assert_eq!(comments[1].id, first.id);
+
+    // Pressing dismiss_popup closes the time picker first, then cancels editing without saving.
+    cx.update(|window, cx| {
+        view.update(cx, |detail, cx| {
+            detail.start_edit_comment(&first, true, window, cx);
+            assert!(detail.dismiss_popup(window, cx));
+            assert!(detail.editing_comment.as_ref().is_some_and(|e| !e.picker_open));
+            assert!(detail.dismiss_popup(window, cx));
+            assert!(detail.editing_comment.is_none());
+        });
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn pasting_clipboard_image_into_notes_attaches_and_inserts_markdown(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("fern-paste-img-{}", uuid::Uuid::now_v7()));
+    let attachments_dir = dir.join("attachments");
+    std::fs::create_dir_all(&attachments_dir).unwrap();
+    let sample_png_path = dir.join("sample.png");
+    write_test_png(&sample_png_path, 32, 16);
+    let png_bytes = std::fs::read(&sample_png_path).unwrap();
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Paste image task").unwrap();
+    store.set_notes(task.id, "Before image").unwrap();
+    let task = store.task(task.id).unwrap().unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(i18n::Locale::En));
+        assert!(desktop_common::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store.clone(), window, cx);
+        detail.session.attachments_dir = Some(attachments_dir.clone());
+        detail.show(Some(task.clone()), cx);
+        detail
+    });
+    cx.simulate_resize(gpui::size(px(460.), px(900.)));
+    cx.run_until_parked();
+
+    // Put a PNG image on the clipboard and paste into `notes` via the right-click context menu.
+    let img = gpui::Image::from_bytes(gpui::ImageFormat::Png, png_bytes.clone());
+    cx.update(|window, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::Image(img.clone())],
+        });
+        view.update(cx, |detail, cx| {
+            detail.notes.update(cx, |input, cx| {
+                input.open_context_menu(gpui::point(px(40.), px(200.)), window, cx);
+            });
+        });
+    });
+    cx.run_until_parked();
+    let paste_btn = cx
+        .debug_bounds("text-input-menu-paste")
+        .expect("context menu Paste item should be rendered")
+        .center();
+    cx.simulate_click(paste_btn, gpui::Modifiers::default());
+    cx.run_until_parked();
+
+    let attachments = store.attachments(task.id).unwrap();
+    assert_eq!(attachments.len(), 1, "pasting clipboard image must create an attachment");
+    assert!(attachments[0].name.ends_with(".png"));
+    assert_eq!(std::fs::read(attachments[0].path(&attachments_dir)).unwrap(), png_bytes);
+
+    let storage_name = attachments[0].storage_name();
+    cx.update(|_, cx| {
+        let notes_text = view.read(cx).notes.read(cx).text().to_owned();
+        assert!(
+            notes_text.contains(&format!("]({storage_name})")),
+            "notes should include inline Markdown image link to {storage_name}, got: {notes_text:?}"
+        );
+        let blocks = fern_core::markdown::blocks(&notes_text);
+        assert!(
+            blocks.iter().any(|b| b.kind == fern_core::markdown::BlockKind::Image(storage_name.clone())),
+            "pasted image line must parse as BlockKind::Image: {blocks:?}"
+        );
+    });
+
+    // Pasting an image while focused in `title` attaches it without polluting the title text.
+    cx.update(|window, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::Image(img)],
+        });
+        view.update(cx, |detail, cx| {
+            window.focus(&detail.title.focus_handle(cx), cx);
+        });
+    });
+    cx.dispatch_action(desktop_common::text_input::Paste);
+    cx.run_until_parked();
+    assert_eq!(store.attachments(task.id).unwrap().len(), 2);
+    cx.update(|_, cx| {
+        assert_eq!(view.read(cx).title.read(cx).text(), "Paste image task");
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -172,6 +172,7 @@ struct CliOptions {
     quick_add: bool,
     toggle: bool,
     focus_mini: bool,
+    new_note: bool,
     deep_link: Option<fern_core::link::DeepLink>,
     deep_link_raw: Option<String>,
 }
@@ -187,6 +188,8 @@ impl CliOptions {
             single_instance::IpcCommand::Toggle
         } else if self.focus_mini {
             single_instance::IpcCommand::FocusMini
+        } else if self.new_note {
+            single_instance::IpcCommand::NewNote
         } else {
             single_instance::IpcCommand::Activate
         }
@@ -208,6 +211,7 @@ where
             "--quick-add" => out.quick_add = true,
             "--toggle" => out.toggle = true,
             "--focus-mini" => out.focus_mini = true,
+            "--new-note" => out.new_note = true,
             _ if out.deep_link.is_none() => {
                 if let Some(link) = fern_core::link::parse_deep_link(s) {
                     out.deep_link = Some(link);
@@ -229,6 +233,7 @@ fn print_help() {
          \x20   --quick-add     Open the Quick Add popup (forwards to running instance)\n\
          \x20   --toggle        Show or hide the main Fern window (forwards to running instance)\n\
          \x20   --focus-mini    Toggle the floating Focus timer mini window\n\
+         \x20   --new-note      Create and open a blank note as a Sticky Note\n\
          \x20   --safe-mode     Start with plugins disabled\n\
          \x20   -V, --version   Print version information and exit\n\
          \x20   -h, --help      Print this help message and exit\n\n\
@@ -481,12 +486,16 @@ fn main() -> Result<()> {
         user_themes::watch(store_for_themes, main_window.into(), cx);
         cx.set_global(desktop_common::StickyOpener(Rc::new(sticky_note::open)));
         sticky_note::restore(store_for_hotkeys.clone(), cx);
+        let store_for_cli = store_for_hotkeys.clone();
         hotkeys::init(main_window, store_for_hotkeys, cx);
         if cli.quick_add {
             quick_add_window::open(main_window, cx);
         }
         if cli.focus_mini {
             let _ = main_window.update(cx, |view, _, cx| view.toggle_focus_mini(cx));
+        }
+        if cli.new_note {
+            sticky_note::open_blank_note(store_for_cli, cx);
         }
         cx.activate(true);
     });
@@ -526,6 +535,13 @@ pub(crate) fn handle_ipc_command(
         }
         single_instance::IpcCommand::FocusMini => {
             let _ = main_window.update(cx, |view, _, cx| view.toggle_focus_mini(cx));
+        }
+        single_instance::IpcCommand::NewNote => {
+            if let Ok(store) = main_window.read_with(cx, |view, _| view.store.clone()) {
+                cx.update(|cx| {
+                    sticky_note::open_blank_note(store, cx);
+                });
+            }
         }
         single_instance::IpcCommand::DeepLink(raw) => {
             if let Some(link) = fern_core::link::parse_deep_link(&raw) {
@@ -662,10 +678,11 @@ mod tests {
         );
         assert_eq!(plugin_parsed.deep_link_raw.as_deref(), Some(plugin_uri));
 
-        let flags = parse_cli_args(["--quick-add", "--toggle", "--focus-mini", "-V", "-h"]);
+        let flags = parse_cli_args(["--quick-add", "--toggle", "--focus-mini", "--new-note", "-V", "-h"]);
         assert!(flags.quick_add);
         assert!(flags.toggle);
         assert!(flags.focus_mini);
+        assert!(flags.new_note);
         assert!(flags.show_version);
         assert!(flags.show_help);
     }

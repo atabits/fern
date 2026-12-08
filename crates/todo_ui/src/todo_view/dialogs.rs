@@ -45,6 +45,7 @@ impl TodoView {
         let theme = cx.theme().clone();
         div()
             .id("board-task-card")
+            .track_focus(&self.card_focus)
             .occlude()
             .w(px(402.))
             .h(px(440.))
@@ -54,6 +55,14 @@ impl TodoView {
             .border_color(theme.colors().border)
             .bg(theme.colors().background)
             .shadow_lg()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                if !this.card_focus.contains_focused(window, cx) {
+                    window.focus(&this.card_focus, cx);
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
             // The details' own popovers lie outside the card; a click in them keeps it open.
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if !this.card_detail.read(cx).has_popup() {
@@ -265,15 +274,17 @@ impl TodoView {
             input.set_text(name, cx);
             input
         });
-        cx.subscribe(&input, move |this, _, Submitted(name), cx| {
+        cx.subscribe_in(&input, window, move |this, _, Submitted(name), window, cx| {
             let result = this.store.rename_list_section(id, name);
             this.check(result);
             this.section_rename = None;
+            window.focus(&this.list_focus, cx);
             this.reload(cx);
         })
         .detach();
-        cx.subscribe(&input, |this, _, _: &Cancelled, cx| {
+        cx.subscribe_in(&input, window, |this, _, _: &Cancelled, window, cx| {
             this.section_rename = None;
+            window.focus(&this.list_focus, cx);
             cx.notify();
         })
         .detach();
@@ -290,18 +301,20 @@ impl TodoView {
         self.hide_new_section = false;
         let strings = i18n::t(cx);
         let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.section_name, cx));
-        cx.subscribe(&input, |this, _, Submitted(name), cx| {
+        cx.subscribe_in(&input, window, |this, _, Submitted(name), window, cx| {
             if let Some(list) = this.section_owner() {
                 let result = this.store.insert_list_section(list, name, this.new_section_index.take());
                 this.check(result);
             }
             this.new_section = None;
+            window.focus(&this.list_focus, cx);
             this.reload(cx);
         })
         .detach();
-        cx.subscribe(&input, |this, _, _: &Cancelled, cx| {
+        cx.subscribe_in(&input, window, |this, _, _: &Cancelled, window, cx| {
             this.new_section = None;
             this.new_section_index = None;
+            window.focus(&this.list_focus, cx);
             cx.notify();
         })
         .detach();

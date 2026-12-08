@@ -194,6 +194,43 @@ impl PreparedAttachment {
             publication: None,
         })
     }
+
+    /// Stages in-memory bytes (for example, a clipboard image) as a prepared attachment.
+    pub fn from_bytes(task: Id, name: &str, bytes: &[u8], dir: &Path) -> Result<Self> {
+        let mut components = Path::new(name).components();
+        ensure!(
+            matches!(components.next(), Some(std::path::Component::Normal(part)) if part == name)
+                && components.next().is_none()
+                && !name.contains(['/', '\\', '\0']),
+            "invalid attachment name"
+        );
+        check_attachment_size(bytes.len() as u64)?;
+        let staging = dir.join(".pending");
+        fs::create_dir_all(&staging)?;
+        let staging = staging.canonicalize()?;
+        let staging_dir = tempfile::tempdir_in(&staging)?;
+        let staged_path = staging_dir.path().join(name);
+        let mut file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&staged_path)?;
+        file.write_all(bytes)?;
+        let size = bytes.len() as u64;
+        let attachment = Attachment {
+            id: Uuid::now_v7(),
+            task_id: task,
+            name: name.to_owned(),
+            size,
+            created_at: now_ms(),
+        };
+        Ok(Self {
+            attachment,
+            staged_path,
+            _staging: staging_dir,
+            publication: None,
+        })
+    }
 }
 
 impl Drop for PreparedAttachment {

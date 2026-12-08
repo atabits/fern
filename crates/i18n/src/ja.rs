@@ -367,9 +367,9 @@ pub const JA: Strings = Strings {
     reload_keymap: "キーマップを再読み込み",
     keymap_errors: "keymap.json のエラー",
     shortcut_labels: [
-        // General (0..10)
+        // General (0..11)
         "今すぐ同期", "キャンセル", "元に戻す", "やり直す", "印刷", "詳細を印刷", "コマンドメニューと検索",
-        "ショートカット", "ウィンドウを最小化", "終了",
+        "ショートカット", "ウィンドウを最小化", "フルスクリーン切替", "終了",
         // New Task (10..17)
         "タスクを追加", "サブタスクを追加", "サブプロジェクトを追加", "すべてのグループを開閉", "すべてのサブタスクを展開 / 折りたたむ",
         "次のタスク", "前のタスク",
@@ -508,6 +508,7 @@ pub const JA: Strings = Strings {
     global_show_hide: "Fern を表示 / 非表示",
     global_focus_mini: "フォーカスウィンドウを開閉",
     global_pin_window: "ウィンドウのピン留め切替",
+    global_new_blank_note: "新しい空白メモ",
     press_shortcut: "キーを押してください…",
     shortcut_off: "オフ",
     shortcut_taken: "他のアプリで使用中",
@@ -596,6 +597,9 @@ pub const JA: Strings = Strings {
     batch_management: "一括管理",
     n_selected: "{n}件選択中",
     select_all: "すべて選択",
+    cut: "切り取り",
+    copy: "コピー",
+    paste: "貼り付け",
     batch_filters: ["日付", "時間", "紐付け状態"],
     batch_dates: ["すべて", "今日", "昨日", "今週", "先週", "今月", "先月", "カスタム"],
     batch_lengths: ["すべて", "10分未満", "25分未満", "45分未満", "60分未満", "カスタム"],
@@ -615,6 +619,7 @@ pub const JA: Strings = Strings {
     tray_start_pomo: "ポモドーロを開始",
     tray_stopwatch: "ストップウォッチ",
     tray_always_on_top: "常に手前に表示",
+    fullscreen: "フルスクリーン",
     hide_dock_icon: "Dock アイコンを隠す",
     task_count_badge: "メニューバーと Dock のバッジ",
     badge_count_off: "オフ",
@@ -976,6 +981,8 @@ pub const JA: Strings = Strings {
     days_left: "あと{n}日",
     days_overdue: "{n}日超過",
     comment_tip: "コメント",
+    edit_comment: "コメントを編集",
+    comment_time: "コメント日時",
     show_habits: "習慣を表示",
     show_focus: "フォーカス記録を表示",
     countdown_fixed_hint: "すべてのカウントダウンに同じカスタムカラーを使用します（文字を読みやすくするため色味はやや抑えられます）。",

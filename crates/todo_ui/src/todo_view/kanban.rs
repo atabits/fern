@@ -17,10 +17,17 @@ pub(super) struct KanbanColRows {
 
 pub(super) type BoardCard = (Task, Vec<Task>);
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SubprojectColMeta {
+    pub(super) id: Id,
+    pub(super) parent_hint: Option<String>,
+}
+
 pub(super) struct BoardCol {
     pub(super) key: String,
     pub(super) title: String,
     pub(super) drop: Option<DropTarget>,
+    pub(super) subproject: Option<SubprojectColMeta>,
     pub(super) pinned_cards: Vec<BoardCard>,
     pub(super) open_cards: Vec<BoardCard>,
     pub(super) completed_cards: Vec<BoardCard>,
@@ -45,6 +52,7 @@ pub(super) struct KanbanCacheKey {
     show_completed: bool,
     descending: bool,
     kanban_workflow: bool,
+    show_subprojects_in_list: bool,
     completing_len: usize,
     overdue_last: bool,
     week_start: chrono::Weekday,
@@ -56,6 +64,7 @@ impl TodoView {
     pub(super) fn ensure_kanban_sections(&mut self, strings: &Strings, cx: &mut Context<Self>) {
         if !self.kanban.enabled
             || self.timeline.enabled
+            || self.is_current_view_archived_list()
             || matches!(self.view, View::Trash | View::Completed | View::WontDo | View::Search(_))
         {
             return;
@@ -130,6 +139,7 @@ impl TodoView {
             show_completed,
             descending,
             kanban_workflow: self.kanban.workflow,
+            show_subprojects_in_list: self.preferences.show_subprojects_in_list,
             completing_len: self.completing.len(),
             overdue_last: self.preferences.task_defaults.overdue_last,
             week_start: crate::calendar::week_start(cx),
@@ -143,6 +153,11 @@ impl TodoView {
         }
 
         let mut tasks = self.tasks_for_rows();
+        if let View::List(root_id) = self.view
+            && !self.preferences.show_subprojects_in_list
+        {
+            tasks.retain(|t| t.list_id == Some(root_id));
+        }
         if !show_completed {
             tasks.retain(|t| !t.is_completed());
         }
@@ -174,7 +189,7 @@ impl TodoView {
                 pinned_cards.sort_by_key(|(t, _)| std::cmp::Reverse(t.pinned_at));
             }
             completed_cards.sort_by_key(|(t, _)| std::cmp::Reverse(t.completed_at.unwrap_or(0)));
-            BoardCol { key, title, drop, pinned_cards, open_cards, completed_cards }
+            BoardCol { key, title, drop, subproject: None, pinned_cards, open_cards, completed_cards }
         };
 
         let built = if self.kanban.workflow {
@@ -259,7 +274,7 @@ impl TodoView {
                     };
                     if let Some(root_id) = owner
                         && self.preferences.show_subprojects_in_list
-                        && !sub_cards.is_empty()
+                        && !self.is_list_archived(root_id)
                     {
                         let mut by_sub: HashMap<Id, Vec<BoardCard>> = HashMap::new();
                         for card in sub_cards {
@@ -269,21 +284,27 @@ impl TodoView {
                         }
                         let tree = fern_core::ListTree::build(&self.lists);
                         for (sub, depth) in tree.flatten_descendants_with_depth(root_id, |_| true, true) {
-                            if let Some(cards) = by_sub.remove(&sub.id)
-                                && !cards.is_empty()
-                            {
-                                let title = if depth > 1 {
-                                    tree.path_label(sub.id, " / ")
-                                } else {
-                                    sub.name.clone()
-                                };
-                                cols.push(make_col(
-                                    format!("sub:{}", sub.id),
-                                    title,
-                                    Some(DropTarget::List(Some(sub.id))),
-                                    cards,
-                                ));
-                            }
+                            let cards = by_sub.remove(&sub.id).unwrap_or_default();
+                            let parent_hint = if depth > 1 {
+                                let mut rel_parents: Vec<&str> = tree
+                                    .ancestors(sub.id)
+                                    .into_iter()
+                                    .take_while(|a| a.id != root_id)
+                                    .map(|a| a.name.as_str())
+                                    .collect();
+                                rel_parents.reverse();
+                                (!rel_parents.is_empty()).then(|| rel_parents.join(" / "))
+                            } else {
+                                None
+                            };
+                            let mut col = make_col(
+                                format!("sub:{}", sub.id),
+                                sub.name.clone(),
+                                Some(DropTarget::List(Some(sub.id))),
+                                cards,
+                            );
+                            col.subproject = Some(SubprojectColMeta { id: sub.id, parent_hint });
+                            cols.push(col);
                         }
                     }
                     cols
@@ -321,11 +342,17 @@ impl TodoView {
                     if !inbox_cards.is_empty() {
                         cols.push(make_col("list:inbox".into(), strings.inbox.to_owned(), Some(DropTarget::List(None)), inbox_cards));
                     }
-                    for list in &self.lists {
+                    let tree = fern_core::ListTree::build(&self.lists);
+                    for (list, _) in tree.flatten_with_depth(|_| true) {
                         if let Some(cards) = list_buckets.remove(&list.id)
                             && !cards.is_empty()
                         {
-                            cols.push(make_col(format!("list:{}", list.id), list.name.clone(), Some(DropTarget::List(Some(list.id))), cards));
+                            cols.push(make_col(
+                                format!("list:{}", list.id),
+                                tree.path_label(list.id, " / "),
+                                Some(DropTarget::List(Some(list.id))),
+                                cards,
+                            ));
                         }
                     }
                     cols
@@ -666,7 +693,12 @@ impl TodoView {
             .detach();
             cx.subscribe(&input, move |this, input, Submitted(text), cx| {
                 if !text.trim().is_empty() {
-                    input.update(cx, |input, cx| input.set_text("", cx));
+                    if window_handle
+                        .update(cx, |_, window, cx| input.update(cx, |input, cx| input.clear(window, cx)))
+                        .is_err()
+                    {
+                        input.update(cx, |input, cx| input.set_text("", cx));
+                    }
                     if let Some(task) = this.add_task(text, cx) {
                         if let Some((target, _)) = this.kanban.quick_adds.get(&key_for_sub).cloned() {
                             this.drop_on_column(task.id, target, cx);
@@ -694,7 +726,7 @@ impl TodoView {
 
     /// A kanban column's "+": a field at the column's top; the task it adds takes the column's
     /// value, as one dropped there.
-    pub(super) fn start_column_add(&mut self, column: usize, target: DropTarget, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_column_add(&mut self, col_key: String, target: DropTarget, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_current_view_archived_list() {
             return;
         }
@@ -727,7 +759,7 @@ impl TodoView {
         })
         .detach();
         window.focus(&input.focus_handle(cx), cx);
-        self.kanban.column_add = Some((column, target, input));
+        self.kanban.column_add = Some((col_key, target, input));
         cx.notify();
     }
 
@@ -760,20 +792,48 @@ impl TodoView {
         let card_px = if colored { px(10.) } else { px(12.) };
         let owner = self.section_owner();
         let show_list_name = self.view.shows_list_names() && self.sort_settings().1 != GroupBy::List;
-        let hide_new_section = self.hide_new_section;
-        // Position where an inline "Add Section to Left / Right" input should appear among columns.
-        let inline_new_col_pos: Option<usize> = self.new_section.as_ref().and(self.new_section_index).map(|sec_idx| {
-            let mut seen_sections = 0usize;
-            for (col_i, col) in columns.iter().enumerate() {
-                if matches!(col.drop, Some(DropTarget::Section { section: Some(_), .. })) {
-                    if seen_sections == sec_idx {
-                        return col_i;
-                    }
-                    seen_sections += 1;
-                }
+        let subproject_badge_root = match self.view {
+            View::List(root_id)
+                if self.preferences.show_subprojects_in_list
+                    && (self.kanban.workflow
+                        || !matches!(self.sort_settings().1, GroupBy::Custom | GroupBy::List)) =>
+            {
+                Some(root_id)
             }
-            columns.len()
-        });
+            _ => None,
+        };
+        let hide_new_section = self.hide_new_section;
+        let has_subproject_cols = columns.iter().any(|c| c.subproject.is_some());
+        let last_section_end = columns
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(col_i, col)| matches!(col.drop, Some(DropTarget::Section { .. })).then_some(col_i + 1))
+            .unwrap_or(0);
+        // Position where an inline new-section input should appear among columns (always among
+        // root sections, before any inline subproject columns).
+        let inline_new_col_pos: Option<usize> = if self.new_section.is_some() {
+            match self.new_section_index {
+                Some(sec_idx) => {
+                    let mut seen_sections = 0usize;
+                    let mut found = None;
+                    for (col_i, col) in columns.iter().enumerate() {
+                        if matches!(col.drop, Some(DropTarget::Section { section: Some(_), .. })) {
+                            if seen_sections == sec_idx {
+                                found = Some(col_i);
+                                break;
+                            }
+                            seen_sections += 1;
+                        }
+                    }
+                    Some(found.unwrap_or(if has_subproject_cols { last_section_end } else { columns.len() }))
+                }
+                None if has_subproject_cols => Some(last_section_end),
+                None => None,
+            }
+        } else {
+            None
+        };
         let render_new_sec_input = |input: Entity<TextInput>, cx: &mut Context<Self>| {
             let input_focus = input.focus_handle(cx);
             v_flex()
@@ -881,12 +941,13 @@ impl TodoView {
             } else {
                 None
             };
-            let is_temp_add = persistent_add.is_none() && self.kanban.column_add.as_ref().is_some_and(|(at, _, _)| *at == i);
+            let is_temp_add = persistent_add.is_none()
+                && self.kanban.column_add.as_ref().is_some_and(|(at, _, _)| at == col_key);
             let add_input = if self.is_current_view_archived_list() {
                 None
             } else {
                 persistent_add.or_else(|| {
-                    self.kanban.column_add.as_ref().filter(|(at, _, _)| *at == i).map(|(_, _, input)| input.clone())
+                    self.kanban.column_add.as_ref().filter(|(at, _, _)| at == col_key).map(|(_, _, input)| input.clone())
                 })
             };
             let mut col_items: Vec<AnyElement> = Vec::new();
@@ -922,6 +983,7 @@ impl TodoView {
                         tag_colors,
                         tint,
                         show_list_name,
+                        subproject_badge_root,
                         today,
                         strings,
                         cx,
@@ -1091,9 +1153,11 @@ impl TodoView {
                     )
                     .child(self.render_column_header(
                         i,
+                        col_key,
                         display_title,
                         open_count,
                         drop_for_header,
+                        col.subproject.as_ref(),
                         strings,
                         cx,
                     ))
@@ -1272,6 +1336,7 @@ impl TodoView {
                                                         })),
                                                 ),
                                         )
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                         .on_click(cx.listener(|this, _, window, cx| this.start_new_section(window, cx))),
                                 ),
                             ),

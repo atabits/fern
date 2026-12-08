@@ -3337,6 +3337,83 @@ fn move_dates_preserves_times_and_clears_stale_snooze() -> Result<()> {
 }
 
 #[test]
+fn move_to_datetime_and_move_to_all_day_preserve_durations_and_clear_snooze() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let t10 = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
+    let t11_30 = NaiveTime::from_hms_opt(11, 30, 0).unwrap();
+    let t14 = NaiveTime::from_hms_opt(14, 0, 0).unwrap();
+    let t15_30 = NaiveTime::from_hms_opt(15, 30, 0).unwrap();
+    let t23 = NaiveTime::from_hms_opt(23, 0, 0).unwrap();
+    let t00_30 = NaiveTime::from_hms_opt(0, 30, 0).unwrap();
+    let snooze_at = d(2026, 12, 1).and_hms_opt(9, 0, 0).unwrap();
+    let deadline = d(2026, 12, 25);
+
+    // 1. Single-day timed block (90 min) moved to 14:00 preserves 90-minute duration and deadline.
+    let timed = store.create_task(
+        TaskDraft {
+            title: "Design review".into(),
+            due_date: Some(d(2026, 12, 1)),
+            due_time: Some(t10),
+            end_time: Some(t11_30),
+            deadline: Some(deadline),
+            ..Default::default()
+        },
+        true,
+    )?;
+    store.snooze_task(timed.id, snooze_at)?;
+    store.move_to_datetime(timed.id, d(2026, 12, 1), t14)?;
+    let moved = store.task(timed.id)?.unwrap();
+    assert_eq!(moved.due_date, Some(d(2026, 12, 1)));
+    assert_eq!(moved.due_time, Some(t14));
+    assert_eq!(moved.end_date, None);
+    assert_eq!(moved.end_time, Some(t15_30));
+    assert_eq!(moved.deadline, Some(deadline));
+    assert_eq!(moved.snoozed_until, None);
+
+    // 2. Moving the same 90-minute block to 23:00 wraps cleanly across midnight.
+    store.move_to_datetime(timed.id, d(2026, 12, 1), t23)?;
+    let wrapped = store.task(timed.id)?.unwrap();
+    assert_eq!(wrapped.due_date, Some(d(2026, 12, 1)));
+    assert_eq!(wrapped.due_time, Some(t23));
+    assert_eq!(wrapped.end_date, Some(d(2026, 12, 2)));
+    assert_eq!(wrapped.end_time, Some(t00_30));
+
+    // 3. All-day task dragged to an hour becomes timed at that hour.
+    let all_day = store.create_task(
+        TaskDraft {
+            title: "All day".into(),
+            due_date: Some(d(2026, 12, 1)),
+            ..Default::default()
+        },
+        true,
+    )?;
+    store.move_to_datetime(all_day.id, d(2026, 12, 1), t10)?;
+    let scheduled = store.task(all_day.id)?.unwrap();
+    assert_eq!(scheduled.due_date, Some(d(2026, 12, 1)));
+    assert_eq!(scheduled.due_time, Some(t10));
+    assert_eq!(scheduled.end_date, None);
+    assert_eq!(scheduled.end_time, None);
+
+    // 4. Undated / Horizon task scheduled onto an hour clears horizon.
+    let horizon = store.add_task("Horizon task")?;
+    store.set_horizon(horizon.id, Some(crate::horizon::Horizon::Month { year: 2026, month: 12 }))?;
+    store.move_to_datetime(horizon.id, d(2026, 12, 2), t14)?;
+    let scheduled_h = store.task(horizon.id)?.unwrap();
+    assert_eq!(scheduled_h.due_date, Some(d(2026, 12, 2)));
+    assert_eq!(scheduled_h.due_time, Some(t14));
+    assert_eq!(scheduled_h.horizon, None);
+
+    // 5. Moving a timed task back to all-day clears due_time & end_time without touching deadline.
+    store.move_to_all_day(timed.id, d(2026, 12, 3))?;
+    let back_all_day = store.task(timed.id)?.unwrap();
+    assert_eq!(back_all_day.due_date, Some(d(2026, 12, 3)));
+    assert_eq!(back_all_day.due_time, None);
+    assert_eq!(back_all_day.end_time, None);
+    assert_eq!(back_all_day.deadline, Some(deadline));
+    Ok(())
+}
+
+#[test]
 fn move_dates_and_rollover_heal_inverted_legacy_spans_and_resize_clears_snooze() -> Result<()> {
     let store = Store::open_in_memory()?;
     let early = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
@@ -3508,5 +3585,65 @@ fn set_completed_at_updates_completed_task_only() -> Result<()> {
     let updated = store.task(done.id)?.unwrap();
     assert_eq!(updated.completed_at, Some(custom_ts));
     assert!(updated.modified_at.is_some());
+    Ok(())
+}
+
+#[test]
+fn update_comment_updates_text_timestamp_and_reorders_chronologically() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let task = store.add_task("Commented task")?;
+    let first = store.add_comment(task.id, "First comment")?;
+    let second = store.add_comment(task.id, "Second comment")?;
+
+    // Blank text and unknown comment IDs are rejected cleanly.
+    assert!(store.update_comment(first.id, "   ", first.created_at).is_err());
+    assert!(store.update_comment(Uuid::now_v7(), "Missing", first.created_at).is_err());
+
+    // Moving the second comment earlier than the first reorders them chronologically.
+    let earlier_ts = first.created_at - 60_000;
+    store.update_comment(second.id, "  Edited second  ", earlier_ts)?;
+    let comments = store.comments(task.id)?;
+    assert_eq!(comments.len(), 2);
+    assert_eq!(comments[0].id, second.id);
+    assert_eq!(comments[0].text, "Edited second");
+    assert_eq!(comments[0].created_at, earlier_ts);
+    assert_eq!(comments[1].id, first.id);
+
+    // Sync round-trip replicates the edited comment text and timestamp.
+    let peer = Store::open_in_memory()?;
+    let (changes, _) = store.changes_since(0)?;
+    peer.apply_changes(&changes)?;
+    let peer_comments = peer.comments(task.id)?;
+    assert_eq!(peer_comments.len(), 2);
+    assert_eq!(peer_comments[0].text, "Edited second");
+    assert_eq!(peer_comments[0].created_at, earlier_ts);
+    Ok(())
+}
+
+#[test]
+fn prepared_attachment_from_bytes_validates_and_saves() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("fern-att-bytes-{}", Uuid::now_v7()));
+    let attachments_dir = dir.join("attachments");
+    let store = Store::open_in_memory()?;
+    let task = store.add_task("Image paste task")?;
+
+    // Reject path traversal names.
+    assert!(crate::attachment::PreparedAttachment::from_bytes(task.id, "../bad.png", b"png", &attachments_dir).is_err());
+    assert!(crate::attachment::PreparedAttachment::from_bytes(task.id, "sub/bad.png", b"png", &attachments_dir).is_err());
+
+    // Valid bytes stage and publish into attachments_dir.
+    let payload = b"\x89PNG\r\n\x1a\nfake-image-bytes";
+    let prepared = crate::attachment::PreparedAttachment::from_bytes(
+        task.id,
+        "pasted-image.png",
+        payload,
+        &attachments_dir,
+    )?;
+    let saved = store.save_attachment(prepared, &attachments_dir)?;
+    assert_eq!(saved.name, "pasted-image.png");
+    assert_eq!(saved.size, payload.len() as u64);
+    assert_eq!(std::fs::read(saved.path(&attachments_dir))?, payload);
+
+    let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }

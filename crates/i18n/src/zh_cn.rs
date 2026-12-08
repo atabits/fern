@@ -366,9 +366,9 @@ pub static ZH_CN: Strings = Strings {
     reload_keymap: "重新加载快捷键",
     keymap_errors: "keymap.json 错误",
     shortcut_labels: [
-        // General (0..10)
+        // General (0..11)
         "同步", "取消", "撤销", "重做", "打印", "打印详情", "打开命令菜单与搜索",
-        "快捷键", "最小化窗口", "退出",
+        "快捷键", "最小化窗口", "切换全屏", "退出",
         // New Task (10..17)
         "添加任务", "添加子任务", "添加子项目", "展开 / 折叠所有分组", "展开 / 折叠所有子任务",
         "下一个任务", "上一个任务",
@@ -507,6 +507,7 @@ pub static ZH_CN: Strings = Strings {
     global_show_hide: "显示 / 隐藏 Fern",
     global_focus_mini: "打开 / 关闭专注窗口",
     global_pin_window: "置顶 / 取消置顶窗口",
+    global_new_blank_note: "新建空白笔记",
     press_shortcut: "按下快捷键…",
     shortcut_off: "关闭",
     shortcut_taken: "已被其他程序占用",
@@ -595,6 +596,9 @@ pub static ZH_CN: Strings = Strings {
     batch_management: "批量管理",
     n_selected: "已选 {n} 项",
     select_all: "全选",
+    cut: "剪切",
+    copy: "复制",
+    paste: "粘贴",
     batch_filters: ["日期", "时长", "关联状态"],
     batch_dates: ["全部", "今天", "昨天", "本周", "上周", "本月", "上月", "自定义"],
     batch_lengths: ["全部", "小于10分钟", "小于25分钟", "小于45分钟", "小于60分钟", "自定义"],
@@ -614,6 +618,7 @@ pub static ZH_CN: Strings = Strings {
     tray_start_pomo: "开始番茄",
     tray_stopwatch: "正计时",
     tray_always_on_top: "窗口置顶",
+    fullscreen: "全屏",
     hide_dock_icon: "隐藏程序坞图标",
     task_count_badge: "菜单栏和程序坞角标",
     badge_count_off: "关闭",
@@ -972,6 +977,8 @@ pub static ZH_CN: Strings = Strings {
     days_left: "剩余{n}天",
     days_overdue: "已逾期{n}天",
     comment_tip: "评论",
+    edit_comment: "编辑评论",
+    comment_time: "评论时间",
     show_habits: "显示习惯模块",
     show_focus: "显示专注记录",
     countdown_fixed_hint: "全部倒计时共用同一个自定义颜色；为保证文字可读性，颜色会自动调淡。",

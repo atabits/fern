@@ -367,9 +367,9 @@ pub const KO: Strings = Strings {
     reload_keymap: "키맵 다시 불러오기",
     keymap_errors: "keymap.json 오류",
     shortcut_labels: [
-        // General (0..10)
+        // General (0..11)
         "지금 동기화", "취소", "실행 취소", "다시 실행", "인쇄", "상세 정보 인쇄", "명령 메뉴 및 검색",
-        "단축키", "창 최소화", "종료",
+        "단축키", "창 최소화", "전체 화면 전환", "종료",
         // New Task (10..17)
         "할 일 추가", "하위 작업 추가", "하위 프로젝트 추가", "모든 그룹 접기/펼치기", "모든 하위 작업 펼치기/접기",
         "다음 할 일", "이전 할 일",
@@ -508,6 +508,7 @@ pub const KO: Strings = Strings {
     global_show_hide: "Fern 표시 / 숨기기",
     global_focus_mini: "집중 창 열기 / 닫기",
     global_pin_window: "창 고정 / 해제",
+    global_new_blank_note: "새 빈 메모",
     press_shortcut: "키를 누르세요…",
     shortcut_off: "끄기",
     shortcut_taken: "다른 앱에서 사용 중",
@@ -596,6 +597,9 @@ pub const KO: Strings = Strings {
     batch_management: "일괄 관리",
     n_selected: "{n}개 선택됨",
     select_all: "모두 선택",
+    cut: "잘라내기",
+    copy: "복사",
+    paste: "붙여넣기",
     batch_filters: ["날짜", "소요 시간", "연결 상태"],
     batch_dates: ["전체", "오늘", "어제", "이번 주", "지난주", "이번 달", "지난달", "사용자 지정"],
     batch_lengths: ["전체", "10분 미만", "25분 미만", "45분 미만", "60분 미만", "사용자 지정"],
@@ -615,6 +619,7 @@ pub const KO: Strings = Strings {
     tray_start_pomo: "뽀모도로 시작",
     tray_stopwatch: "스톱워치",
     tray_always_on_top: "항상 위에 표시",
+    fullscreen: "전체 화면",
     hide_dock_icon: "Dock 아이콘 숨기기",
     task_count_badge: "메뉴 막대 및 Dock 배지",
     badge_count_off: "끄기",
@@ -976,6 +981,8 @@ pub const KO: Strings = Strings {
     days_left: "{n}일 남음",
     days_overdue: "{n}일 지남",
     comment_tip: "댓글",
+    edit_comment: "댓글 수정",
+    comment_time: "댓글 시간",
     show_habits: "습관 표시",
     show_focus: "집중 기록 표시",
     countdown_fixed_hint: "모든 디데이에 동일한 사용자 지정 색상을 사용합니다 (가독성을 위해 색상이 약간 부드럽게 조정됩니다).",

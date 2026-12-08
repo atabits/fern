@@ -27,6 +27,7 @@ actions!(
         OpenSettings,
         DismissTransient,
         MinimizeWindow,
+        ToggleFullscreen,
     ]
 );
 

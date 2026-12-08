@@ -755,6 +755,78 @@ impl Store {
         })
     }
 
+    /// Moves or schedules a task onto `date` at `time`, preserving any timed duration (or multi-day
+    /// span) and never altering `deadline`.
+    pub fn move_to_datetime(&self, id: Id, date: NaiveDate, time: NaiveTime) -> Result<()> {
+        self.in_tx(|| {
+            let task = self.task(id)?.context("task not found")?;
+            let (end_date, end_time) = match (task.due_date, task.due_time, task.end_time) {
+                (Some(start_date), Some(start_time), Some(orig_end_time)) => {
+                    let orig_end_date = task.end_date.unwrap_or(start_date).max(start_date);
+                    let orig_start = start_date.and_time(start_time);
+                    let orig_end = orig_end_date.and_time(orig_end_time);
+                    if orig_end > orig_start {
+                        let duration = orig_end - orig_start;
+                        let new_end = date
+                            .and_time(time)
+                            .checked_add_signed(duration)
+                            .context("task duration is outside the calendar")?;
+                        let stored_end_date = (new_end.date() > date).then_some(new_end.date());
+                        (stored_end_date, Some(new_end.time()))
+                    } else {
+                        (None, None)
+                    }
+                }
+                (Some(start_date), _, _) => {
+                    let shifted_end = task
+                        .end_date
+                        .filter(|end| *end > start_date)
+                        .map(|end| {
+                            end.checked_add_signed(date - start_date)
+                                .context("task duration is outside the calendar")
+                        })
+                        .transpose()?;
+                    (shifted_end, None)
+                }
+                (None, _, _) => (None, None),
+            };
+            self.conn.execute(
+                "UPDATE tasks SET due_date = ?2, due_time = ?3, end_date = ?4, end_time = ?5, snoozed_until = NULL, horizon = NULL WHERE id = ?1",
+                params![
+                    id.to_string(),
+                    date.format(DATE_FORMAT).to_string(),
+                    time.format(TIME_FORMAT).to_string(),
+                    end_date.map(|d| d.format(DATE_FORMAT).to_string()),
+                    end_time.map(|t| t.format(TIME_FORMAT).to_string()),
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Moves a task to `date` as an all-day task (clearing `due_time` and `end_time`), preserving
+    /// any multi-day `end_date` span and never altering `deadline`.
+    pub fn move_to_all_day(&self, id: Id, date: NaiveDate) -> Result<()> {
+        self.in_tx(|| {
+            let task = self.task(id)?.context("task not found")?;
+            let end = match (task.due_date, task.end_date) {
+                (Some(start), Some(end)) if end > start => Some(
+                    end.checked_add_signed(date - start).context("task duration is outside the calendar")?,
+                ),
+                _ => None,
+            };
+            self.conn.execute(
+                "UPDATE tasks SET due_date = ?2, due_time = NULL, end_date = ?3, end_time = NULL, snoozed_until = NULL, horizon = NULL WHERE id = ?1",
+                params![
+                    id.to_string(),
+                    date.format(DATE_FORMAT).to_string(),
+                    end.map(|d| d.format(DATE_FORMAT).to_string()),
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Resizes an all-day / date-span task to `[start, end]` inclusive.
     pub fn resize_dates(&self, id: Id, start: NaiveDate, end: NaiveDate) -> Result<()> {
         self.in_tx(|| {
@@ -1032,6 +1104,17 @@ impl Store {
 
     pub fn delete_comment(&self, id: Id) -> Result<()> {
         self.conn.execute("DELETE FROM task_comments WHERE id = ?1", [id.to_string()])?;
+        Ok(())
+    }
+
+    pub fn update_comment(&self, id: Id, text: &str, created_at: i64) -> Result<()> {
+        let text = text.trim();
+        anyhow::ensure!(!text.is_empty(), "a comment needs text");
+        let changed = self.conn.execute(
+            "UPDATE task_comments SET text = ?1, created_at = ?2 WHERE id = ?3",
+            params![text, created_at, id.to_string()],
+        )?;
+        anyhow::ensure!(changed > 0, "comment not found");
         Ok(())
     }
 

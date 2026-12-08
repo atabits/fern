@@ -766,13 +766,12 @@ impl TodoView {
                     window.focus(&input.focus_handle(cx), cx);
                     return;
                 }
-            } else if let Some((idx, target)) = columns
+            } else if let Some((col_key, target)) = columns
                 .iter()
-                .enumerate()
-                .find(|(_, c)| c.drop.as_ref().is_some_and(|t| !matches!(t, DropTarget::Complete)))
-                .and_then(|(idx, col)| col.drop.clone().map(|target| (idx, target)))
+                .find(|c| c.drop.as_ref().is_some_and(|t| !matches!(t, DropTarget::Complete)))
+                .and_then(|col| col.drop.clone().map(|target| (col.key.clone(), target)))
             {
-                self.start_column_add(idx, target, window, cx);
+                self.start_column_add(col_key, target, window, cx);
                 return;
             }
         }

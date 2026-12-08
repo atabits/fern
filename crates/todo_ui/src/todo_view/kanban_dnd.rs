@@ -4,12 +4,15 @@ use super::kanban::KanbanSub;
 impl TodoView {
     /// A column's header, as the original's: the name and count, then "+" and, for a section,
     /// "…" with Rename, Add Section to Left / Right, Move to › and Delete.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_column_header(
         &self,
         column: usize,
+        col_key: &str,
         title: String,
         count: usize,
         target: Option<DropTarget>,
+        subproject: Option<&kanban::SubprojectColMeta>,
         strings: &'static Strings,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -19,6 +22,21 @@ impl TodoView {
             Some(DropTarget::Section { section: Some(id), .. }) => Some(id),
             _ => None,
         };
+        let subproject_info = subproject.and_then(|meta| {
+            let list = self.lists.iter().find(|l| l.id == meta.id)?;
+            let progress = self
+                .project_progress
+                .get(&meta.id)
+                .copied()
+                .unwrap_or(fern_core::things::ProjectProgress {
+                    list_id: meta.id,
+                    completed: 0,
+                    total: 0,
+                });
+            let ring_color = lists_panel::parse_color(list.color.as_deref()).unwrap_or(theme.colors().accent);
+            Some((meta.id, list.icon.clone(), list.completed_at.is_some(), ring_color, progress, meta.parent_hint.clone()))
+        });
+        let subproject_id = subproject_info.as_ref().map(|(id, ..)| *id);
         let renaming = self.section_rename.as_ref().filter(|(id, _)| Some(*id) == section).map(|(_, input)| input.clone());
         let menu_open = self.kanban.column_menu.is_some_and(|(id, _)| Some(id) == section);
         let drag_title: SharedString = title.clone().into();
@@ -40,6 +58,13 @@ impl TodoView {
                         cx.notify();
                     }))
             })
+            .when_some(subproject_id, |el, sub_id| {
+                el.on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.overlays.list_menu = Some((ListMenuTarget::List(sub_id), event.position));
+                    cx.notify();
+                }))
+            })
             .map(|el| match renaming {
                 Some(input) => {
                     let input_focus = input.focus_handle(cx);
@@ -57,24 +82,63 @@ impl TodoView {
                             .child(input),
                     )
                 }
-                None => el
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("kanban-title-{column}")))
-                            .px(px(4.))
-                            .rounded(px(4.))
-                            .min_w_0()
-                            .when_some(section, |el, id| {
-                                el.cursor_pointer()
-                                    .hover(|s| s.bg(theme.colors().ghost_element_hover))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.start_kanban_section_rename(id, window, cx);
-                                    }))
-                            })
-                            .child(Label::new(title).weight(FontWeight::SEMIBOLD).truncate()),
-                    )
-                    .child(div().ml(px(2.)).child(Label::new(count.to_string()).size(LabelSize::Small).color(Color::Muted)))
-                    .child(div().flex_1()),
+                None => match subproject_info {
+                    Some((sub_id, icon, completed, ring_color, progress, parent_hint)) => el
+                        .child(
+                            h_flex()
+                                .id(SharedString::from(format!("kanban-title-{column}")))
+                                .debug_selector(move || format!("kanban-subproject-{sub_id}"))
+                                .px(px(4.))
+                                .gap_1p5()
+                                .rounded(px(4.))
+                                .min_w_0()
+                                .items_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.colors().ghost_element_hover))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.select_view(View::List(sub_id), window, cx);
+                                }))
+                                .child(
+                                    ui::ProjectRing::new(ring_color)
+                                        .progress(progress.completed, progress.total)
+                                        .icon(icon)
+                                        .completed(completed)
+                                        .size(px(15.)),
+                                )
+                                .child(Label::new(title).weight(FontWeight::SEMIBOLD).truncate())
+                                .when_some(parent_hint, |el, hint| {
+                                    el.child(
+                                        Label::new(format!("· {hint}"))
+                                            .size(LabelSize::XSmall)
+                                            .color(Color::Muted)
+                                            .truncate(),
+                                    )
+                                }),
+                        )
+                        .child(div().ml(px(2.)).child(Label::new(count.to_string()).size(LabelSize::Small).color(Color::Muted)))
+                        .child(div().flex_1()),
+                    None => el
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("kanban-title-{column}")))
+                                .px(px(4.))
+                                .rounded(px(4.))
+                                .min_w_0()
+                                .when_some(section, |el, id| {
+                                    el.cursor_pointer()
+                                        .hover(|s| s.bg(theme.colors().ghost_element_hover))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.start_kanban_section_rename(id, window, cx);
+                                        }))
+                                })
+                                .child(Label::new(title).weight(FontWeight::SEMIBOLD).truncate()),
+                        )
+                        .child(div().ml(px(2.)).child(Label::new(count.to_string()).size(LabelSize::Small).color(Color::Muted)))
+                        .child(div().flex_1()),
+                },
             })
             .when(overdue, |el| {
                 el.child(
@@ -117,19 +181,25 @@ impl TodoView {
                 )
             })
             .when_some(target.filter(|t| !matches!(t, DropTarget::Complete) && !self.kanban.quick_add && !self.is_current_view_archived_list()), |el, target| {
+                let col_key = col_key.to_owned();
                 el.child(
-                    IconButton::new(SharedString::from(format!("kanban-add-{column}")), IconName::Plus)
-                        .size(px(22.))
-                        .icon_size(IconSize::Small)
-                        .icon_color(Color::Muted)
-                        .tooltip(Tooltip::text(strings.add_task))
-                        .on_click(cx.listener(move |this, _, window, cx| this.start_column_add(column, target.clone(), window, cx))),
+                    div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            IconButton::new(SharedString::from(format!("kanban-add-{column}")), IconName::Plus)
+                                .size(px(22.))
+                                .icon_size(IconSize::Small)
+                                .icon_color(Color::Muted)
+                                .tooltip(Tooltip::text(strings.add_task))
+                                .on_click(cx.listener(move |this, _, window, cx| this.start_column_add(col_key.clone(), target.clone(), window, cx))),
+                        ),
                 )
             })
             .when_some(section.filter(|_| !self.is_current_view_archived_list()), |el, id| {
                 el.child(
                     div()
                         .relative()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             IconButton::new(SharedString::from(format!("kanban-menu-{column}")), IconName::Ellipsis)
                                 .size(px(22.))
@@ -142,6 +212,25 @@ impl TodoView {
                                 })),
                         )
                         .when(menu_open, |el| el.child(PopoverAttachment::new(Placement::BelowRight, self.render_column_menu(id, column, strings, cx)))),
+                )
+            })
+            .when_some(subproject_id.filter(|_| !self.is_current_view_archived_list()), |el, sub_id| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("kanban-subproject-menu-{sub_id}")))
+                        .debug_selector(move || format!("kanban-subproject-menu-{sub_id}"))
+                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.overlays.list_menu = Some((ListMenuTarget::List(sub_id), event.position));
+                            cx.notify();
+                        }))
+                        .child(
+                            IconButton::new(SharedString::from(format!("kanban-subproject-more-{column}")), IconName::Ellipsis)
+                                .size(px(22.))
+                                .icon_size(IconSize::Small)
+                                .icon_color(Color::Muted)
+                                .tooltip(Tooltip::text(strings.more)),
+                        ),
                 )
             })
             .into_any_element()
@@ -363,7 +452,14 @@ impl TodoView {
     /// A card dropped on a kanban column takes the column's value: its section, kind, date,
     /// priority or tag, or completion. Leaving the Completed subsection reopens the task.
     pub(super) fn drop_on_column(&mut self, id: Id, target: DropTarget, cx: &mut Context<Self>) {
-        if self.is_current_view_archived_list() || self.is_task_id_read_only(id) {
+        if self.is_current_view_archived_list()
+            || self.is_task_id_read_only(id)
+            || matches!(
+                target,
+                DropTarget::List(Some(lid)) | DropTarget::Section { list: Some(lid), .. }
+                    if self.is_list_archived(lid)
+            )
+        {
             return;
         }
         if target == DropTarget::Complete {
@@ -387,7 +483,14 @@ impl TodoView {
 
     /// Drops a card onto an in-column subsection header (`Pinned`, `Others`, or `Completed`).
     pub(super) fn drop_on_kanban_subsection(&mut self, id: Id, column_drop: Option<DropTarget>, sub: KanbanSub, cx: &mut Context<Self>) {
-        if self.is_current_view_archived_list() || self.is_task_id_read_only(id) {
+        if self.is_current_view_archived_list()
+            || self.is_task_id_read_only(id)
+            || matches!(
+                column_drop,
+                Some(DropTarget::List(Some(lid)) | DropTarget::Section { list: Some(lid), .. })
+                    if self.is_list_archived(lid)
+            )
+        {
             return;
         }
         let result = (|| -> anyhow::Result<()> {

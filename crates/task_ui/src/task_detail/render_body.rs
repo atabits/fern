@@ -168,8 +168,16 @@ impl TaskDetail {
                 .debug_selector(|| "task-notes-preview".to_owned())
                 .cursor_text()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.notes.update(cx, |input, cx| input.open_context_menu(event.position, window, cx));
+                    cx.notify();
+                }))
                 // On the release, so that a click on a link opens it instead.
-                .on_click(move |_, window, cx| window.focus(&notes_focus_click, cx))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&notes_focus_click, cx);
+                })
                 .child(render_markdown_interactive(
                     &task.notes,
                     self.sticky_style,
@@ -387,6 +395,7 @@ impl Render for TaskDetail {
                 .cursor_text()
                 .on_click(move |_, window, cx| {
                     if !read_only {
+                        cx.stop_propagation();
                         window.focus(&title_focus, cx);
                     }
                 })
@@ -463,6 +472,7 @@ impl Render for TaskDetail {
                         .when(sticky, |el| el.px_3().pt_0p5().pb_2().gap_1())
                         .when(!read_only, |el| {
                             el.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                cx.stop_propagation();
                                 window.focus(&notes_focus, cx);
                             })
                         })

@@ -554,7 +554,7 @@ pub struct Strings {
     pub reload_keymap: &'static str,
     pub keymap_errors: &'static str,
     /// Labels of `keymap::SHORTCUT_SPECS`, in order.
-    pub shortcut_labels: [&'static str; 62],
+    pub shortcut_labels: [&'static str; 63],
     /// Section titles in Settings → Shortcuts: General, Global, New Task, Quick Add, Edit Task,
     /// Navigation, Switch Views, Focus, Sticky Note.
     pub shortcut_groups: [&'static str; 9],
@@ -653,6 +653,7 @@ pub struct Strings {
     pub global_show_hide: &'static str,
     pub global_focus_mini: &'static str,
     pub global_pin_window: &'static str,
+    pub global_new_blank_note: &'static str,
     pub press_shortcut: &'static str,
     pub shortcut_off: &'static str,
     pub shortcut_taken: &'static str,
@@ -743,6 +744,9 @@ pub struct Strings {
     /// `{n}` records chosen in Batch Management.
     pub n_selected: &'static str,
     pub select_all: &'static str,
+    pub cut: &'static str,
+    pub copy: &'static str,
+    pub paste: &'static str,
     /// Batch Management's filters: their names and choices.
     pub batch_filters: [&'static str; 3],
     pub batch_dates: [&'static str; 8],
@@ -761,6 +765,7 @@ pub struct Strings {
     pub tray_start_pomo: &'static str,
     pub tray_stopwatch: &'static str,
     pub tray_always_on_top: &'static str,
+    pub fullscreen: &'static str,
     pub hide_dock_icon: &'static str,
     pub task_count_badge: &'static str,
     pub badge_count_off: &'static str,
@@ -1152,6 +1157,8 @@ pub struct Strings {
     /// After an overdue date in the details: "Oct 21, 5d overdue".
     pub days_overdue: &'static str,
     pub comment_tip: &'static str,
+    pub edit_comment: &'static str,
+    pub comment_time: &'static str,
     pub show_habits: &'static str,
     pub show_focus: &'static str,
     pub countdown_fixed_hint: &'static str,

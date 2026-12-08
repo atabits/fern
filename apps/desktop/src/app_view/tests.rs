@@ -1188,3 +1188,39 @@ fn sync_exchange_performs_paginated_pull_and_outbound_push() {
     assert_eq!(seen_requests[1]["since"].as_i64(), Some(1));
     assert!(seen_requests[1]["changes"].as_array().unwrap().is_empty());
 }
+
+#[gpui::test]
+fn toggle_fullscreen_updates_window_state_without_overwriting_saved_bounds(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store, true, window, cx));
+    cx.run_until_parked();
+
+    let saved_before = cx.update(|window, cx| {
+        assert!(!window.is_fullscreen());
+        app.read(cx).last_window_state.clone()
+    });
+
+    // Dispatching ToggleFullscreen enters fullscreen and skips clobbering saved windowed bounds.
+    cx.update(|window, cx| {
+        app.update(cx, |view, cx| {
+            view.toggle_fullscreen(&crate::actions::ToggleFullscreen, window, cx);
+        });
+        assert!(window.is_fullscreen());
+        app.update(cx, |view, cx| {
+            view.schedule_save_window_state(window, cx);
+        });
+        assert_eq!(app.read(cx).last_window_state, saved_before);
+    });
+
+    // Toggling again exits fullscreen cleanly.
+    cx.update(|window, cx| {
+        app.update(cx, |view, cx| {
+            view.toggle_fullscreen(&crate::actions::ToggleFullscreen, window, cx);
+        });
+        assert!(!window.is_fullscreen());
+    });
+}

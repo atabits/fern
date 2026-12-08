@@ -130,7 +130,7 @@ impl TodoView {
     }
 
     pub(super) fn select_all_visible(&mut self, _: &SelectAllTasks, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.view, View::Summary) || self.is_current_view_archived_list() {
+        if self.blocks_task_list_shortcuts(window, cx) || matches!(self.view, View::Summary) || self.is_current_view_archived_list() {
             return;
         }
         window.focus(&self.list_focus, cx);
@@ -197,8 +197,8 @@ impl TodoView {
         cx.notify();
     }
 
-    pub(super) fn toggle_in_progress_selected(&mut self, _: &ToggleInProgress, _: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() || self.view == View::Trash {
+    pub(super) fn toggle_in_progress_selected(&mut self, _: &ToggleInProgress, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocks_task_list_shortcuts(window, cx) || self.view == View::Trash {
             return;
         }
         let ids: Vec<Id> = self

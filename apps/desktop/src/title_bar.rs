@@ -186,13 +186,13 @@ impl Render for TitleBar {
         h_flex()
             .id("title-bar")
             .debug_selector(|| "title-bar".to_owned())
-            .window_control_area(WindowControlArea::Drag)
+            .when(!fullscreen, |bar| bar.window_control_area(WindowControlArea::Drag))
             .absolute()
             .top_0()
             .left_0()
             .right_0()
             .h(strip_height)
-            .when(!windows, |bar| {
+            .when(!windows && !fullscreen, |bar| {
                 bar.on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.should_move = true))
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.should_move = false))
                     .on_mouse_down_out(cx.listener(|this, _, _, _| this.should_move = false))

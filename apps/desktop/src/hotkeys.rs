@@ -59,9 +59,10 @@ pub enum Hotkey {
     ShowHide = 1,
     FocusMini = 2,
     PinWindow = 3,
+    NewBlankNote = 4,
 }
 
-pub const COUNT: usize = 4;
+pub const COUNT: usize = 5;
 
 impl Hotkey {
     pub const ALL: [Self; COUNT] = [
@@ -69,6 +70,7 @@ impl Hotkey {
         Self::ShowHide,
         Self::FocusMini,
         Self::PinWindow,
+        Self::NewBlankNote,
     ];
 
     pub const fn index(self) -> usize {
@@ -91,6 +93,7 @@ impl Hotkey {
             Self::ShowHide => "hotkey_show_hide",
             Self::FocusMini => "hotkey_focus_mini",
             Self::PinWindow => "hotkey_pin_window",
+            Self::NewBlankNote => "hotkey_new_blank_note",
         }
     }
 
@@ -100,6 +103,7 @@ impl Hotkey {
             Self::ShowHide => "ctrl-shift-e",
             Self::FocusMini => "off",
             Self::PinWindow => "off",
+            Self::NewBlankNote => "off",
         }
     }
 
@@ -109,6 +113,7 @@ impl Hotkey {
             Self::ShowHide => strings.global_show_hide,
             Self::FocusMini => strings.global_focus_mini,
             Self::PinWindow => strings.global_pin_window,
+            Self::NewBlankNote => strings.global_new_blank_note,
         }
     }
 }
@@ -438,6 +443,14 @@ pub fn init(window: WindowHandle<AppView>, store: Rc<Store>, cx: &mut App) {
                     });
                     Ok(())
                 }
+                Event::Pressed(Hotkey::NewBlankNote) => {
+                    cx.update(|cx| {
+                        if let Some(store) = cx.try_global::<GlobalHotkeys>().map(|g| g.store.clone()) {
+                            crate::sticky_note::open_blank_note(store, cx);
+                        }
+                    });
+                    Ok(())
+                }
                 Event::Registered => {
                     cx.update(|cx| cx.refresh_windows());
                     Ok(())
@@ -470,6 +483,8 @@ mod tests {
         assert_eq!(Hotkey::ShowHide.default_setting(), "ctrl-shift-e");
         assert_eq!(Hotkey::FocusMini.default_setting(), "off");
         assert_eq!(Hotkey::PinWindow.default_setting(), "off");
+        assert_eq!(Hotkey::NewBlankNote.default_setting(), "off");
+        assert_eq!(Hotkey::NewBlankNote.setting_key(), "hotkey_new_blank_note");
         assert!(Binding::parse(Hotkey::QuickAdd.default_setting()).is_some());
         assert!(Binding::parse(Hotkey::ShowHide.default_setting()).is_some());
     }

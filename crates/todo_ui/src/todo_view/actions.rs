@@ -137,16 +137,64 @@ impl TodoView {
         }
     }
 
-    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+    /// Whether any text input in this view (inline task/section edit, Kanban column add/quick-add,
+    /// quick-add bar, search bar, timeline timezone search, or details/card inputs) is active.
+    pub(super) fn is_editing_text(&self, window: &Window, cx: &App) -> bool {
+        if self.title_edit.is_some()
+            || self.section_rename.is_some()
+            || self.new_section.is_some()
+        {
+            return true;
+        }
+        if self
+            .kanban
+            .column_add
+            .as_ref()
+            .is_some_and(|(_, _, input)| input.focus_handle(cx).is_focused(window))
+        {
+            return true;
+        }
+        if self
+            .kanban
+            .quick_adds
+            .values()
+            .any(|(_, input)| input.focus_handle(cx).is_focused(window))
+        {
+            return true;
+        }
+        if self.quick_add.input.focus_handle(cx).is_focused(window)
+            || self.quick_add.tag_input.focus_handle(cx).is_focused(window)
+            || self.search_input.focus_handle(cx).is_focused(window)
+            || self.timeline.tz_input.focus_handle(cx).is_focused(window)
+        {
+            return true;
+        }
+        self.card_detail.read(cx).has_focused_input(window, cx)
+            || self.detail.read(cx).has_focused_input(window, cx)
+    }
+
+    /// Whether keyboard shortcuts bound to `TaskList` must be suppressed because the user is typing
+    /// in a text field or interacting inside the Kanban card details popover.
+    pub(super) fn blocks_task_list_shortcuts(&self, window: &Window, cx: &App) -> bool {
+        self.is_editing_text(window, cx) || self.card_focus.contains_focused(window, cx)
+    }
+
+    fn select_next(&mut self, _: &SelectNext, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocks_task_list_shortcuts(window, cx) {
+            return;
+        }
         self.move_selection(1, cx);
     }
 
-    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+    fn select_previous(&mut self, _: &SelectPrevious, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocks_task_list_shortcuts(window, cx) {
+            return;
+        }
         self.move_selection(-1, cx);
     }
 
-    fn toggle_selected(&mut self, _: &ToggleComplete, _: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() || self.view == View::Trash {
+    fn toggle_selected(&mut self, _: &ToggleComplete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocks_task_list_shortcuts(window, cx) || self.view == View::Trash {
             return;
         }
         if self.is_multi_selecting() {
@@ -183,11 +231,13 @@ impl TodoView {
         let result = change(&self.store, &task);
         self.check(result);
         self.reload(cx);
-        self.select_in_current_layout(task.id, cx);
+        if self.tasks.iter().any(|t| t.id == task.id) {
+            self.select_in_current_layout(task.id, cx);
+        }
     }
 
-    fn pin_selected(&mut self, _: &PinTask, _: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() || self.view == View::Trash {
+    fn pin_selected(&mut self, _: &PinTask, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocks_task_list_shortcuts(window, cx) || self.view == View::Trash {
             return;
         }
         if self.is_multi_selecting() {
@@ -203,8 +253,8 @@ impl TodoView {
         self.edit_selected(cx, |store, task| store.set_pinned(task.id, task.pinned_at.is_none()));
     }
 
-    fn date_selected(&mut self, _: &SetDate, _: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() || self.view == View::Trash {
+    fn date_selected(&mut self, _: &SetDate, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocks_task_list_shortcuts(window, cx) || self.view == View::Trash {
             return;
         }
         if let Some(id) = self.active_task_id()
@@ -249,10 +299,10 @@ impl TodoView {
         self.edit_selected(cx, move |store, task| store.set_priority(task.id, priority));
     }
 
-    fn delete_selected(&mut self, _: &DeleteTask, _: &mut Window, cx: &mut Context<Self>) {
+    fn delete_selected(&mut self, _: &DeleteTask, window: &mut Window, cx: &mut Context<Self>) {
         // As in the original: Trash and read-only (archived-list) tasks cannot be deleted with
         // the keyboard shortcut; Trash requires explicit "Delete forever" with confirmation.
-        if self.title_edit.is_some() || self.view == View::Trash {
+        if self.blocks_task_list_shortcuts(window, cx) || self.view == View::Trash {
             return;
         }
         if self.is_multi_selecting() {
@@ -402,21 +452,61 @@ impl TodoView {
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
             .on_action(cx.listener(Self::select_all_visible))
-            .on_action(cx.listener(|this, _: &ExtendSelectionNext, _, cx| this.extend_selection(1, cx)))
-            .on_action(cx.listener(|this, _: &ExtendSelectionPrevious, _, cx| this.extend_selection(-1, cx)))
+            .on_action(cx.listener(|this, _: &ExtendSelectionNext, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) {
+                    this.extend_selection(1, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ExtendSelectionPrevious, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) {
+                    this.extend_selection(-1, cx);
+                }
+            }))
             .on_action(cx.listener(Self::toggle_selected))
             .on_action(cx.listener(Self::toggle_in_progress_selected))
             .on_action(cx.listener(Self::delete_selected))
             .on_action(cx.listener(Self::pin_selected))
             .on_action(cx.listener(Self::date_selected))
-            .on_action(cx.listener(|this, _: &ClearDate, _, cx| this.set_selected_due(None, cx)))
-            .on_action(cx.listener(|this, _: &SetToday, _, cx| this.set_selected_due(Some(0), cx)))
-            .on_action(cx.listener(|this, _: &SetTomorrow, _, cx| this.set_selected_due(Some(1), cx)))
-            .on_action(cx.listener(|this, _: &SetNextWeek, _, cx| this.set_selected_due(Some(7), cx)))
-            .on_action(cx.listener(|this, _: &PriorityNone, _, cx| this.set_selected_priority(Priority::None, cx)))
-            .on_action(cx.listener(|this, _: &PriorityLow, _, cx| this.set_selected_priority(Priority::Low, cx)))
-            .on_action(cx.listener(|this, _: &PriorityMedium, _, cx| this.set_selected_priority(Priority::Medium, cx)))
-            .on_action(cx.listener(|this, _: &PriorityHigh, _, cx| this.set_selected_priority(Priority::High, cx)))
+            .on_action(cx.listener(|this, _: &ClearDate, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) {
+                    this.set_selected_due(None, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SetToday, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) {
+                    this.set_selected_due(Some(0), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SetTomorrow, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) {
+                    this.set_selected_due(Some(1), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SetNextWeek, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) {
+                    this.set_selected_due(Some(7), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PriorityNone, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) {
+                    this.set_selected_priority(Priority::None, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PriorityLow, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) {
+                    this.set_selected_priority(Priority::Low, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PriorityMedium, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) {
+                    this.set_selected_priority(Priority::Medium, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PriorityHigh, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) {
+                    this.set_selected_priority(Priority::High, cx);
+                }
+            }))
             .on_action(cx.listener(Self::toggle_all_groups))
             .on_action(cx.listener(Self::toggle_all_subtasks))
             .on_action(cx.listener(Self::add_subtask_selected))
@@ -424,23 +514,31 @@ impl TodoView {
             .on_action(cx.listener(Self::indent_active_project))
             .on_action(cx.listener(Self::outdent_active_project))
             .on_action(cx.listener(Self::new_subproject_action))
-            .on_action(cx.listener(|this, _: &ViewList, _, cx| {
-                if this.title_edit.is_none() {
+            .on_action(cx.listener(|this, _: &ViewList, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) {
                     this.set_layout(false, false, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ViewKanban, _, cx| {
-                if this.title_edit.is_none() && this.supports_board_layouts() {
+            .on_action(cx.listener(|this, _: &ViewKanban, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) && this.supports_board_layouts() {
                     this.set_layout(true, false, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ViewTimeline, _, cx| {
-                if this.title_edit.is_none() && this.supports_board_layouts() {
+            .on_action(cx.listener(|this, _: &ViewTimeline, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) && this.supports_board_layouts() {
                     this.set_layout(false, true, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &crate::actions::Undo, _, cx| this.apply_undo(cx)))
-            .on_action(cx.listener(|this, _: &crate::actions::Redo, _, cx| this.apply_redo(cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::Undo, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) {
+                    this.apply_undo(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &crate::actions::Redo, window, cx| {
+                if !this.blocks_task_list_shortcuts(window, cx) {
+                    this.apply_redo(cx);
+                }
+            }))
     }
 
     pub(super) fn target_project_id(&self) -> Option<Id> {
@@ -516,8 +614,8 @@ impl TodoView {
         }
     }
 
-    fn indent_active_project(&mut self, _: &IndentProject, _: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() {
+    fn indent_active_project(&mut self, _: &IndentProject, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocks_task_list_shortcuts(window, cx) {
             return;
         }
         if let Some(id) = self.target_project_id() {
@@ -525,8 +623,8 @@ impl TodoView {
         }
     }
 
-    fn outdent_active_project(&mut self, _: &OutdentProject, _: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() {
+    fn outdent_active_project(&mut self, _: &OutdentProject, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocks_task_list_shortcuts(window, cx) {
             return;
         }
         if let Some(id) = self.target_project_id() {
@@ -535,7 +633,7 @@ impl TodoView {
     }
 
     fn new_subproject_action(&mut self, _: &NewSubproject, window: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() {
+        if self.blocks_task_list_shortcuts(window, cx) {
             return;
         }
         let parent = self.target_project_id().filter(|id| !self.is_list_archived(*id));
@@ -683,8 +781,27 @@ impl TodoView {
             let timer = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(crate::completion_mark::SETTLE_DURATION).await;
                 this.update(cx, |this, cx| {
-                    this.completing.remove(&id);
+                    let prev_visible = if this.selected == Some(id)
+                        && !matches!(this.view, View::Summary)
+                        && !this.uses_board_layout()
+                        && !this.uses_popup_details()
+                    {
+                        this.visible_task_ids(i18n::t(cx), cx)
+                    } else {
+                        Vec::new()
+                    };
+                    let removed = this.completing.remove(&id).is_some();
                     this.invalidate_rows();
+                    if removed
+                        && this.selected == Some(id)
+                        && !this.tasks.iter().any(|t| t.id == id)
+                        && this.store.task(id).ok().flatten().is_none_or(|t| !t.is_completed())
+                    {
+                        let next = this.fallback_selection_after_leave(id, &prev_visible, cx);
+                        this.selected = next.as_ref().map(|t| t.id);
+                        this.selection_anchor = this.selected;
+                        this.detail.update(cx, |detail, cx| detail.refresh(next, cx));
+                    }
                     cx.notify();
                 }).ok();
             });
@@ -854,8 +971,8 @@ impl TodoView {
         !matches!(self.view, View::Trash | View::Completed | View::WontDo | View::Search(_))
     }
 
-    fn toggle_all_groups(&mut self, _: &ToggleAllGroups, _: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() {
+    fn toggle_all_groups(&mut self, _: &ToggleAllGroups, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocks_task_list_shortcuts(window, cx) {
             return;
         }
         let strings = i18n::t(cx);
@@ -906,8 +1023,8 @@ impl TodoView {
         cx.notify();
     }
 
-    fn open_selected_as_sticky(&mut self, _: &OpenAsSticky, _: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() || matches!(self.view, View::Trash) {
+    fn open_selected_as_sticky(&mut self, _: &OpenAsSticky, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocks_task_list_shortcuts(window, cx) || matches!(self.view, View::Trash) {
             return;
         }
         if let Some(id) = self.selected {
@@ -918,15 +1035,15 @@ impl TodoView {
         }
     }
 
-    fn toggle_all_subtasks(&mut self, _: &ToggleAllSubtasks, _: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() {
+    fn toggle_all_subtasks(&mut self, _: &ToggleAllSubtasks, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocks_task_list_shortcuts(window, cx) {
             return;
         }
         self.toggle_all_subtasks_now(cx);
     }
 
     fn add_subtask_selected(&mut self, _: &AddSubtask, window: &mut Window, cx: &mut Context<Self>) {
-        if self.title_edit.is_some() || self.view == View::Trash {
+        if self.blocks_task_list_shortcuts(window, cx) || self.view == View::Trash {
             return;
         }
         if let Some(id) = self.selected {

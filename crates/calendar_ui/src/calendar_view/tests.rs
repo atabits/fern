@@ -2237,3 +2237,166 @@ fn spanning_bar_interactions_click_checkbox_drag_drop_and_resize(cx: &mut TestAp
     assert_eq!(shifted.due_date, Some(wed));
     assert_eq!(shifted.end_date, Some(sat));
 }
+
+#[gpui::test]
+fn day_and_week_views_drag_tasks_to_specific_hours_and_back_to_all_day(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let day = NaiveDate::from_ymd_opt(2026, 12, 2).unwrap();
+    let next_day = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+    let t09 = NaiveTime::from_hms_opt(9, 0, 0).unwrap();
+    let t10 = NaiveTime::from_hms_opt(10, 0, 0).unwrap();
+    let t11_30 = NaiveTime::from_hms_opt(11, 30, 0).unwrap();
+    let t14 = NaiveTime::from_hms_opt(14, 0, 0).unwrap();
+    let t15_30 = NaiveTime::from_hms_opt(15, 30, 0).unwrap();
+    let t16 = NaiveTime::from_hms_opt(16, 0, 0).unwrap();
+
+    let all_day = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "All-day errand".into(),
+                due_date: Some(day),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    let timed = store
+        .create_task(
+            fern_core::TaskDraft {
+                title: "Timed block".into(),
+                due_date: Some(day),
+                due_time: Some(t10),
+                end_time: Some(t11_30),
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+    let undated = store.add_task("Arrange me").unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(crate::i18n::CurrentLocale(crate::i18n::Locale::En));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut cal = CalendarView::new(store.clone(), window, cx);
+        cal.anchor = day;
+        cal.set_mode(CalendarMode::Day, cx);
+        cal.arrange = Some(0);
+        cal
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    let modifiers = Modifiers::default();
+    let day_col_sel: &'static str = format!("week-day-{day}").leak();
+    let all_day_sel: &'static str = format!("week-allday-{day}").leak();
+    let all_day_task_sel: &'static str = format!("calendar-task-{}", all_day.id).leak();
+    let timed_task_sel: &'static str = format!("calendar-task-{}", timed.id).leak();
+    let undated_task_sel: &'static str = format!("calendar-task-{}", undated.id).leak();
+
+    // 1. Day view: drag all-day task onto 09:00 slot.
+    let col_bounds = cx.debug_bounds(day_col_sel).expect("Day timed column");
+    let grab = cx.debug_bounds(all_day_task_sel).expect("All-day task bar").center();
+    let drop_09 = point(col_bounds.center().x, col_bounds.top() + px(week_axis::offset(t09)));
+    cx.simulate_mouse_move(grab, None, modifiers);
+    cx.simulate_mouse_down(grab, MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(point(grab.x + px(8.), grab.y), Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_move(drop_09, Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_up(drop_09, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+
+    let updated_all_day = store.task(all_day.id).unwrap().unwrap();
+    assert_eq!(updated_all_day.due_date, Some(day));
+    assert_eq!(updated_all_day.due_time, Some(t09));
+
+    // 2. Day view: drag 90-minute timed block (10:00-11:30) down to 14:00 (preserves 90-min duration -> 15:30).
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let col_bounds = cx.debug_bounds(day_col_sel).expect("Day timed column");
+    let grab = cx.debug_bounds(timed_task_sel).expect("Timed task bar").center();
+    let drop_14 = point(col_bounds.center().x, col_bounds.top() + px(week_axis::offset(t14)));
+    cx.simulate_mouse_move(grab, None, modifiers);
+    cx.simulate_mouse_down(grab, MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(point(grab.x, grab.y + px(8.)), Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_move(drop_14, Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_up(drop_14, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+
+    let updated_timed = store.task(timed.id).unwrap().unwrap();
+    assert_eq!(updated_timed.due_date, Some(day));
+    assert_eq!(updated_timed.due_time, Some(t14));
+    assert_eq!(updated_timed.end_time, Some(t15_30));
+
+    // 3. Day view: drag undated task from Arrange panel directly onto 16:00 slot.
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let col_bounds = cx.debug_bounds(day_col_sel).expect("Day timed column");
+    let grab = cx.debug_bounds(undated_task_sel).expect("Arrange undated task bar").center();
+    let drop_16 = point(col_bounds.center().x, col_bounds.top() + px(week_axis::offset(t16)));
+    cx.simulate_mouse_move(grab, None, modifiers);
+    cx.simulate_mouse_down(grab, MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(point(grab.x - px(8.), grab.y), Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_move(drop_16, Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_up(drop_16, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+
+    let updated_undated = store.task(undated.id).unwrap().unwrap();
+    assert_eq!(updated_undated.due_date, Some(day));
+    assert_eq!(updated_undated.due_time, Some(t16));
+
+    // 4. Day view: drag a timed task back up to the all-day strip clears its time.
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let all_day_bounds = cx.debug_bounds(all_day_sel).expect("Day all-day strip");
+    let grab = cx.debug_bounds(all_day_task_sel).expect("Scheduled task bar at 09:00").center();
+    let drop_all_day = all_day_bounds.center();
+    cx.simulate_mouse_move(grab, None, modifiers);
+    cx.simulate_mouse_down(grab, MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(point(grab.x, grab.y - px(8.)), Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_move(drop_all_day, Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_up(drop_all_day, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+
+    let back_to_all_day = store.task(all_day.id).unwrap().unwrap();
+    assert_eq!(back_to_all_day.due_date, Some(day));
+    assert_eq!(back_to_all_day.due_time, None);
+
+    // 5. Week view: drag the 90-minute timed block to the next day at 10:00 (shifts date + time, preserves 90-min end).
+    cx.update(|_, cx| {
+        view.update(cx, |cal, cx| {
+            cal.arrange = None;
+            cal.set_mode(CalendarMode::Week, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    let next_col_sel: &'static str = format!("week-day-{next_day}").leak();
+    let next_col = cx.debug_bounds(next_col_sel).expect("Next day timed column");
+    let grab = cx.debug_bounds(timed_task_sel).expect("Timed task bar in Week view").center();
+    let drop_next_10 = point(next_col.center().x, next_col.top() + px(week_axis::offset(t10)));
+    cx.simulate_mouse_move(grab, None, modifiers);
+    cx.simulate_mouse_down(grab, MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(point(grab.x + px(8.), grab.y), Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_move(drop_next_10, Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_up(drop_next_10, MouseButton::Left, modifiers);
+    cx.run_until_parked();
+
+    let week_moved = store.task(timed.id).unwrap().unwrap();
+    assert_eq!(week_moved.due_date, Some(next_day));
+    assert_eq!(week_moved.due_time, Some(t10));
+    assert_eq!(week_moved.end_time, Some(t11_30));
+    cx.update(|_, cx| assert_eq!(view.read(cx).timed_drop_hover, None));
+}

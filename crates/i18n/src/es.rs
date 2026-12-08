@@ -367,9 +367,9 @@ pub const ES: Strings = Strings {
     reload_keymap: "Recargar atajos",
     keymap_errors: "Errores en keymap.json",
     shortcut_labels: [
-        // General (0..10)
+        // General (0..11)
         "Sincronizar ahora", "Cancelar", "Deshacer", "Rehacer", "Imprimir", "Imprimir detalles", "Menú de comandos y búsqueda",
-        "Atajos", "Minimizar ventana", "Salir",
+        "Atajos", "Minimizar ventana", "Alternar pantalla completa", "Salir",
         // New Task (10..17)
         "Añadir tarea", "Añadir subtarea", "Añadir subproyecto", "Contraer o expandir grupos", "Expandir / contraer todas las subtareas",
         "Siguiente tarea", "Tarea anterior",
@@ -508,6 +508,7 @@ pub const ES: Strings = Strings {
     global_show_hide: "Mostrar / Ocultar Fern",
     global_focus_mini: "Abrir / Cerrar ventana de enfoque",
     global_pin_window: "Fijar / Desfijar ventana",
+    global_new_blank_note: "Nueva nota en blanco",
     press_shortcut: "Pulsa las teclas…",
     shortcut_off: "Desactivado",
     shortcut_taken: "En uso por otra aplicación",
@@ -596,6 +597,9 @@ pub const ES: Strings = Strings {
     batch_management: "Gestión en lote",
     n_selected: "{n} seleccionados",
     select_all: "Seleccionar todo",
+    cut: "Cortar",
+    copy: "Copiar",
+    paste: "Pegar",
     batch_filters: ["Fecha", "Duración", "Estado de vínculo"],
     batch_dates: ["Todas", "Hoy", "Ayer", "Esta semana", "Semana pasada", "Este mes", "Mes pasado", "Personalizado"],
     batch_lengths: ["Todas", "Menos de 10 min", "Menos de 25 min", "Menos de 45 min", "Menos de 60 min", "Personalizado"],
@@ -615,6 +619,7 @@ pub const ES: Strings = Strings {
     tray_start_pomo: "Iniciar Pomo",
     tray_stopwatch: "Cronómetro",
     tray_always_on_top: "Mantener siempre visible",
+    fullscreen: "Pantalla completa",
     hide_dock_icon: "Ocultar icono del Dock",
     task_count_badge: "Contador en barra de menús y Dock",
     badge_count_off: "Desactivado",
@@ -976,6 +981,8 @@ pub const ES: Strings = Strings {
     days_left: "quedan {n}d",
     days_overdue: "{n}d de retraso",
     comment_tip: "Comentar",
+    edit_comment: "Editar comentario",
+    comment_time: "Hora del comentario",
     show_habits: "Mostrar hábitos",
     show_focus: "Mostrar registros de enfoque",
     countdown_fixed_hint: "Todas las cuentas regresivas usan el mismo color personalizado (se suaviza ligeramente para mantener la legibilidad).",

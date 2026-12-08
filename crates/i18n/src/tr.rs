@@ -367,9 +367,9 @@ pub const TR: Strings = Strings {
     reload_keymap: "Kısayolları yeniden yükle",
     keymap_errors: "keymap.json hataları",
     shortcut_labels: [
-        // General (0..10)
+        // General (0..11)
         "Şimdi eşitle", "İptal", "Geri Al", "Yinele", "Yazdır", "Ayrıntıları yazdır", "Komut menüsü ve arama",
-        "Kısayollar", "Pencereyi küçült", "Çık",
+        "Kısayollar", "Pencereyi küçült", "Tam ekranı aç / kapat", "Çık",
         // New Task (10..17)
         "Görev ekle", "Alt görev ekle", "Alt proje ekle", "Tüm grupları aç/kapat", "Tüm alt görevleri genişlet / daralt",
         "Sonraki görev", "Önceki görev",
@@ -508,6 +508,7 @@ pub const TR: Strings = Strings {
     global_show_hide: "Fern'i Göster / Gizle",
     global_focus_mini: "Odak Penceresini Aç / Kapat",
     global_pin_window: "Pencereyi Sabitle / Kaldır",
+    global_new_blank_note: "Yeni Boş Not",
     press_shortcut: "Tuşlara basın…",
     shortcut_off: "Kapalı",
     shortcut_taken: "Başka bir uygulama tarafından kullanılıyor",
@@ -596,6 +597,9 @@ pub const TR: Strings = Strings {
     batch_management: "Toplu Yönetim",
     n_selected: "{n} Seçili",
     select_all: "Tümünü Seç",
+    cut: "Kes",
+    copy: "Kopyala",
+    paste: "Yapıştır",
     batch_filters: ["Tarih", "Süre", "Bağlantı Durumu"],
     batch_dates: ["Tümü", "Bugün", "Dün", "Bu Hafta", "Geçen Hafta", "Bu Ay", "Geçen Ay", "Özel"],
     batch_lengths: ["Tümü", "10 Dakikadan Az", "25 Dakikadan Az", "45 Dakikadan Az", "60 Dakikadan Az", "Özel"],
@@ -615,6 +619,7 @@ pub const TR: Strings = Strings {
     tray_start_pomo: "Pomo Başlat",
     tray_stopwatch: "Kronometre",
     tray_always_on_top: "Her Zaman Üstte Tut",
+    fullscreen: "Tam Ekran",
     hide_dock_icon: "Dock simgesini gizle",
     task_count_badge: "Menü çubuğu ve Dock sayacı",
     badge_count_off: "Kapalı",
@@ -976,6 +981,8 @@ pub const TR: Strings = Strings {
     days_left: "{n}g kaldı",
     days_overdue: "{n}g gecikti",
     comment_tip: "Yorum",
+    edit_comment: "Yorumu Düzenle",
+    comment_time: "Yorum Zamanı",
     show_habits: "Alışkanlıkları Göster",
     show_focus: "Odak Kayıtlarını Göster",
     countdown_fixed_hint: "Tüm geri sayımlar aynı özel rengi kullanır (metin okunabilirliği için renkler hafifçe yumuşatılır).",

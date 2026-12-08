@@ -21,7 +21,7 @@ use crate::due_picker::DueMenu;
 use crate::due_picker::DueTab;
 use crate::i18n::{self, CurrentLocale, Strings};
 use crate::markdown_toolbar::ToolbarAction;
-use crate::text_input::{Cancelled, Changed, Mode, Submitted, TextInput};
+use crate::text_input::{Cancelled, Changed, FilesPasted, ImagePasted, Mode, Submitted, TextInput};
 
 mod comments_attachments;
 mod draft;
@@ -111,6 +111,7 @@ pub struct TaskDetail {
     comment_input: Entity<TextInput>,
     comment_open: bool,
     comment_emoji: bool,
+    editing_comment: Option<CommentEditState>,
     /// The bottom bar's "A": the Markdown toolbar for the description, and its headings menu.
     format_bar: bool,
     format_headings: bool,
@@ -164,6 +165,18 @@ pub struct TaskDetail {
     pending_text_edits: Option<PendingTextEdits>,
     pending_text_timer: Option<gpui::Task<()>>,
     _session_subscriptions: Vec<Subscription>,
+}
+
+pub(super) struct CommentEditState {
+    pub(super) id: Id,
+    pub(super) input: Entity<TextInput>,
+    pub(super) date: NaiveDate,
+    pub(super) time: NaiveTime,
+    pub(super) month: NaiveDate,
+    pub(super) time_input: Entity<TextInput>,
+    pub(super) picker_open: bool,
+    pub(super) time_open: bool,
+    pub(super) _subscriptions: Vec<Subscription>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -235,8 +248,17 @@ impl EventEmitter<RequestDeleteForever> for TaskDetail {}
 impl TaskDetail {
     pub fn new(store: Rc<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let strings = i18n::t(cx);
-        let title = cx.new(|cx| TextInput::new(Mode::Wrapped, strings.untitled, cx).without_cancel().with_title_links());
-        let notes = cx.new(|cx| TextInput::new(Mode::MultiLine, strings.notes_placeholder, cx).without_cancel());
+        let title = cx.new(|cx| {
+            TextInput::new(Mode::Wrapped, strings.untitled, cx)
+                .without_cancel()
+                .with_title_links()
+                .intercept_image_paste()
+        });
+        let notes = cx.new(|cx| {
+            TextInput::new(Mode::MultiLine, strings.notes_placeholder, cx)
+                .without_cancel()
+                .intercept_image_paste()
+        });
         let tag_input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.type_in_tag, cx).without_cancel());
         let new_item = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.add_item, cx).without_cancel());
         let subtask_input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.add_subtask, cx).without_cancel());
@@ -308,10 +330,14 @@ impl TaskDetail {
                     input.update(cx, |input, cx| input.set_placeholder(strings.section_search, cx));
                 }
                 this.comment_input.update(cx, |input, cx| input.set_placeholder(strings.write_comment, cx));
+                if let Some(editing) = &this.editing_comment {
+                    editing.input.update(cx, |input, cx| input.set_placeholder(strings.write_comment, cx));
+                    editing.time_input.update(cx, |input, cx| input.set_placeholder(strings.time_placeholder, cx));
+                }
             }),
         ];
 
-        let mut editor_window = EditorWindow::new(&title, &new_item, &subtask_input, &comment_input, window, cx);
+        let mut editor_window = EditorWindow::new(&title, &notes, &new_item, &subtask_input, &comment_input, window, cx);
         editor_window.inline_popup = Some(PopupWindow::new(cx.weak_entity(), &tag_input, &time_input, window, cx));
         Self {
             session: TaskDetailSession::new(store),
@@ -320,6 +346,7 @@ impl TaskDetail {
             comment_input,
             comment_open: false,
             comment_emoji: false,
+            editing_comment: None,
             format_bar: false,
             format_headings: false,
             copied_feedback: false,
@@ -420,6 +447,22 @@ impl TaskDetail {
         .into_iter()
         .any(|input| input.focus_handle(cx) == *focus)
             || self.checklist.iter().any(|row| row.input.focus_handle(cx) == *focus)
+            || self.editing_comment.as_ref().is_some_and(|edit| {
+                edit.input.focus_handle(cx) == *focus || edit.time_input.focus_handle(cx) == *focus
+            })
+    }
+
+    /// Whether any text input inside this details panel or its popups currently holds focus.
+    pub fn has_focused_input(&self, window: &Window, cx: &App) -> bool {
+        let Some(focused) = window.focused(cx) else {
+            return false;
+        };
+        self.is_editor_focus(&focused, cx)
+            || self.tag_input.focus_handle(cx) == focused
+            || self.time_input.focus_handle(cx) == focused
+            || self.tz_input.as_ref().is_some_and(|i| i.focus_handle(cx) == focused)
+            || self.link_search.as_ref().is_some_and(|i| i.focus_handle(cx) == focused)
+            || self.list_search.as_ref().is_some_and(|i| i.focus_handle(cx) == focused)
     }
 
     pub fn task_id(&self) -> Option<Id> {
@@ -428,6 +471,10 @@ impl TaskDetail {
 
     pub fn task_title(&self) -> Option<&str> {
         self.session.task.as_ref().map(|task| task.title.as_str())
+    }
+
+    pub fn focus_title(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.title.focus_handle(cx), cx);
     }
 
     pub fn set_lists(&mut self, lists: Vec<List>) {
@@ -464,6 +511,7 @@ impl TaskDetail {
             self.format_headings = false;
             self.comment_open = false;
             self.comment_emoji = false;
+            self.editing_comment = None;
             self.subtask_open = false;
             self.session.popup = None;
             self.session.tag_draft = None;
@@ -508,6 +556,7 @@ impl TaskDetail {
         self.comment_input.update(cx, |input, cx| input.set_text("", cx));
         self.comment_open = false;
         self.comment_emoji = false;
+        self.editing_comment = None;
         self.format_headings = false;
         self.focus_submenu = false;
         self.copied_feedback = false;
@@ -549,6 +598,11 @@ impl TaskDetail {
             && !self.session.comments.iter().any(|comment| comment.id == *id)
         {
             self.clear_pending_delete();
+        }
+        if let Some(edit) = &self.editing_comment
+            && !self.session.comments.iter().any(|comment| comment.id == edit.id)
+        {
+            self.editing_comment = None;
         }
     }
 
@@ -757,6 +811,108 @@ impl TaskDetail {
             .ok();
         })
         .detach();
+    }
+
+    pub(super) fn attach_pasted_image(
+        &mut self,
+        image: gpui::Image,
+        insert_markdown: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_read_only() {
+            return;
+        }
+        let Some(task) = self.session.task.as_ref().filter(|t| !t.is_deleted()).map(|t| t.id) else {
+            return;
+        };
+        self.session.attachment_errors.clear();
+        cx.notify();
+        let Some(dir) = self.session.attachments_dir.clone() else {
+            desktop_common::logging::log_error("task_detail", "failed to locate the attachment folder");
+            return;
+        };
+        let ext = pasted_image_extension(image.format());
+        let file_name = format!("pasted-image-{}.{ext}", Local::now().format("%Y%m%d-%H%M%S"));
+        let bytes = image.bytes().to_vec();
+        let staging_dir = dir.clone();
+        let is_draft = if self.task_id() == Some(task)
+            && let Some(draft) = self.session.draft.as_mut()
+        {
+            draft.pending_attachments += 1;
+            true
+        } else {
+            false
+        };
+        let bg_name = file_name.clone();
+        let prepared_task = cx.background_spawn(async move {
+            PreparedAttachment::from_bytes(task, &bg_name, &bytes, &staging_dir)
+        });
+        let entity = cx.weak_entity();
+        window
+            .spawn(cx, async move |cx| {
+                let prepared = prepared_task.await;
+                let _ = entity.update_in(cx, |this, window, cx| {
+                    if is_draft {
+                        if this.task_id() != Some(task) {
+                            return;
+                        }
+                        let Some(draft) = this.session.draft.as_mut() else {
+                            return;
+                        };
+                        draft.pending_attachments = draft.pending_attachments.saturating_sub(1);
+                    }
+                    let strings = i18n::t(cx);
+                    let saved = prepared.and_then(|copy| {
+                        let meta = copy.metadata().clone();
+                        if is_draft {
+                            if let Some(draft) = this.session.draft.as_mut() {
+                                draft.attachments.push(copy);
+                            }
+                            Ok((meta, false))
+                        } else {
+                            this.session.store.save_attachment(copy, &dir).map(|_| (meta, true))
+                        }
+                    });
+                    match saved {
+                        Ok((attachment, saved_to_store)) => {
+                            this.sync_attachments();
+                            if insert_markdown && this.task_id() == Some(task) {
+                                let alt = attachment.name.clone();
+                                let target = attachment.storage_name();
+                                this.notes.update(cx, |input, cx| {
+                                    let (next, sel) = insert_markdown_image_line(
+                                        input.text(),
+                                        input.selection(),
+                                        &alt,
+                                        &target,
+                                    );
+                                    input.edit(next, sel, window, cx);
+                                });
+                            }
+                            if saved_to_store {
+                                cx.emit(TaskUpdated);
+                            }
+                        }
+                        Err(err) => {
+                            desktop_common::logging::log_error(
+                                "task_detail",
+                                format!("failed to attach pasted image {file_name}: {err:#}"),
+                            );
+                            if this.task_id() == Some(task) {
+                                this.session.attachment_errors.push(
+                                    strings
+                                        .attachment_failed
+                                        .replace("{file}", &file_name)
+                                        .replace("{error}", &crate::sync::attachment_error(&err, strings)),
+                                );
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
     }
 
     /// Changes from another window can edit the task's fields. Keep the caret for edits already in the inputs.
@@ -1215,6 +1371,10 @@ impl TaskDetail {
             let row_ink = tokens.map(|t| if row.item.completed { t.muted } else { t.ink });
             row.input.update(cx, |input, cx| input.set_ink_override(row_ink, muted, caret, cx));
         }
+        if let Some(edit) = &self.editing_comment {
+            edit.input.update(cx, |input, cx| input.set_ink_override(ink, muted, caret, cx));
+            edit.time_input.update(cx, |input, cx| input.set_ink_override(ink, muted, caret, cx));
+        }
     }
 
     pub fn set_sticky_style(&mut self, settings: crate::sticky_settings::StickySettings, cx: &mut Context<Self>) {
@@ -1244,6 +1404,55 @@ fn format_size(bytes: u64) -> String {
         1024..1_048_576 => format!("{} KB", bytes / 1024),
         _ => format!("{:.1} MB", bytes as f64 / 1_048_576.),
     }
+}
+
+fn pasted_image_extension(format: gpui::ImageFormat) -> &'static str {
+    match format {
+        gpui::ImageFormat::Png => "png",
+        gpui::ImageFormat::Jpeg => "jpg",
+        gpui::ImageFormat::Webp => "webp",
+        gpui::ImageFormat::Gif => "gif",
+        gpui::ImageFormat::Svg => "svg",
+        gpui::ImageFormat::Bmp => "bmp",
+        gpui::ImageFormat::Tiff => "tiff",
+        gpui::ImageFormat::Ico => "ico",
+        gpui::ImageFormat::Pnm => "pnm",
+    }
+}
+
+fn insert_markdown_image_line(
+    text: &str,
+    selection: std::ops::Range<usize>,
+    alt: &str,
+    target: &str,
+) -> (String, std::ops::Range<usize>) {
+    let mut start = selection.start.min(text.len());
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let mut end = selection.end.min(text.len()).max(start);
+    while end > start && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let before = &text[..start];
+    let after = &text[end..];
+    let prefix = if !before.is_empty() && !before.ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
+    let suffix = if !after.is_empty() && !after.starts_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
+    let snippet = format!("{prefix}![{alt}]({target}){suffix}");
+    let caret = start + snippet.len();
+    let mut out = String::with_capacity(before.len() + snippet.len() + after.len());
+    out.push_str(before);
+    out.push_str(&snippet);
+    out.push_str(after);
+    (out, caret..caret)
 }
 
 #[cfg(test)]

@@ -20,7 +20,9 @@
       "secondary-p": "fern::PrintList",
       "secondary-alt-p": "fern::PrintDetail",
       "secondary-/": "fern::ShowShortcuts",
-      "secondary-,": "fern::OpenSettings"
+      "secondary-,": "fern::OpenSettings",
+      "f11": "fern::ToggleFullscreen",
+      "ctrl-cmd-f": "fern::ToggleFullscreen"
     }
   },
   {
@@ -61,12 +63,7 @@
       "tab e": "task_list::ToggleAllSubtasks",
       "secondary-right": "task_list::IndentProject",
       "secondary-left": "task_list::OutdentProject",
-      "alt-shift-n": "task_list::NewSubproject"
-    }
-  },
-  {
-    "context": "TaskList",
-    "bindings": {
+      "alt-shift-n": "task_list::NewSubproject",
       "secondary-a": "task_list::SelectAllTasks",
       "shift-down": "task_list::ExtendSelectionNext",
       "shift-up": "task_list::ExtendSelectionPrevious",

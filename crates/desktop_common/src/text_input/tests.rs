@@ -663,3 +663,161 @@ fn read_only_blocks_edits_while_allowing_selection_and_copy(cx: &mut TestAppCont
         );
     });
 }
+
+#[gpui::test]
+fn right_click_context_menu_supports_cut_copy_paste_select_all_and_escape(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+    let (input, cx) = cx.add_window_view(|window, cx| {
+        let mut input = TextInput::new(Mode::SingleLine, "Type here", cx).without_cancel();
+        input.set_text("Hello world", cx);
+        window.focus(&input.focus_handle(cx), cx);
+        input
+    });
+    cx.simulate_resize(size(px(400.), px(260.)));
+    cx.run_until_parked();
+
+    // Right-clicking opens the edit context menu and Escape closes it even on `without_cancel()` inputs.
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.open_context_menu(point(px(20.), px(20.)), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("text-input-context-menu").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("text-input-context-menu").is_none());
+
+    // Select All + Copy via context menu.
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.open_context_menu(point(px(20.), px(20.)), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let select_all = cx.debug_bounds("text-input-menu-select-all").unwrap().center();
+    cx.simulate_click(select_all, gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(input.read(cx).selection(), 0..11));
+
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.open_context_menu(point(px(20.), px(20.)), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let copy_btn = cx.debug_bounds("text-input-menu-copy").unwrap().center();
+    cx.simulate_click(copy_btn, gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("Hello world")
+        );
+    });
+
+    // Cut removes the selected text, then Paste restores it.
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.open_context_menu(point(px(20.), px(20.)), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let cut_btn = cx.debug_bounds("text-input-menu-cut").unwrap().center();
+    cx.simulate_click(cut_btn, gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(input.read(cx).text(), ""));
+
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.open_context_menu(point(px(20.), px(20.)), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let paste_btn = cx.debug_bounds("text-input-menu-paste").unwrap().center();
+    cx.simulate_click(paste_btn, gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(input.read(cx).text(), "Hello world"));
+}
+
+#[gpui::test]
+fn paste_emits_image_and_files_when_opted_in(cx: &mut TestAppContext) {
+    struct Host {
+        input: Entity<TextInput>,
+        images: Vec<gpui::ImageFormat>,
+        files: Vec<PathBuf>,
+        _subs: [Subscription; 2],
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(self.input.clone())
+        }
+    }
+
+    cx.update(theme::init);
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let input = cx.new(|cx| TextInput::new(Mode::MultiLine, "Notes", cx).intercept_image_paste());
+        let sub_img = cx.subscribe(&input, |this: &mut Host, _, ImagePasted(img), _| {
+            this.images.push(img.format());
+        });
+        let sub_files = cx.subscribe(&input, |this: &mut Host, _, FilesPasted(paths), _| {
+            this.files.extend(paths.iter().cloned());
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        Host {
+            input,
+            images: Vec::new(),
+            files: Vec::new(),
+            _subs: [sub_img, sub_files],
+        }
+    });
+
+    // Clipboard image without text emits ImagePasted.
+    let img = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3, 4]);
+    cx.update(|window, cx| {
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::Image(img.clone())],
+        });
+        let input = host.read(cx).input.clone();
+        input.update(cx, |input, cx| input.paste(&Paste, window, cx));
+    });
+    cx.update(|_, cx| {
+        assert_eq!(host.read(cx).images, vec![gpui::ImageFormat::Png]);
+        assert!(host.read(cx).input.read(cx).text().is_empty());
+    });
+
+    // Clipboard external file paths without text emit FilesPasted.
+    let file_path = PathBuf::from("photo.png");
+    cx.update(|window, cx| {
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+                vec![file_path.clone()].into(),
+            ))],
+        });
+        let input = host.read(cx).input.clone();
+        input.update(cx, |input, cx| input.paste(&Paste, window, cx));
+    });
+    cx.update(|_, cx| {
+        assert_eq!(host.read(cx).files, vec![file_path]);
+    });
+
+    // Non-empty text still pastes as text even if an image entry is also present.
+    cx.update(|window, cx| {
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![
+                ClipboardEntry::String(gpui::ClipboardString::new("plain text".into())),
+                ClipboardEntry::Image(img),
+            ],
+        });
+        let input = host.read(cx).input.clone();
+        input.update(cx, |input, cx| input.paste(&Paste, window, cx));
+    });
+    cx.update(|_, cx| {
+        assert_eq!(host.read(cx).input.read(cx).text(), "plain text");
+        assert_eq!(host.read(cx).images.len(), 1);
+    });
+}

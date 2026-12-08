@@ -9,7 +9,7 @@ fn new_note(store: Rc<Store>, id: Id, window: &mut Window, cx: &mut Context<Stic
     let bounds = window.window_bounds().get_bounds();
     let note = NoteWindow::capture(id, false, bounds);
     let settings = StickySettings::current(&store, cx);
-    StickyNote::new(store, note, bounds, settings, window, cx)
+    StickyNote::new(store, note, bounds, settings, false, window, cx)
 }
 
 #[gpui::test]
@@ -743,4 +743,31 @@ fn pinned_note_palette_check_and_escape_dismiss_transients(cx: &mut TestAppConte
     palette_cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     cx.update(|_, cx| assert!(note.read(cx).palette.is_none()));
+}
+
+#[gpui::test]
+fn open_blank_note_creates_note_and_focuses_title(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let (id, handle) = cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        let id = open_blank_note(store.clone(), cx).expect("blank note created");
+        let handle = *cx.global::<OpenNotes>().0.last().expect("sticky note window opened");
+        (id, handle)
+    });
+    let task = store.task(id).unwrap().expect("note persisted in store");
+    assert_eq!(task.kind, fern_core::Kind::Note);
+    assert!(task.title.is_empty());
+    assert!(task.notes.is_empty());
+
+    let detail = cx.update(|cx| handle.read_with(cx, |note, _| note.detail.clone()).unwrap());
+    let mut note_cx = gpui::VisualTestContext::from_window(handle.into(), cx);
+    assert_eq!(note_cx.window_title().as_deref(), Some("Untitled"));
+    note_cx.update(|window, cx| {
+        let focused = window.focused(cx).expect("title input must be focused");
+        assert!(
+            detail.read(cx).is_editor_focus(&focused, cx),
+            "opening a blank note must focus its title editor"
+        );
+    });
 }

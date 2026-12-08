@@ -17,6 +17,7 @@ pub enum IpcCommand {
     QuickAdd,
     Toggle,
     FocusMini,
+    NewNote,
     DeepLink(String),
 }
 
@@ -28,6 +29,7 @@ impl IpcCommand {
             Self::QuickAdd => "quick-add\n".to_owned(),
             Self::Toggle => "toggle\n".to_owned(),
             Self::FocusMini => "focus-mini\n".to_owned(),
+            Self::NewNote => "new-note\n".to_owned(),
             Self::DeepLink(uri) => {
                 let sanitized: String = uri.chars().filter(|&c| c != '\n' && c != '\r').collect();
                 format!("link {sanitized}\n")
@@ -44,6 +46,8 @@ impl IpcCommand {
             Self::Toggle
         } else if trimmed == "focus-mini" {
             Self::FocusMini
+        } else if trimmed == "new-note" {
+            Self::NewNote
         } else if let Some(uri) = trimmed.strip_prefix("link ") {
             let uri = uri.trim();
             if uri.is_empty() {
@@ -449,6 +453,7 @@ mod tests {
             IpcCommand::QuickAdd,
             IpcCommand::Toggle,
             IpcCommand::FocusMini,
+            IpcCommand::NewNote,
             IpcCommand::DeepLink("fern://plugin/pomodoro/start?minutes=25".into()),
         ] {
             assert_eq!(IpcCommand::decode(&cmd.encode()), cmd);
@@ -504,6 +509,7 @@ mod tests {
             IpcCommand::QuickAdd,
             IpcCommand::Toggle,
             IpcCommand::FocusMini,
+            IpcCommand::NewNote,
             IpcCommand::DeepLink("fern://plugin/pomodoro/start?minutes=25".into()),
         ] {
             platform::write_pending_command(&dir, &cmd);

@@ -151,7 +151,13 @@ fn title_bar_height_for_platform(
                 px(32.)
             }
         }
-        TitleBarPlatform::Windows => px(32.),
+        TitleBarPlatform::Windows => {
+            if fullscreen && !has_actions {
+                px(8.)
+            } else {
+                px(32.)
+            }
+        }
     }
 }
 
@@ -186,8 +192,8 @@ pub fn title_bar_height_for(compact_linux: bool) -> Pixels {
 }
 
 /// The overlaid caption strip's height:
-/// - Windows & Linux CSD: 32 px for system caption buttons.
-/// - Linux SSD / fullscreen: collapses to 8 px unless update actions are visible.
+/// - Windows & Linux CSD (windowed): 32 px for system caption buttons.
+/// - Windows fullscreen / Linux SSD or fullscreen: collapses to 8 px unless update actions are visible.
 /// - macOS: 12 px windowed (8 px fullscreen) since macOS has no top-right window buttons,
 ///   expanding to 32 px only when update action buttons are visible.
 pub fn title_bar_height(window: &Window, cx: &App) -> Pixels {
@@ -432,7 +438,11 @@ mod tests {
     #[test]
     fn compact_header_height() {
         assert_eq!(title_bar_height_for_platform(TitleBarPlatform::Windows, false, false, false), px(32.));
-        assert_eq!(title_bar_height_for_platform(TitleBarPlatform::Windows, true, true, false), px(32.));
+        assert_eq!(title_bar_height_for_platform(TitleBarPlatform::Windows, true, false, false), px(32.));
+        assert_eq!(title_bar_height_for_platform(TitleBarPlatform::Windows, false, true, false), px(8.));
+        assert_eq!(header_inset_for_platform(TitleBarPlatform::Windows, false, true, false), px(0.));
+        assert_eq!(sidebar_top_inset_for_platform(TitleBarPlatform::Windows, false, true, false), px(8.));
+        assert_eq!(title_bar_height_for_platform(TitleBarPlatform::Windows, false, true, true), px(32.));
         assert_eq!(header_inset_for_platform(TitleBarPlatform::Windows, false, false, false), px(24.));
         assert_eq!(sidebar_top_inset_for_platform(TitleBarPlatform::Windows, false, false, false), px(32.));
 

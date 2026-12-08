@@ -3,15 +3,17 @@
 //! multi-line mode.
 
 use std::ops::Range;
+use std::path::PathBuf;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, Entity, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, SharedString, Subscription, UTF16Selection, Window, actions, div, point, prelude::*,
-    px,
+    App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, Entity, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, Image, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Point, SharedString, Subscription, UTF16Selection, Window, actions,
+    anchored, deferred, div, point, prelude::*, px,
 };
 #[cfg(test)]
 use gpui::size;
+use ui::{Clickable as _, Color, Divider, Label, LabelSize, ListItem, popover};
 use unicode_segmentation::*;
 
 use crate::touch_keyboard;
@@ -76,9 +78,57 @@ pub struct Cancelled;
 /// Multi-line text (2+ non-empty lines) was pasted into a single-line input that opted in.
 pub struct MultiLinePasted(pub Vec<String>);
 
+/// An image was pasted from the clipboard into an input that opted in.
+pub struct ImagePasted(pub Image);
+
+/// External file paths were pasted from the clipboard into an input that opted in.
+pub struct FilesPasted(pub Vec<PathBuf>);
+
 impl EventEmitter<Changed> for TextInput {}
 impl EventEmitter<Cancelled> for TextInput {}
 impl EventEmitter<MultiLinePasted> for TextInput {}
+impl EventEmitter<ImagePasted> for TextInput {}
+impl EventEmitter<FilesPasted> for TextInput {}
+
+#[derive(Clone, Copy)]
+struct ContextMenuState {
+    position: Point<Pixels>,
+    can_paste: bool,
+}
+
+enum PastePayload {
+    Text(String),
+    Image(Image),
+    Files(Vec<PathBuf>),
+}
+
+fn clipboard_paste_payload(item: &ClipboardItem, intercept_image_paste: bool) -> Option<PastePayload> {
+    if !intercept_image_paste {
+        return item.text().map(PastePayload::Text);
+    }
+    let mut string_text = String::new();
+    for entry in item.entries() {
+        if let ClipboardEntry::String(s) = entry {
+            string_text.push_str(s.text());
+        }
+    }
+    if !string_text.is_empty() {
+        return Some(PastePayload::Text(string_text));
+    }
+    for entry in item.entries() {
+        if let ClipboardEntry::Image(image) = entry {
+            return Some(PastePayload::Image(image.clone()));
+        }
+    }
+    for entry in item.entries() {
+        if let ClipboardEntry::ExternalPaths(paths) = entry
+            && !paths.paths().is_empty()
+        {
+            return Some(PastePayload::Files(paths.paths().to_vec()));
+        }
+    }
+    None
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -124,6 +174,11 @@ pub struct TextInput {
     /// When true on a single-line input, pasting 2+ non-empty lines emits [`MultiLinePasted`]
     /// instead of flattening newlines into spaces (used for Batch Add Tasks).
     intercept_multiline_paste: bool,
+    /// When true, pasting clipboard images or external file paths emits [`ImagePasted`] /
+    /// [`FilesPasted`] when the clipboard has no non-empty text.
+    intercept_image_paste: bool,
+    /// Right-click edit context menu position and paste availability snapshot.
+    context_menu: Option<ContextMenuState>,
     /// Hides the touch keyboard this input opened once it loses focus.
     keyboard_blur: Option<Subscription>,
     undo_stack: Vec<(SharedString, Range<usize>)>,
@@ -152,6 +207,8 @@ impl TextInput {
             masked: false,
             read_only: false,
             intercept_multiline_paste: false,
+            intercept_image_paste: false,
+            context_menu: None,
             keyboard_blur: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -173,6 +230,28 @@ impl TextInput {
     pub fn intercept_multiline_paste(mut self) -> Self {
         self.intercept_multiline_paste = true;
         self
+    }
+
+    /// Emits [`ImagePasted`] or [`FilesPasted`] when an image or file list is pasted from the clipboard.
+    pub fn intercept_image_paste(mut self) -> Self {
+        self.intercept_image_paste = true;
+        self
+    }
+
+    /// Opens the right-click edit context menu at `position` and focuses this input.
+    pub fn open_context_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle, cx);
+        self.is_selecting = false;
+        let can_paste = !self.read_only
+            && cx
+                .read_from_clipboard()
+                .is_some_and(|item| clipboard_paste_payload(&item, self.intercept_image_paste).is_some());
+        self.context_menu = Some(ContextMenuState { position, can_paste });
+        cx.notify();
+    }
+
+    pub fn has_context_menu(&self) -> bool {
+        self.context_menu.is_some()
     }
 
     /// Makes this a password field.
@@ -257,6 +336,7 @@ impl TextInput {
         self.marked_range = None;
         self.last_layout = None;
         self.pending_click = None;
+        self.context_menu = None;
         self.highlights.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
@@ -349,7 +429,13 @@ impl TextInput {
     }
 
     fn cancel(&mut self, _: &Cancel, _window: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(Cancelled);
+        if self.context_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.cancellable {
+            cx.emit(Cancelled);
+        }
     }
 
     fn push_undo_snapshot(&mut self) {
@@ -500,6 +586,11 @@ impl TextInput {
     }
 
     fn select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        self.do_select_all(window, cx);
+    }
+
+    fn do_select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu = None;
         self.move_to(0, window, cx);
         self.select_to(self.content.len(), window, cx)
     }
@@ -662,6 +753,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
+        self.context_menu = None;
         window.focus(&self.focus_handle, cx);
         self.is_selecting = true;
         self.open_touch_keyboard(window, cx);
@@ -701,6 +793,20 @@ impl TextInput {
         }
     }
 
+    fn on_right_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        if self.selected_range.is_empty() && self.last_layout.is_some() {
+            let offset = self.index_for_mouse_position(event.position);
+            self.move_to(offset, window, cx);
+        }
+        self.open_context_menu(event.position, window, cx);
+    }
+
     fn show_character_palette(
         &mut self,
         _: &ShowCharacterPalette,
@@ -714,41 +820,71 @@ impl TextInput {
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        self.do_paste(window, cx);
+    }
+
+    fn do_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu = None;
         if self.read_only {
             return;
         }
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            let normalized = normalize_line_endings(&text);
-            if self.mode == Mode::SingleLine && self.intercept_multiline_paste {
-                let lines: Vec<String> = normalized
-                    .lines()
-                    .map(str::trim)
-                    .filter(|l| !l.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                if lines.len() >= 2 {
-                    cx.emit(MultiLinePasted(lines));
-                    return;
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        let Some(payload) = clipboard_paste_payload(&item, self.intercept_image_paste) else {
+            return;
+        };
+        match payload {
+            PastePayload::Text(text) => {
+                let normalized = normalize_line_endings(&text);
+                if self.mode == Mode::SingleLine && self.intercept_multiline_paste {
+                    let lines: Vec<String> = normalized
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    if lines.len() >= 2 {
+                        cx.emit(MultiLinePasted(lines));
+                        return;
+                    }
                 }
+                let text = if self.mode == Mode::MultiLine {
+                    normalized
+                } else {
+                    normalized.replace('\n', " ")
+                };
+                self.replace_text_in_range(None, &text, window, cx);
             }
-            let text = if self.mode == Mode::MultiLine {
-                normalized
-            } else {
-                normalized.replace('\n', " ")
-            };
-            self.replace_text_in_range(None, &text, window, cx);
+            PastePayload::Image(image) => {
+                cx.emit(ImagePasted(image));
+            }
+            PastePayload::Files(paths) => {
+                cx.emit(FilesPasted(paths));
+            }
         }
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        self.do_copy(cx);
+    }
+
+    fn do_copy(&mut self, cx: &mut Context<Self>) {
+        self.context_menu = None;
         if !self.selected_range.is_empty() && !self.masked {
             cx.write_to_clipboard(ClipboardItem::new_string(
                 self.content[self.selected_range.clone()].to_string(),
             ));
         }
+        cx.notify();
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        self.do_cut(window, cx);
+    }
+
+    fn do_cut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu = None;
         if self.read_only {
             return;
         }
@@ -757,7 +893,113 @@ impl TextInput {
                 self.content[self.selected_range.clone()].to_string(),
             ));
             self.replace_text_in_range(None, "", window, cx)
+        } else {
+            cx.notify();
         }
+    }
+
+    fn render_context_menu(&self, menu: ContextMenuState, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let strings = fern_i18n::t(cx);
+        let entity_id = cx.entity_id();
+        let can_cut = !self.read_only && !self.masked && !self.selected_range.is_empty();
+        let can_copy = !self.masked && !self.selected_range.is_empty();
+        let can_paste = !self.read_only && menu.can_paste;
+        let can_select_all = !self.content.is_empty();
+        let (cut_key, copy_key, paste_key, select_all_key) = if cfg!(target_os = "macos") {
+            ("⌘X", "⌘C", "⌘V", "⌘A")
+        } else {
+            ("Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A")
+        };
+
+        type ContextMenuAction = fn(&mut TextInput, &mut Window, &mut Context<TextInput>);
+
+        let item_row = |id_suffix: &'static str,
+                        selector: &'static str,
+                        label: &'static str,
+                        shortcut: &'static str,
+                        enabled: bool,
+                        on_click: ContextMenuAction,
+                        cx: &mut Context<Self>| {
+            let item = ListItem::new(SharedString::from(format!("text-input-{id_suffix}-{entity_id:?}")))
+                .height(px(28.))
+                .child(Label::new(label).size(LabelSize::Small).color(if enabled {
+                    Color::Default
+                } else {
+                    Color::Muted
+                }))
+                .end_slot(Label::new(shortcut).size(LabelSize::XSmall).color(Color::Muted))
+                .when(enabled, |el| {
+                    el.on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        on_click(this, window, cx);
+                        window.focus(&this.focus_handle, cx);
+                    }))
+                });
+            div()
+                .debug_selector(move || selector.to_owned())
+                .when(!enabled, |el| el.opacity(0.45))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(item)
+        };
+
+        deferred(
+            anchored()
+                .position(menu.position)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    popover(cx)
+                        .id(SharedString::from(format!("text-input-ctx-{entity_id:?}")))
+                        .debug_selector(|| "text-input-context-menu".to_owned())
+                        .min_w(px(184.))
+                        .occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            if this.context_menu.take().is_some() {
+                                cx.notify();
+                            }
+                        }))
+                        .child(item_row(
+                            "cut",
+                            "text-input-menu-cut",
+                            strings.cut,
+                            cut_key,
+                            can_cut,
+                            |this, window, cx| this.do_cut(window, cx),
+                            cx,
+                        ))
+                        .child(item_row(
+                            "copy",
+                            "text-input-menu-copy",
+                            strings.copy,
+                            copy_key,
+                            can_copy,
+                            |this, _, cx| this.do_copy(cx),
+                            cx,
+                        ))
+                        .child(item_row(
+                            "paste",
+                            "text-input-menu-paste",
+                            strings.paste,
+                            paste_key,
+                            can_paste,
+                            |this, window, cx| this.do_paste(window, cx),
+                            cx,
+                        ))
+                        .child(div().my_1().child(Divider::horizontal()))
+                        .child(item_row(
+                            "select-all",
+                            "text-input-menu-select-all",
+                            strings.select_all,
+                            select_all_key,
+                            can_select_all,
+                            |this, window, cx| this.do_select_all(window, cx),
+                            cx,
+                        )),
+                ),
+        )
+        .with_priority(1)
+        .into_any_element()
     }
 
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
@@ -1187,7 +1429,10 @@ impl EntityInputHandler for TextInput {
 }
 
 impl Render for TextInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.context_menu.is_some() && !self.focus_handle.is_focused(window) {
+            self.context_menu = None;
+        }
         div()
             .flex()
             .w_full()
@@ -1229,12 +1474,18 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::enter))
-            .when(self.cancellable, |el| el.on_action(cx.listener(Self::cancel)))
+            .when(self.cancellable || self.context_menu.is_some(), |el| {
+                el.on_action(cx.listener(Self::cancel))
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .child(TextElement { input: cx.entity() })
+            .when_some(self.context_menu, |el, menu| {
+                el.child(self.render_context_menu(menu, cx))
+            })
     }
 }
 

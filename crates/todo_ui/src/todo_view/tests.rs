@@ -1636,7 +1636,7 @@ fn dismiss_transient_clears_timeline_tz_column_add_and_new_section(cx: &mut Test
             // 2. Kanban column quick-add input
             let col_input = cx.new(|cx| TextInput::new(crate::text_input::Mode::SingleLine, "Add", cx));
             window.focus(&col_input.focus_handle(cx), cx);
-            v.kanban.column_add = Some((0, DropTarget::Section { list: None, section: None }, col_input));
+            v.kanban.column_add = Some(("sec:none".to_owned(), DropTarget::Section { list: None, section: None }, col_input));
             assert!(v.dismiss_transient(window, cx));
             assert!(v.kanban.column_add.is_none());
             assert!(v.list_focus.is_focused(window));
@@ -2356,7 +2356,7 @@ fn escape_in_filter_modal_and_kanban_quick_add_clears_or_restores_focus(cx: &mut
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
             v.toggle_kanban_quick_add(cx);
-            v.start_column_add(0, DropTarget::Section { list: Some(list.id), section: Some(sec.id) }, window, cx);
+            v.start_column_add(col_key.clone(), DropTarget::Section { list: Some(list.id), section: Some(sec.id) }, window, cx);
             assert!(v.kanban.column_add.is_some());
         });
     });
@@ -3708,6 +3708,138 @@ fn kanban_card_due_shortcuts_and_sidebar_drops_sync_card_detail(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn rescheduling_selected_task_out_of_today_advances_or_clears_detail_panel(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = TodoView::today();
+    let future = today + Duration::days(2);
+    store.set_setting("show_completed:today", "0").unwrap();
+
+    let t3 = store.add_task("Third today").unwrap();
+    let t2 = store.add_task("Second today").unwrap();
+    let t1 = store.add_task("First today").unwrap();
+    for task in [&t1, &t2, &t3] {
+        store.set_due(task.id, Some(today), None).unwrap();
+    }
+    // Subtask without a due date (not in Today) under t3.
+    let sub = store.add_subtask(t3.id, "Unscheduled subtask").unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut tv = TodoView::new(store.clone(), window, cx);
+        tv.select_view(View::Today, window, cx);
+        tv
+    });
+    cx.simulate_resize(gpui::size(px(1280.), px(960.)));
+    cx.run_until_parked();
+
+    let order = cx.update(|_, cx| view.read(cx).visible_task_ids(i18n::t(cx), cx));
+    assert_eq!(order.len(), 3);
+    let [first, second, third] = [order[0], order[1], order[2]];
+
+    // 1. Reschedule the first visible task to a future day via TaskDetail update (store + reload):
+    // it must leave both the list and the right-hand detail panel, advancing to its neighbor.
+    cx.update(|_, cx| {
+        view.update(cx, |tv, cx| {
+            tv.select(first, cx);
+        });
+    });
+    cx.run_until_parked();
+    store.set_due(first, Some(future), None).unwrap();
+    cx.update(|_, cx| view.update(cx, |tv, cx| tv.reload(cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let tv = view.read(cx);
+        assert!(!tv.tasks.iter().any(|t| t.id == first));
+        assert_eq!(tv.selected, Some(second));
+        assert_eq!(tv.detail.read(cx).task_id(), Some(second));
+    });
+
+    // 2. Reschedule via keyboard shortcut (SetNextWeek) in Today:
+    // must advance to the remaining visible task instead of re-selecting the moved task.
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| window.focus(&tv.list_focus, cx));
+        window.dispatch_action(Box::new(crate::actions::SetNextWeek), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let tv = view.read(cx);
+        assert!(!tv.tasks.iter().any(|t| t.id == second));
+        assert_eq!(tv.selected, Some(third));
+        assert_eq!(tv.detail.read(cx).task_id(), Some(third));
+    });
+
+    // 3. Opening an out-of-view subtask from the detail panel and editing it keeps it open.
+    cx.update(|_, cx| view.update(cx, |tv, cx| tv.select(sub.id, cx)));
+    cx.run_until_parked();
+    store.set_priority(sub.id, Priority::High).unwrap();
+    cx.update(|_, cx| view.update(cx, |tv, cx| tv.reload(cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let tv = view.read(cx);
+        assert_eq!(tv.selected, Some(sub.id));
+        assert_eq!(tv.detail.read(cx).task_id(), Some(sub.id));
+    });
+
+    // 4. Clearing the due date of the last remaining Today task clears the detail panel to None.
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| {
+            tv.select(third, cx);
+            window.focus(&tv.list_focus, cx);
+        });
+        window.dispatch_action(Box::new(crate::actions::ClearDate), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let tv = view.read(cx);
+        assert!(tv.tasks.is_empty());
+        assert_eq!(tv.selected, None);
+        assert_eq!(tv.detail.read(cx).task_id(), None);
+    });
+
+    // 5. Completing a non-repeating task in Today (with show_completed=false) keeps it open in detail.
+    let done_task = store.add_task("Finish me").unwrap();
+    store.set_due(done_task.id, Some(today), None).unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |tv, cx| {
+            tv.reload(cx);
+            tv.select(done_task.id, cx);
+        });
+    });
+    cx.run_until_parked();
+    store.set_completed(done_task.id, true).unwrap();
+    cx.update(|_, cx| view.update(cx, |tv, cx| tv.reload(cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let tv = view.read(cx);
+        assert_eq!(tv.selected, Some(done_task.id));
+        assert_eq!(tv.detail.read(cx).task_id(), Some(done_task.id));
+    });
+
+    // 6. Rescheduling an open Kanban card out of Today closes the card popover.
+    let board_task = store.add_task("Board today").unwrap();
+    store.set_due(board_task.id, Some(today), None).unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |tv, cx| {
+            tv.set_layout(true, false, cx);
+            tv.reload(cx);
+            tv.open_card(board_task.id, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| view.update(cx, |tv, cx| tv.drop_on_view(View::Day(future), board_task.id, cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let tv = view.read(cx);
+        assert_eq!(tv.card, None);
+        assert_eq!(tv.card_detail.read(cx).task_id(), None);
+    });
+}
+
+#[gpui::test]
 fn mini_calendar_today_button_navigates_to_today_and_this_month(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     let today = TodoView::today();
@@ -3745,5 +3877,395 @@ fn mini_calendar_today_button_navigates_to_today_and_this_month(cx: &mut TestApp
         let tv = view.read(cx);
         assert_eq!(tv.mini_month, this_month);
         assert_eq!(tv.view, View::Today);
+    });
+}
+
+#[gpui::test]
+fn kanban_typing_never_shifts_focus_or_drops_space_across_all_inputs(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let list = store.create_list("Board").unwrap();
+    let sec_a = store.add_list_section(Some(list.id), "Todo").unwrap();
+    let t1 = store.add_task("First card").unwrap();
+    store.set_list(t1.id, Some(list.id)).unwrap();
+    store.set_section(t1.id, Some(sec_a.id)).unwrap();
+    let t2 = store.add_task("Second card").unwrap();
+    store.set_list(t2.id, Some(list.id)).unwrap();
+    store.set_section(t2.id, Some(sec_a.id)).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        let errors = crate::keymap::load_default(&assets::Assets, cx).unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut tv = TodoView::new(store.clone(), window, cx);
+        tv.select_view(View::List(list.id), window, cx);
+        tv.set_layout(true, false, cx);
+        tv
+    });
+    cx.simulate_resize(gpui::size(px(1200.), px(760.)));
+    cx.run_until_parked();
+
+    let assert_typing_unintercepted = |cx: &mut gpui::VisualTestContext, label: &str| {
+        let key_down = |keystroke: gpui::Keystroke| {
+            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke,
+                is_held: false,
+                prefer_character_input: false,
+            })
+        };
+        let os_space = gpui::Keystroke {
+            key: "space".into(),
+            key_char: Some(" ".into()),
+            modifiers: Modifiers::none(),
+        };
+        let shift_space = gpui::Keystroke {
+            key: "space".into(),
+            key_char: Some(" ".into()),
+            modifiers: Modifiers { shift: true, ..Modifiers::none() },
+        };
+        let key_j = gpui::Keystroke {
+            key: "j".into(),
+            key_char: Some("j".into()),
+            modifiers: Modifiers::none(),
+        };
+        let key_ru_o = gpui::Keystroke {
+            key: "j".into(),
+            key_char: Some("о".into()),
+            modifiers: Modifiers::none(),
+        };
+        let key_k = gpui::Keystroke {
+            key: "k".into(),
+            key_char: Some("k".into()),
+            modifiers: Modifiers::none(),
+        };
+        let shift_enter = gpui::Keystroke::parse("shift-enter").unwrap();
+        let alt_1 = gpui::Keystroke::parse("alt-1").unwrap();
+        cx.update(|window, cx| {
+            assert!(window.dispatch_event(key_down(os_space), cx).propagate, "{label}: OS space must not be consumed by TaskList");
+            assert!(window.dispatch_event(key_down(shift_space), cx).propagate, "{label}: Shift+Space must not be consumed");
+            assert!(window.dispatch_event(key_down(key_j), cx).propagate, "{label}: 'j' must not trigger SelectNext");
+            assert!(window.dispatch_event(key_down(key_ru_o), cx).propagate, "{label}: Russian 'о' on physical J must not trigger SelectNext");
+            assert!(window.dispatch_event(key_down(key_k), cx).propagate, "{label}: 'k' must not trigger SelectPrevious");
+            assert!(window.dispatch_event(key_down(shift_enter), cx).propagate, "{label}: Shift+Enter must not trigger AddSubtask");
+            assert!(window.dispatch_event(key_down(alt_1), cx).propagate, "{label}: Alt+1 must not alter task priority");
+        });
+    };
+
+    let type_real_os_chars = |cx: &mut gpui::VisualTestContext, text: &str| {
+        cx.update(|window, cx| {
+            for ch in text.chars() {
+                let ks = if ch == ' ' {
+                    gpui::Keystroke {
+                        key: "space".into(),
+                        key_char: Some(" ".into()),
+                        modifiers: Modifiers::none(),
+                    }
+                } else {
+                    let s = ch.to_string();
+                    gpui::Keystroke {
+                        key: s.to_lowercase(),
+                        key_char: Some(s),
+                        modifiers: Modifiers::none(),
+                    }
+                };
+                window.dispatch_keystroke(ks, cx);
+            }
+        });
+    };
+
+    // 1. Kanban board-task-card (title + notes + non-input click isolation).
+    cx.update(|_, cx| view.update(cx, |tv, cx| tv.open_card(t1.id, cx)));
+    cx.run_until_parked();
+    let title_pos = cx.debug_bounds("task-detail-title").expect("card title").center();
+    cx.simulate_mouse_move(title_pos, None, Modifiers::default());
+    cx.simulate_click(title_pos, Modifiers::default());
+    cx.run_until_parked();
+    assert_typing_unintercepted(cx, "board-task-card title");
+    type_real_os_chars(cx, " just works");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let tv = view.read(cx);
+        assert_eq!(tv.card, Some(t1.id), "typing 'j' and space in card title must not jump to next card");
+        assert_eq!(tv.card_detail.read(cx).task_title(), Some("First card just works"));
+        assert!(!store.task(t1.id).unwrap().unwrap().is_completed());
+        assert!(!store.task(t1.id).unwrap().unwrap().is_deleted());
+    });
+    // Empty-stack Undo while focused in card title must not undo unrelated TaskList actions.
+    cx.simulate_keystrokes("secondary-z");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(view.read(cx).card, Some(t1.id)));
+
+    // Clicking card header/non-input area keeps focus in card_focus and blocks SelectNext/ToggleComplete.
+    let header_pos = cx.debug_bounds("task-detail-header").expect("card header").center();
+    cx.simulate_mouse_move(header_pos, None, Modifiers::default());
+    cx.simulate_click(header_pos, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("j space");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(view.read(cx).card, Some(t1.id), "clicking card header must not let j jump tasks");
+        assert!(!store.task(t1.id).unwrap().unwrap().is_completed(), "clicking card header must not let space complete task");
+    });
+
+    // Escape closes the card and restores focus to the Kanban board.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let tv = view.read(cx);
+        assert_eq!(tv.card, None);
+        assert!(tv.list_focus.is_focused(window));
+    });
+
+    // 2. Inline card title editing (`title_edit`).
+    cx.update(|window, cx| view.update(cx, |tv, cx| tv.start_title_edit(t1.id, None, window, cx)));
+    cx.run_until_parked();
+    assert_typing_unintercepted(cx, "kanban title_edit");
+    type_real_os_chars(cx, " j k");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(store.task(t1.id).unwrap().unwrap().title.ends_with(" j k"));
+    assert!(!store.task(t1.id).unwrap().unwrap().is_completed());
+    cx.update(|_, cx| assert_eq!(view.read(cx).card, None));
+
+    // 3. Column quick-add (`kanban.quick_adds`).
+    let col_key = format!("sec:{}", sec_a.id);
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| {
+            tv.toggle_kanban_quick_add(cx);
+            let (_, input) = tv.kanban.quick_adds.get(&col_key).expect("quick add exists");
+            window.focus(&input.focus_handle(cx), cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_typing_unintercepted(cx, "kanban quick_adds");
+    type_real_os_chars(cx, "buy jam and juice");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(store.tasks().unwrap().iter().any(|t| t.title == "buy jam and juice"));
+    cx.update(|_, cx| assert_eq!(view.read(cx).card, None));
+
+    // 4. Temporary column add (`kanban.column_add`).
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| {
+            tv.toggle_kanban_quick_add(cx);
+            tv.start_column_add(
+                col_key.clone(),
+                DropTarget::Section { list: Some(list.id), section: Some(sec_a.id) },
+                window,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    assert_typing_unintercepted(cx, "kanban column_add");
+    type_real_os_chars(cx, "jump rope");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(store.tasks().unwrap().iter().any(|t| t.title == "jump rope"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // 5. Section rename and new section inputs.
+    cx.update(|window, cx| view.update(cx, |tv, cx| tv.start_kanban_section_rename(sec_a.id, window, cx)));
+    cx.run_until_parked();
+    assert_typing_unintercepted(cx, "kanban section_rename");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| assert!(view.read(cx).list_focus.is_focused(window)));
+
+    cx.update(|window, cx| view.update(cx, |tv, cx| tv.start_new_section(window, cx)));
+    cx.run_until_parked();
+    assert_typing_unintercepted(cx, "kanban new_section");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    cx.update(|window, cx| assert!(view.read(cx).list_focus.is_focused(window)));
+}
+
+#[gpui::test]
+fn kanban_subprojects_show_empty_nested_dnd_quick_add_navigation_menu_and_grouping(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let root = store.create_list("Product").unwrap();
+    let sec_a = store.add_list_section(Some(root.id), "Backlog").unwrap();
+    let sub_empty = store.create_list("Frontend").unwrap();
+    store.set_list_parent(sub_empty.id, Some(root.id)).unwrap();
+    let sub_parent = store.create_list("Backend").unwrap();
+    store.set_list_parent(sub_parent.id, Some(root.id)).unwrap();
+    let sub_nested = store.create_list("Auth").unwrap();
+    store.set_list_parent(sub_nested.id, Some(sub_parent.id)).unwrap();
+    let sub_archived = store.create_list("Legacy").unwrap();
+    store.set_list_parent(sub_archived.id, Some(root.id)).unwrap();
+    store.set_list_archived(sub_archived.id, true).unwrap();
+
+    let t_root = store.add_task("Spec").unwrap();
+    store.set_list(t_root.id, Some(root.id)).unwrap();
+    store.set_section(t_root.id, Some(sec_a.id)).unwrap();
+
+    let t_nested = store.add_task("OAuth flow").unwrap();
+    store.set_list(t_nested.id, Some(sub_nested.id)).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut tv = TodoView::new(store.clone(), window, cx);
+        tv.select_view(View::List(root.id), window, cx);
+        tv.set_layout(true, false, cx);
+        tv
+    });
+    cx.simulate_resize(gpui::size(px(1400.), px(760.)));
+    cx.run_until_parked();
+
+    // 1. All active subprojects (including empty Frontend) appear in tree order; archived Legacy is omitted;
+    //    nested Auth shows relative parent hint "Backend" without duplicating root "Product".
+    cx.update(|_, cx| {
+        let tv = view.read(cx);
+        let cols = tv.board_columns(i18n::t(cx), cx);
+        let keys: Vec<&str> = cols.iter().map(|c| c.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                format!("sec:{}", sec_a.id),
+                format!("sub:{}", sub_empty.id),
+                format!("sub:{}", sub_parent.id),
+                format!("sub:{}", sub_nested.id),
+            ],
+            "Kanban must render root sections followed by all active subprojects including empty ones"
+        );
+        let nested_col = cols.iter().find(|c| c.key == format!("sub:{}", sub_nested.id)).unwrap();
+        assert_eq!(nested_col.title, "Auth");
+        assert_eq!(
+            nested_col.subproject.as_ref().and_then(|m| m.parent_hint.as_deref()),
+            Some("Backend"),
+            "nested subproject hint must be relative to current project, not repeating Product"
+        );
+        assert_eq!(nested_col.open_count(), 1);
+    });
+
+    // 2. Quick-add in an empty subproject column creates a task directly inside that subproject.
+    let empty_sub_key = format!("sub:{}", sub_empty.id);
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| {
+            tv.toggle_kanban_quick_add(cx);
+            let (_, input) = tv
+                .kanban
+                .quick_adds
+                .get(&empty_sub_key)
+                .expect("empty subproject column must have its own quick-add input");
+            window.focus(&input.focus_handle(cx), cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_input("Build header");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let created = store
+        .tasks()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.title == "Build header")
+        .expect("task created via empty subproject quick-add");
+    assert_eq!(created.list_id, Some(sub_empty.id));
+    assert_eq!(created.section_id, None);
+
+    // 3. Dragging / dropping a root task into a subproject column moves it and clears root section_id,
+    //    and moving a subproject task back into a root section restores root list_id + section_id.
+    cx.update(|_, cx| {
+        view.update(cx, |tv, cx| {
+            tv.drop_on_column(t_root.id, DropTarget::List(Some(sub_parent.id)), cx);
+        });
+    });
+    let moved_to_sub = store.task(t_root.id).unwrap().unwrap();
+    assert_eq!(moved_to_sub.list_id, Some(sub_parent.id));
+    assert_eq!(moved_to_sub.section_id, None);
+
+    cx.update(|_, cx| {
+        view.update(cx, |tv, cx| {
+            tv.drop_on_column(
+                t_root.id,
+                DropTarget::Section { list: Some(root.id), section: Some(sec_a.id) },
+                cx,
+            );
+        });
+    });
+    let moved_back = store.task(t_root.id).unwrap().unwrap();
+    assert_eq!(moved_back.list_id, Some(root.id));
+    assert_eq!(moved_back.section_id, Some(sec_a.id));
+
+    // Dropping onto an archived subproject target is blocked.
+    cx.update(|_, cx| {
+        view.update(cx, |tv, cx| {
+            tv.drop_on_column(t_root.id, DropTarget::List(Some(sub_archived.id)), cx);
+        });
+    });
+    assert_eq!(store.task(t_root.id).unwrap().unwrap().list_id, Some(root.id));
+
+    // 4. Toggling show_subprojects_in_list invalidates the Kanban cache and hides subproject columns immediately.
+    cx.update(|_, cx| {
+        view.update(cx, |tv, cx| {
+            tv.save_preferences(|p| p.show_subprojects_in_list = false, cx);
+            let cols = tv.board_columns(i18n::t(cx), cx);
+            assert_eq!(cols.len(), 1);
+            assert_eq!(cols[0].key, format!("sec:{}", sec_a.id));
+            assert!(!tv.kanban.quick_adds.contains_key(&empty_sub_key));
+
+            tv.save_preferences(|p| p.show_subprojects_in_list = true, cx);
+            let cols_restored = tv.board_columns(i18n::t(cx), cx);
+            assert_eq!(cols_restored.len(), 4);
+        });
+    });
+    cx.run_until_parked();
+
+    // 5. GroupBy::List in Kanban orders projects hierarchically with disambiguated path labels.
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| {
+            tv.select_view(View::All, window, cx);
+            tv.set_layout(true, false, cx);
+            tv.set_sort(None, Some(GroupBy::List), window, cx);
+            let cols = tv.board_columns(i18n::t(cx), cx);
+            let titles: Vec<&str> = cols.iter().map(|c| c.title.as_str()).collect();
+            assert_eq!(
+                titles,
+                vec!["Product", "Product / Frontend", "Product / Backend / Auth"],
+                "GroupBy::List in Kanban must use hierarchical ListTree order and path labels"
+            );
+        });
+    });
+
+    // 6. Clicking a subproject column's menu button opens its ListMenuTarget::List menu,
+    //    and clicking the subproject header navigates into View::List(sub_id).
+    cx.update(|window, cx| {
+        view.update(cx, |tv, cx| {
+            tv.select_view(View::List(root.id), window, cx);
+            tv.set_layout(true, false, cx);
+            tv.set_sort(None, Some(GroupBy::Custom), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    let menu_sel: &'static str = format!("kanban-subproject-menu-{}", sub_empty.id).leak();
+    let menu_pos = cx.debug_bounds(menu_sel).expect("subproject column menu button").center();
+    cx.simulate_mouse_move(menu_pos, None, Modifiers::default());
+    cx.simulate_mouse_down(menu_pos, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(menu_pos, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(matches!(
+            view.read(cx).overlays.list_menu,
+            Some((ListMenuTarget::List(id), _)) if id == sub_empty.id
+        ));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    let header_sel: &'static str = format!("kanban-subproject-{}", sub_empty.id).leak();
+    let header_pos = cx.debug_bounds(header_sel).expect("subproject column header").center();
+    cx.simulate_mouse_move(header_pos, None, Modifiers::default());
+    cx.simulate_click(header_pos, Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(view.read(cx).view, View::List(sub_empty.id));
     });
 }

@@ -367,9 +367,9 @@ pub static EN: Strings = Strings {
     reload_keymap: "Reload keymap",
     keymap_errors: "keymap.json errors",
     shortcut_labels: [
-        // General (0..10)
+        // General (0..11)
         "Sync now", "Cancel", "Undo", "Redo", "Print", "Print details", "Command menu & search",
-        "Shortcuts", "Minimize window", "Quit",
+        "Shortcuts", "Minimize window", "Toggle fullscreen", "Quit",
         // New Task (10..17)
         "Add task", "Add subtask", "Add subproject", "Toggle all groups", "Expand / Collapse all subtasks",
         "Next task", "Previous task",
@@ -508,6 +508,7 @@ pub static EN: Strings = Strings {
     global_show_hide: "Show / Hide Fern",
     global_focus_mini: "Open / Close Focus Window",
     global_pin_window: "Pin / Unpin Window",
+    global_new_blank_note: "New Blank Note",
     press_shortcut: "Press keys…",
     shortcut_off: "Off",
     shortcut_taken: "Taken by another app",
@@ -596,6 +597,9 @@ pub static EN: Strings = Strings {
     batch_management: "Batch Management",
     n_selected: "{n} Selected",
     select_all: "Select All",
+    cut: "Cut",
+    copy: "Copy",
+    paste: "Paste",
     batch_filters: ["Date", "Duration", "Linked Status"],
     batch_dates: ["All", "Today", "Yesterday", "This Week", "Last Week", "This Month", "Last Month", "Custom"],
     batch_lengths: ["All", "Less Than 10 Mins", "Less Than 25 Mins", "Less Than 45 Mins", "Less Than 60 Mins", "Custom"],
@@ -615,6 +619,7 @@ pub static EN: Strings = Strings {
     tray_start_pomo: "Start Pomo",
     tray_stopwatch: "Stopwatch",
     tray_always_on_top: "Keep on Top",
+    fullscreen: "Fullscreen",
     hide_dock_icon: "Hide Dock icon",
     task_count_badge: "Menu bar & Dock badge",
     badge_count_off: "Off",
@@ -976,6 +981,8 @@ pub static EN: Strings = Strings {
     days_left: "{n}d left",
     days_overdue: "{n}d overdue",
     comment_tip: "Comment",
+    edit_comment: "Edit Comment",
+    comment_time: "Comment Time",
     show_habits: "Show Habit",
     show_focus: "Show Focus Records",
     countdown_fixed_hint: "All countdowns use the same custom color (to ensure text clarity, colors will be slightly toned down).",

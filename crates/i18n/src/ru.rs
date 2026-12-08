@@ -1359,4 +1359,8 @@ pub static RU: Strings = Strings {
     completed_at_label: "Выполнено: {when}",
     edit_completion_time: "Изменить время завершения",
     completion_time_updated: "Изменено время завершения",
+    link_edit_title: "Изменить ссылку",
+    link_text: "Текст",
+    link_url: "URL",
+    link_remove: "Убрать ссылку",
 };

@@ -1352,4 +1352,8 @@ pub const KO: Strings = Strings {
     completed_at_label: "완료: {when}",
     edit_completion_time: "완료 시간 편집",
     completion_time_updated: "완료 시간을 변경했습니다",
+    link_edit_title: "링크 편집",
+    link_text: "텍스트",
+    link_url: "URL",
+    link_remove: "링크 제거",
 };

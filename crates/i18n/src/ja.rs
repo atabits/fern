@@ -1352,4 +1352,8 @@ pub const JA: Strings = Strings {
     completed_at_label: "完了: {when}",
     edit_completion_time: "完了日時を編集",
     completion_time_updated: "完了日時を変更しました",
+    link_edit_title: "リンクを編集",
+    link_text: "テキスト",
+    link_url: "URL",
+    link_remove: "リンクを削除",
 };

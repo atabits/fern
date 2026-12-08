@@ -114,6 +114,7 @@ fn display_runs(
     window: &Window,
     placeholder_color: gpui::Hsla,
     highlight_color: gpui::Hsla,
+    link_color: gpui::Hsla,
 ) -> (SharedString, Vec<TextRun>, bool) {
     let style = window.text_style();
     let is_placeholder = input.content.is_empty();
@@ -157,7 +158,6 @@ fn display_runs(
         _ if !is_placeholder && input.title_document.as_ref().is_some_and(|doc| !doc.spans.is_empty()) => {
             let mut runs = Vec::new();
             let mut at = 0;
-            let blue = gpui::rgb(0x4285e9).into();
             if let Some(doc) = &input.title_document {
                 for (range, _) in &doc.spans {
                     if range.start > at {
@@ -165,8 +165,8 @@ fn display_runs(
                     }
                     runs.push(TextRun {
                         len: range.len(),
-                        color: blue,
-                        underline: Some(UnderlineStyle { color: Some(blue), thickness: px(1.), wavy: false }),
+                        color: link_color,
+                        underline: Some(UnderlineStyle { color: Some(link_color), thickness: px(1.), wavy: false }),
                         ..run.clone()
                     });
                     at = range.end;
@@ -248,7 +248,8 @@ impl Element for TextElement {
 
         // The height depends on the width, so it is measured during layout.
         let highlight_color = input.caret_color.unwrap_or(cx.theme().colors().accent);
-        let (text, runs, _) = display_runs(input, window, placeholder_color, highlight_color);
+        let link_color = cx.theme().status().info;
+        let (text, runs, _) = display_runs(input, window, placeholder_color, highlight_color, link_color);
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let layout_id = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
@@ -280,7 +281,7 @@ impl Element for TextElement {
         let line_height = window.line_height();
         let highlight_color = input.caret_color.unwrap_or(theme.colors().text_accent);
         let (text, runs, is_placeholder) =
-            display_runs(input, window, theme.colors().text_placeholder, highlight_color);
+            display_runs(input, window, theme.colors().text_placeholder, highlight_color, theme.status().info);
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let wrap_width = input.mode.wraps().then_some(text_width(bounds.size.width));
         let lines = shape(text, &runs, font_size, wrap_width, window);

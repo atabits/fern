@@ -1352,4 +1352,8 @@ pub static EN: Strings = Strings {
     completed_at_label: "Completed {when}",
     edit_completion_time: "Edit completion time",
     completion_time_updated: "Changed completion time",
+    link_edit_title: "Edit Link",
+    link_text: "Text",
+    link_url: "URL",
+    link_remove: "Remove Link",
 };

@@ -1348,4 +1348,8 @@ pub static ZH_CN: Strings = Strings {
     completed_at_label: "完成于 {when}",
     edit_completion_time: "编辑完成时间",
     completion_time_updated: "已修改完成时间",
+    link_edit_title: "编辑链接",
+    link_text: "文本",
+    link_url: "链接",
+    link_remove: "移除链接",
 };

@@ -1529,6 +1529,10 @@ pub struct Strings {
     pub completed_at_label: &'static str,
     pub edit_completion_time: &'static str,
     pub completion_time_updated: &'static str,
+    pub link_edit_title: &'static str,
+    pub link_text: &'static str,
+    pub link_url: &'static str,
+    pub link_remove: &'static str,
 }
 
 mod de;

@@ -1352,4 +1352,8 @@ pub const TR: Strings = Strings {
     completed_at_label: "Tamamlandı: {when}",
     edit_completion_time: "Tamamlanma zamanını düzenle",
     completion_time_updated: "Tamamlanma zamanı değiştirildi",
+    link_edit_title: "Bağlantıyı Düzenle",
+    link_text: "Metin",
+    link_url: "URL",
+    link_remove: "Bağlantıyı Kaldır",
 };

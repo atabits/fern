@@ -1352,4 +1352,8 @@ pub const ZH_TW: Strings = Strings {
     completed_at_label: "完成於 {when}",
     edit_completion_time: "編輯完成時間",
     completion_time_updated: "已修改完成時間",
+    link_edit_title: "編輯連結",
+    link_text: "文字",
+    link_url: "連結",
+    link_remove: "移除連結",
 };

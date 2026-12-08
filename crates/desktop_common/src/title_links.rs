@@ -190,9 +190,9 @@ impl TitlePreview {
 
 impl Render for TitlePreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
-        // A fixed blue keeps links recognizable even with a green/red application accent.
-        let blue = gpui::rgb(0x4285e9).into();
+        let theme = cx.theme();
+        let colors = theme.colors();
+        let link_color = theme.status().info;
         let border = colors.border;
         let strings = crate::i18n::t(cx);
         let mut visible = String::new();
@@ -207,8 +207,8 @@ impl Render for TitlePreview {
         }
         visible.push_str(&self.source[source_at..]);
         let highlights = ranges.iter().cloned().map(|range| (range, HighlightStyle {
-            color: Some(blue),
-            underline: Some(UnderlineStyle { thickness: px(1.), color: Some(blue), wavy: false }),
+            color: Some(link_color),
+            underline: Some(UnderlineStyle { thickness: px(1.), color: Some(link_color), wavy: false }),
             ..Default::default()
         })).collect::<Vec<_>>();
         let styled = StyledText::new(visible).with_highlights(highlights);
@@ -273,13 +273,13 @@ impl Render for TitlePreview {
                     this.hovered = None;
                     cx.notify();
                 }))
-                .child(Label::new(strings.markdown_tools[10]).weight(gpui::FontWeight::SEMIBOLD))
-                .child(Label::new(strings.list_name).size(LabelSize::Small).color(Color::Muted))
+                .child(Label::new(strings.link_edit_title).weight(gpui::FontWeight::SEMIBOLD))
+                .child(Label::new(strings.link_text).size(LabelSize::Small).color(Color::Muted))
                 .child(field(editor.label.clone()))
-                .child(Label::new("URL").size(LabelSize::Small).color(Color::Muted))
+                .child(Label::new(strings.link_url).size(LabelSize::Small).color(Color::Muted))
                 .child(field(editor.url.clone()))
                 .child(h_flex().gap_2()
-                    .child(Button::new("title-link-unlink", format!("{} {}", strings.delete, strings.markdown_tools[10]))
+                    .child(Button::new("title-link-unlink", strings.link_remove)
                         .variant(ButtonVariant::Ghost)
                         .on_click(cx.listener(|this, _, _, cx| this.commit(true, cx))))
                     .child(div().flex_1())
@@ -325,17 +325,29 @@ impl Render for TitlePreview {
             let viewport = window.viewport_size();
             root = root.child(gpui::deferred(
                 gpui::anchored()
-                    .position(gpui::point(viewport.width / 2. - px(40.), viewport.height - px(40.)))
+                    .position(gpui::point(px(0.), viewport.height - px(40.)))
                     .anchor(gpui::Anchor::BottomLeft)
-                    .snap_to_window_with_margin(px(8.))
-                    .child(div()
-                        .debug_selector(|| "title-link-copied".to_owned())
-                        .px_4().py_2().rounded(px(7.))
-                        .bg(gpui::rgba(0x303030ee))
-                        .text_color(gpui::rgb(0xffffff))
-                        .text_size(px(13.))
-                        .font_weight(gpui::FontWeight::NORMAL)
-                        .child(strings.summary_copied)),
+                    .child(
+                        div()
+                            .w(viewport.width)
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .debug_selector(|| "title-link-copied".to_owned())
+                                    .px_4()
+                                    .py_2()
+                                    .rounded(px(8.))
+                                    .bg(colors.elevated_surface_background)
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .shadow_md()
+                                    .text_color(colors.text)
+                                    .text_size(px(13.))
+                                    .font_weight(gpui::FontWeight::NORMAL)
+                                    .child(strings.summary_copied),
+                            ),
+                    ),
             ).priority(4));
         }
         root

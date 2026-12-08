@@ -1352,4 +1352,8 @@ pub const IT: Strings = Strings {
     completed_at_label: "Completata: {when}",
     edit_completion_time: "Modifica ora di completamento",
     completion_time_updated: "Ora di completamento modificata",
+    link_edit_title: "Modifica link",
+    link_text: "Testo",
+    link_url: "URL",
+    link_remove: "Rimuovi link",
 };

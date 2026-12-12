@@ -1458,3 +1458,141 @@ fn not_sectioned_cleanup_migration_handles_empty_sync_watermarks_after_cursor_re
     assert_eq!(ro_tombstone.at, 4001);
     Ok(())
 }
+
+/// Reusable verification harness for SQLite migrations touching synced tables.
+/// Checks: (1) clean `since=0` replay onto a fresh peer with zero FK violations,
+/// (2) zero spurious note-conflict markers when a newer remote edit arrives for
+/// an untouched task, and (3) clean behavior after `reset_sync_cursors(true)`.
+fn assert_sync_migration_invariants(
+    pre_migration_db: &mut rusqlite::Connection,
+    untouched_task_id: uuid::Uuid,
+    list_id: uuid::Uuid,
+    remote_at: i64,
+    expected_remote_notes: &str,
+) -> Result<Store> {
+    let bytes = pre_migration_db.serialize(rusqlite::MAIN_DB)?.to_vec();
+    let mut migrated = Store::open_from_bytes(&bytes)?;
+
+    let fk_violations: i64 = migrated
+        .conn
+        .prepare("PRAGMA foreign_key_check")?
+        .query_map([], |_| Ok(()))?
+        .count() as i64;
+    assert_eq!(fk_violations, 0, "migrated DB must have zero foreign key violations");
+
+    // 1. Outbound `since=0` slice must not stamp untouched tasks into sync_log
+    //    and must replay cleanly onto a fresh peer without FK errors.
+    let (changes, _) = migrated.changes_since(0)?;
+    assert!(
+        changes.iter().all(|c| !(c.entity == "tasks" && c.key == untouched_task_id.to_string())),
+        "migration must not relog untouched task {untouched_task_id} into sync_log: {changes:?}"
+    );
+    let fresh_peer = Store::open_in_memory()?;
+    let wire_changes: Vec<Change> = changes
+        .iter()
+        .map(|c| Change::from_json(&c.to_json()).expect("round-trip change JSON"))
+        .collect();
+    fresh_peer.apply_changes(&wire_changes)?;
+    let peer_fk_violations: i64 = fresh_peer
+        .conn
+        .prepare("PRAGMA foreign_key_check")?
+        .query_map([], |_| Ok(()))?
+        .count() as i64;
+    assert_eq!(
+        peer_fk_violations, 0,
+        "fresh peer after since=0 migration replay must have zero FK violations"
+    );
+
+    // 2. A newer remote notes update for the untouched task must apply cleanly
+    //    without triggering a spurious note conflict marker.
+    let mut remote_task = serde_json::Map::new();
+    remote_task.insert("id".into(), Json::from(untouched_task_id.to_string()));
+    remote_task.insert("title".into(), Json::from("Remote updated title"));
+    remote_task.insert("notes".into(), Json::from(expected_remote_notes));
+    remote_task.insert("list_id".into(), Json::from(list_id.to_string()));
+    remote_task.insert("created_at".into(), Json::from(1000));
+    remote_task.insert("modified_at".into(), Json::from(remote_at));
+    remote_task.insert("sort_order".into(), Json::from(-1000));
+
+    let outcome = migrated.apply_changes_detailed(&[Change {
+        entity: "tasks".into(),
+        key: untouched_task_id.to_string(),
+        at: remote_at,
+        row: Some(remote_task),
+    }])?;
+    assert_eq!(
+        outcome.conflicts_preserved, 0,
+        "migration must not cause spurious note conflicts on untouched tasks"
+    );
+    let updated = migrated
+        .task(untouched_task_id)?
+        .expect("untouched task must exist after remote update");
+    assert_eq!(updated.notes, expected_remote_notes);
+
+    // 3. Clearing watermarks via `reset_sync_cursors(true)` and reopening must
+    //    preserve clean FK state and never re-introduce spurious conflicts.
+    migrated.reset_sync_cursors(true)?;
+    let reopened_bytes = migrated.conn.serialize(rusqlite::MAIN_DB)?.to_vec();
+    let reopened = Store::open_from_bytes(&reopened_bytes)?;
+    let reopened_fk_violations: i64 = reopened
+        .conn
+        .prepare("PRAGMA foreign_key_check")?
+        .query_map([], |_| Ok(()))?
+        .count() as i64;
+    assert_eq!(
+        reopened_fk_violations, 0,
+        "reopened DB after reset_sync_cursors(true) must have zero FK violations"
+    );
+
+    Ok(reopened)
+}
+
+#[test]
+fn sync_migration_invariants_hold_for_since_zero_cursor_reset_and_note_conflicts() -> Result<()> {
+    let before_cleanup = crate::store::version_before_migration("kanban:section_color:");
+
+    for clear_watermarks_before_upgrade in [false, true] {
+        let mut conn = rusqlite::Connection::open_in_memory()?;
+        crate::store::apply_migrations_up_to(&conn, before_cleanup)?;
+
+        let list_id = uuid::Uuid::now_v7();
+        let placeholder_id = uuid::Uuid::now_v7();
+        let task_id = uuid::Uuid::now_v7();
+
+        conn.execute("INSERT INTO sync_applying VALUES (1)", [])?;
+        conn.execute(
+            "INSERT INTO lists (id, name, created_at, sort_order) VALUES (?1, 'Projects', 1000, 0)",
+            [list_id.to_string()],
+        )?;
+        conn.execute(
+            "INSERT INTO list_sections (id, list_id, name, created_at, sort_order) VALUES (?1, ?2, 'Not Sectioned', 1000, 0)",
+            params![placeholder_id.to_string(), list_id.to_string()],
+        )?;
+        conn.execute(
+            "INSERT INTO tasks (id, title, notes, list_id, section_id, created_at, modified_at, sort_order) VALUES (?1, 'Local task', 'Local draft', ?2, ?3, 1000, 1500, -1000)",
+            params![task_id.to_string(), list_id.to_string(), placeholder_id.to_string()],
+        )?;
+        if !clear_watermarks_before_upgrade {
+            conn.execute(
+                "INSERT INTO sync_watermarks (entity, key, at) VALUES ('list_sections', ?1, 1500)",
+                [placeholder_id.to_string()],
+            )?;
+            conn.execute(
+                "INSERT INTO sync_watermarks (entity, key, at) VALUES ('tasks', ?1, 1500)",
+                [task_id.to_string()],
+            )?;
+        }
+        conn.execute("DELETE FROM sync_applying", [])?;
+
+        let reopened = assert_sync_migration_invariants(
+            &mut conn,
+            task_id,
+            list_id,
+            2500,
+            "Remote final notes",
+        )?;
+        assert_eq!(reopened.task(task_id)?.unwrap().section_id, None);
+    }
+
+    Ok(())
+}

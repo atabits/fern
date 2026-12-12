@@ -206,28 +206,29 @@ impl MatrixView {
         (["I", "II", "III", "IV"][quadrant], title)
     }
 
-    /// Exact quadrant accent colors matching the web reference:
-    /// Q1 `#FF5F68`, Q2 `#FFB000`, Q3 `#4772FA`, Q4 `#0CCE9C`.
-    pub(crate) fn quadrant_color(quadrant: usize) -> Hsla {
+    /// Semantic quadrant accent colors derived from the active theme's status palette.
+    pub(crate) fn quadrant_color(quadrant: usize, theme: &theme::Theme) -> Hsla {
+        let status = theme.status();
         match quadrant {
-            0 => gpui::rgb(0xFF5F68).into(),
-            1 => gpui::rgb(0xFFB000).into(),
-            2 => gpui::rgb(0x4772FA).into(),
-            _ => gpui::rgb(0x0CCE9C).into(),
+            0 => status.error,
+            1 => status.warning,
+            2 => status.info,
+            _ => status.success,
         }
     }
 
-    /// Contrast-safe quadrant header title color (vibrant on Dark, darkened WCAG AA on Light).
-    pub(crate) fn quadrant_text_color(quadrant: usize, dark: bool) -> Hsla {
-        if dark {
-            Self::quadrant_color(quadrant)
+    /// Contrast-safe quadrant header title color resolved against the active theme surfaces.
+    pub(crate) fn quadrant_text_color(quadrant: usize, theme: &theme::Theme) -> Hsla {
+        let base = Self::quadrant_color(quadrant, theme);
+        if theme.is_dark() {
+            base
         } else {
-            match quadrant {
-                0 => gpui::rgb(0xD93842).into(),
-                1 => gpui::rgb(0xB45309).into(),
-                2 => gpui::rgb(0x2F58D6).into(),
-                _ => gpui::rgb(0x047857).into(),
-            }
+            let colors = theme.colors();
+            theme::readable_accent_on(
+                base,
+                &[colors.background, colors.panel_background, colors.surface_background],
+                colors.text,
+            )
         }
     }
 
@@ -683,7 +684,7 @@ impl MatrixView {
     pub(super) fn render_quadrant(&self, quadrant: usize, today: NaiveDate, cx: &mut Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
-        let color = Self::quadrant_color(quadrant);
+        let color = Self::quadrant_color(quadrant, &theme);
         let (numeral, title) = self.quadrant_title(quadrant, strings);
         let cache = &self.cache[quadrant];
 
@@ -821,7 +822,7 @@ impl MatrixView {
                                     Label::new(title)
                                         .size(LabelSize::Small)
                                         .weight(FontWeight::SEMIBOLD)
-                                        .color(Color::Custom(Self::quadrant_text_color(quadrant, theme.is_dark())))
+                                        .color(Color::Custom(Self::quadrant_text_color(quadrant, &theme)))
                                         .truncate(),
                                 )
                                 .when(cache.open_count > 0, |el| {
@@ -929,5 +930,25 @@ impl MatrixView {
                 .min_h_0(),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod quadrant_theme_tests {
+    use super::*;
+
+    #[test]
+    fn quadrant_colors_use_theme_status_tokens_with_readable_text_across_presets() {
+        for preset in theme::LIGHT_PRESETS.iter().chain(&theme::DARK_PRESETS) {
+            let theme = theme::Theme::from_preset(preset);
+            assert_eq!(MatrixView::quadrant_color(0, &theme), theme.status().error);
+            assert_eq!(MatrixView::quadrant_color(1, &theme), theme.status().warning);
+            assert_eq!(MatrixView::quadrant_color(2, &theme), theme.status().info);
+            assert_eq!(MatrixView::quadrant_color(3, &theme), theme.status().success);
+            for quadrant in 0..4 {
+                let text = MatrixView::quadrant_text_color(quadrant, &theme);
+                assert!(text.a >= 0.99, "preset {} quadrant {quadrant} text must be opaque", preset.id);
+            }
+        }
     }
 }

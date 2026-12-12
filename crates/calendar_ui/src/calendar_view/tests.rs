@@ -2546,3 +2546,81 @@ fn calendar_card_header_wraps_metadata_without_clipping_in_progress_or_priority(
         "crowded calendar card header should wrap cleanly onto a second line instead of clipping: {header:?}"
     );
 }
+
+#[gpui::test]
+fn narrow_calendar_card_truncates_extreme_due_tz_and_long_list_across_locales(cx: &mut gpui::TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = chrono::Local::now().date_naive();
+    let long_list = store
+        .create_list("Product Architecture & Platform Engineering Operations")
+        .unwrap();
+    let task = store.add_task("Extreme timezone & long footer card").unwrap();
+    store.set_list(task.id, Some(long_list.id)).unwrap();
+    store
+        .set_due(task.id, Some(today), Some(NaiveTime::from_hms_opt(9, 30, 0).unwrap()))
+        .unwrap();
+    store
+        .set_due_end(
+            task.id,
+            Some((today + chrono::Duration::days(44), Some(NaiveTime::from_hms_opt(18, 45, 0).unwrap()))),
+        )
+        .unwrap();
+    store.set_timezone(task.id, Some("America/New_York"), false).unwrap();
+    store
+        .set_repeat(task.id, Some(fern_core::Recurrence::new(fern_core::Frequency::Daily, 1)), today)
+        .unwrap();
+    store.set_deadline(task.id, Some(today + chrono::Duration::days(30))).unwrap();
+    store.set_priority(task.id, fern_core::Priority::High).unwrap();
+    store.set_in_progress(task.id, true).unwrap();
+    store
+        .set_notes(
+            task.id,
+            "One two three four five six seven eight nine ten eleven twelve thirteen fourteen",
+        )
+        .unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| CalendarView::new(store.clone(), window, cx));
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.run_until_parked();
+
+    for locale in [i18n::Locale::En, i18n::Locale::Ru, i18n::Locale::De, i18n::Locale::ZhCn] {
+        cx.update(|_, cx| {
+            cx.set_global(i18n::CurrentLocale(locale));
+            view.update(cx, |cal, cx| cal.open_card(task.id, today, cx));
+        });
+        cx.run_until_parked();
+
+        let card = cx.debug_bounds("calendar-task-card").expect("calendar task card rendered");
+        let header = cx.debug_bounds("task-detail-header").expect("task detail header rendered");
+        let due = cx.debug_bounds("task-detail-due-date").expect("due date rendered");
+        let priority = cx.debug_bounds("task-detail-priority").expect("priority button rendered");
+        let list = cx.debug_bounds("task-detail-list").expect("footer list button rendered");
+        let word_count = cx.debug_bounds("task-detail-word-count").expect("footer word count rendered");
+        let more = cx.debug_bounds("task-detail-more").expect("footer more button rendered");
+
+        assert!(
+            due.left() >= card.left() && due.right() <= priority.left(),
+            "{locale:?}: due-date must truncate before priority button: due={due:?}, priority={priority:?}, card={card:?}"
+        );
+        assert!(
+            due.bottom() <= header.bottom() && priority.right() <= card.right(),
+            "{locale:?}: header controls must stay inside header/card: due={due:?}, priority={priority:?}, header={header:?}"
+        );
+        assert!(
+            list.left() >= card.left() && list.right() <= word_count.left(),
+            "{locale:?}: long list name must truncate before word count: list={list:?}, word_count={word_count:?}"
+        );
+        assert!(
+            word_count.right() <= more.left() && more.right() <= card.right(),
+            "{locale:?}: word count and more button must stay inside card footer: word_count={word_count:?}, more={more:?}, card={card:?}"
+        );
+        assert!(
+            word_count.size.width >= px(20.),
+            "{locale:?}: word count must stay readable without clipping: {word_count:?}"
+        );
+    }
+}

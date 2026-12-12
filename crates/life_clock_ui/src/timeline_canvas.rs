@@ -51,21 +51,23 @@ impl LifeClockPalette {
             LifeClockPaletteMode::FernTheme => {
                 let colors = theme.colors();
                 if !theme.is_dark() {
+                    let past_bg = colors.text.blend(gpui::black().opacity(0.12));
+                    let past_fg = theme::foreground_on(&[past_bg], 4.5);
                     Self {
-                        past_bg: rgb(0x16161a).into(),
+                        past_bg,
                         future_bg: colors.background,
-                        past_text: rgb(0x3f3f48).into(),
+                        past_text: past_bg.blend(past_fg.opacity(0.22)),
                         future_text: colors.text,
-                        age_heading: rgb(0xf4f4f5).into(),
-                        age_value: rgb(0xa1a1aa).into(),
+                        age_heading: past_bg.blend(past_fg.opacity(0.95)),
+                        age_value: past_bg.blend(past_fg.opacity(0.64)),
                         quote_text: colors.text,
                         quote_author: colors.text_muted,
                         help_bg: colors.text,
                         help_fg: colors.background,
-                        rail_btn_fg: rgb(0xf4f4f5).into(),
+                        rail_btn_fg: past_bg.blend(past_fg.opacity(0.95)),
                     }
                 } else {
-                    let past_bg: Hsla = rgb(0x09090c).into();
+                    let past_bg = colors.background.blend(gpui::black().opacity(0.45));
                     let future_bg = ensure_dark_split_contrast(past_bg, colors.elevated_surface_background);
                     Self {
                         past_bg,

@@ -1112,7 +1112,7 @@ impl TodoView {
                         v_flex()
                             .id("task-title-field")
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(108.))
                             .h_full()
                             .justify_center()
                             .debug_selector(|| format!("task-title-field-{id}"))
@@ -1178,17 +1178,36 @@ impl TodoView {
                             }),
                     )
                     // A closed task's tags are muted with it, as the original's.
-                    .children(task.tags.iter().map(|tag| {
-                        let color = tag_colors.get(tag).copied().unwrap_or(theme.colors().text_muted);
-                        div().flex_none().when(closed_view, |el| el.opacity(0.45)).child(Chip::new(tag.clone(), color))
-                    }))
+                    .when(!task.tags.is_empty(), |el| {
+                        el.child(
+                            h_flex()
+                                .min_w_0()
+                                .flex_shrink(1.)
+                                .max_w(px(160.))
+                                .overflow_hidden()
+                                .gap_1()
+                                .children(task.tags.iter().map(|tag| {
+                                    let color = tag_colors.get(tag).copied().unwrap_or(theme.colors().text_muted);
+                                    div()
+                                        .flex_none()
+                                        .when(closed_view, |el| el.opacity(0.45))
+                                        .child(Chip::new(tag.clone(), color))
+                                })),
+                        )
+                    })
                     // As the original's, a view across lists names each task's list after its tags.
                     .when(self.view.shows_list_names(), |el| {
                         let list = task
                             .list_id
                             .and_then(|id| self.lists.iter().find(|l| l.id == id))
                             .map_or(SharedString::new_static(strings.inbox), |l| l.name.clone().into());
-                        el.child(div().flex_none().child(Label::new(list).size(LabelSize::Small).color(Color::Muted)))
+                        el.child(
+                            div()
+                                .min_w_0()
+                                .flex_shrink(1.)
+                                .max_w(px(120.))
+                                .child(Label::new(list).size(LabelSize::Small).color(Color::Muted).truncate()),
+                        )
                     })
                     .when_some(task.location.as_deref().filter(|s| !s.trim().is_empty()), |el, loc| {
                         el.child(
@@ -1227,7 +1246,15 @@ impl TodoView {
                         .when(!closed_view, |el| {
                             el.when_some(
                                 crate::due_picker::short_timezone_label(task.timezone.as_deref(), task.is_floating, strings),
-                                |el, tz| el.child(Label::new(tz).size(LabelSize::XSmall).color(Color::Muted)),
+                                |el, tz| {
+                                    el.child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_shrink(1.)
+                                            .max_w(px(104.))
+                                            .child(Label::new(tz).size(LabelSize::XSmall).color(Color::Muted).truncate()),
+                                    )
+                                },
                             )
                         })
                         .child({
@@ -1242,9 +1269,10 @@ impl TodoView {
                                     }
                                 } else {
                                     Color::Accent
-                                });
+                                })
+                                .truncate();
                             if closed_view {
-                                due_label.into_any_element()
+                                div().min_w_0().flex_shrink(1.).max_w(px(170.)).child(due_label).into_any_element()
                             } else {
                                 let due_tip = match (self.preferences.countdown_dates, task.due_date) {
                                     (true, Some(d)) => format!("{} · {}", crate::calendar::format_date(d, strings, cx), strings.show_countdown_mode),
@@ -1252,6 +1280,9 @@ impl TodoView {
                                 };
                                 div()
                                     .id(SharedString::from(format!("due-toggle-{id}")))
+                                    .min_w_0()
+                                    .flex_shrink(1.)
+                                    .max_w(px(170.))
                                     .px_1()
                                     .rounded(px(4.))
                                     .cursor_pointer()

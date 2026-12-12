@@ -4594,3 +4594,123 @@ fn completed_subtasks_hide_completed_and_dnd_preserve_status(cx: &mut TestAppCon
     assert!(!reopened_root.is_completed(), "dropping a completed root at top level in an open section must reopen it");
     assert_eq!(reopened_root.section_id, Some(sec_b.id));
 }
+
+#[gpui::test]
+fn all_view_preserves_readable_title_width_with_dense_metadata(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = chrono::Local::now().date_naive();
+    let long_list = store
+        .create_list("Product Architecture & Platform Engineering Operations")
+        .unwrap();
+    let task = store
+        .add_task("Review Q4 Release Architecture & Rollout Checklist")
+        .unwrap();
+    store.set_list(task.id, Some(long_list.id)).unwrap();
+    store
+        .set_due(task.id, Some(today), Some(chrono::NaiveTime::from_hms_opt(9, 30, 0).unwrap()))
+        .unwrap();
+    store
+        .set_due_end(
+            task.id,
+            Some((today + chrono::Duration::days(44), Some(chrono::NaiveTime::from_hms_opt(18, 45, 0).unwrap()))),
+        )
+        .unwrap();
+    store.set_timezone(task.id, Some("America/New_York"), false).unwrap();
+    store.set_tags(task.id, &["architecture".into(), "release-ops".into(), "priority-p1".into()]).unwrap();
+    store.set_location(task.id, Some("San Francisco HQ Building 4")).unwrap();
+
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(700.)));
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.set_view(View::All, cx);
+            v.select(task.id, cx);
+        });
+    });
+    cx.run_until_parked();
+
+    let row_sel: &'static str = format!("task-row-{}", task.id).leak();
+    let title_sel: &'static str = format!("task-title-field-{}", task.id).leak();
+    let row = cx.debug_bounds(row_sel).expect("task row rendered in All view");
+    let title = cx.debug_bounds(title_sel).expect("task title field rendered in All view");
+    assert!(
+        title.size.width >= px(100.),
+        "dense metadata in All view must not crush task title: title={title:?}, row={row:?}"
+    );
+    assert!(
+        title.left() >= row.left() && title.right() <= row.right(),
+        "task title must stay within row bounds: title={title:?}, row={row:?}"
+    );
+}
+
+#[gpui::test]
+fn reload_inner_batches_view_kanban_timeline_and_section_color_settings(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let folder = store.add_list_folder("Work").unwrap();
+    let list = store.create_list("Roadmap").unwrap();
+    let sec_a = store.add_list_section(Some(list.id), "Backlog").unwrap();
+    let sec_b = store.add_list_section(Some(list.id), "EmptyColor").unwrap();
+    let view_key = format!("list:{}", list.id);
+
+    store.set_setting(&format!("show_details:{view_key}"), "1").unwrap();
+    store.set_setting(&format!("kanban:{view_key}"), "1").unwrap();
+    store.set_setting(&format!("kanban_workflow:{view_key}"), "1").unwrap();
+    store.set_setting(&format!("show_completed:{view_key}"), "0").unwrap();
+    store.set_setting(&format!("descending:{view_key}"), "1").unwrap();
+    store.set_setting(&format!("kanban:hide_new_section:{view_key}"), "1").unwrap();
+    store.set_setting(&format!("sort:{view_key}"), "priority").unwrap();
+    store.set_setting(&format!("timeline_scale:{view_key}"), "2").unwrap();
+    store.set_setting("kanban:column_size", "l").unwrap();
+    store.set_setting("kanban:column_color", "1").unwrap();
+    store.set_setting("kanban:quick_add", "1").unwrap();
+    store.set_setting("timeline_secondary_tz", "America/New_York").unwrap();
+    store.set_setting("timeline_color_by", "priority").unwrap();
+    store.set_setting("timeline_show_weekends", "0").unwrap();
+    store.set_setting(&format!("kanban:section_color:{}", sec_a.id), "#ff5500").unwrap();
+    store.set_setting(&format!("kanban:section_color:{}", sec_b.id), "").unwrap();
+    store.set_setting("collapsed_folders", &folder.id.to_string()).unwrap();
+    store.set_setting("collapsed_tags", "alpha\nbeta").unwrap();
+    store.set_setting("tags_collapsed", "1").unwrap();
+
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| v.set_view(View::List(list.id), cx));
+    });
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(v.show_details);
+        assert!(v.kanban.enabled);
+        assert!(v.kanban.workflow);
+        assert!(!v.show_completed);
+        assert!(v.sort_descending);
+        assert!(v.hide_new_section);
+        assert_eq!(v.sort_by, SortBy::Priority);
+        assert_eq!(v.kanban.column_size, 2);
+        assert!(v.kanban.column_color);
+        assert!(v.kanban.quick_add);
+        assert_eq!(v.timeline.secondary_tz.as_deref(), Some("America/New_York"));
+        assert_eq!(v.timeline.color_by, ColorBy::Priority);
+        assert!(!v.timeline.show_weekends);
+        assert_eq!(v.timeline.scale, 2);
+        assert_eq!(v.kanban.section_colors.get(&sec_a.id).map(String::as_str), Some("#ff5500"));
+        assert!(!v.kanban.section_colors.contains_key(&sec_b.id));
+        assert!(v.collapsed_folders.contains(&folder.id));
+        assert!(v.collapsed_tags.contains("alpha"));
+        assert!(v.collapsed_tags.contains("beta"));
+        assert!(v.tags_collapsed);
+    });
+}

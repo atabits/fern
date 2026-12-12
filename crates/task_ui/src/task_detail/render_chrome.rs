@@ -22,14 +22,16 @@ fn label_button(
     h_flex()
         .id(id)
         .relative()
+        .min_w_0()
+        .max_w_full()
         .gap_1p5()
         .px_1()
         .py_0p5()
         .rounded(px(6.))
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
-        .child(Icon::new(icon).size(IconSize::Large).color(color))
-        .child(Label::new(label).color(color))
+        .child(div().flex_none().flex().items_center().child(Icon::new(icon).size(IconSize::Large).color(color)))
+        .child(Label::new(label).color(color).truncate())
 }
 
 pub(super) struct DueBadge {
@@ -318,26 +320,38 @@ impl TaskDetail {
                         h_flex()
                             .id("due-date")
                             .debug_selector(|| "task-detail-due-date".into())
-                            .flex_none()
+                            .flex_shrink(1.)
+                            .min_w_0()
                             .max_w_full()
                             .gap_1p5()
                             .px_1p5()
                             .py_1()
                             .rounded(px(6.))
                             .opacity(0.75)
-                            .child(Icon::new(due.icon).color(due.color))
-                            .child(Label::new(due.text.clone()).color(due.color))
+                            .child(div().flex_none().flex().items_center().child(Icon::new(due.icon).color(due.color)))
+                            .child(Label::new(due.text.clone()).color(due.color).truncate())
                             .when(due.repeats, |el| {
-                                el.child(Icon::new(IconName::Repeat).size(IconSize::Small).color(due.color))
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .child(Icon::new(IconName::Repeat).size(IconSize::Small).color(due.color)),
+                                )
                             })
                             .into_any_element()
                     } else {
                         label_button("due-date", due.icon, due.text.clone(), due.color, button_hover)
                             .debug_selector(|| "task-detail-due-date".into())
-                            .flex_none()
-                            .max_w_full()
+                            .flex_shrink(1.)
                             .when(due.repeats, |el| {
-                                el.child(Icon::new(IconName::Repeat).size(IconSize::Small).color(due.color))
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .child(Icon::new(IconName::Repeat).size(IconSize::Small).color(due.color)),
+                                )
                             })
                             .on_click(cx.listener(|this, _, window, cx| this.open_popup_from_ui(Popup::Due, window, cx)))
                             .when(self.sticky_style.is_none() && self.session.popup == Some(Popup::Due), |el| {
@@ -752,20 +766,27 @@ impl TaskDetail {
                             h_flex()
                                 .id("list")
                                 .debug_selector(|| "task-detail-list".to_owned())
+                                .min_w_0()
+                                .flex_shrink(1.)
                                 .gap_1p5()
                                 .px_1p5()
                                 .py_1()
                                 .opacity(0.75)
-                                .child(Icon::new(list_icon).color(muted))
-                                .child(Label::new(list_name).color(muted)),
+                                .child(div().flex_none().flex().items_center().child(Icon::new(list_icon).color(muted)))
+                                .child(Label::new(list_name).color(muted).truncate()),
                         )
                     })
-                    .child(div().flex_1())
+                    .child(div().flex_1().min_w_0())
                     .when(!sticky && self.word_count > 0, |bar| {
                         bar.child(
-                            Label::new(strings.word_count.replace("{n}", &self.word_count.to_string()))
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted),
+                            div()
+                                .debug_selector(|| "task-detail-word-count".to_owned())
+                                .flex_none()
+                                .child(
+                                    Label::new(strings.word_count.replace("{n}", &self.word_count.to_string()))
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                ),
                         )
                     })
                 } else {
@@ -798,6 +819,7 @@ impl TaskDetail {
                         bar.child(
                             with_tip(
                                 label_button("list", list_icon, list_name, muted, button_hover)
+                                    .flex_shrink(1.)
                                     .debug_selector(|| "task-detail-list".to_owned()),
                                 "list-tip",
                                 strings.move_to,
@@ -814,12 +836,13 @@ impl TaskDetail {
                             }),
                         )
                     })
-                    .child(div().flex_1())
+                    .child(div().flex_1().min_w_0())
                     .when(self.copied_feedback, |bar| {
                         let chip_bg = sticky_tokens.map_or_else(|| theme.colors().accent.opacity(0.14), |t| t.surface);
                         let chip_color = sticky_tokens.map_or(Color::Accent, |t| Color::Custom(t.accent));
                         bar.child(
                             h_flex()
+                                .flex_none()
                                 .gap_1()
                                 .px_2()
                                 .py_0p5()
@@ -831,40 +854,51 @@ impl TaskDetail {
                     })
                     .when(!sticky && self.word_count > 0, |bar| {
                         bar.child(
-                            Label::new(strings.word_count.replace("{n}", &self.word_count.to_string()))
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted),
+                            div()
+                                .debug_selector(|| "task-detail-word-count".to_owned())
+                                .flex_none()
+                                .child(
+                                    Label::new(strings.word_count.replace("{n}", &self.word_count.to_string()))
+                                        .size(LabelSize::XSmall)
+                                        .color(Color::Muted),
+                                ),
                         )
                     })
                     .when(!sticky && self.session.draft.is_none(), |bar| {
                         bar.child(
-                            IconButton::new("format", IconName::Baseline)
-                                .toggle_state(self.format_bar)
-                                .when(!self.format_bar, |b| b.tip(strings.text_format, TipSide::Above))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.format_bar = !this.format_bar;
-                                    this.format_headings = false;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            IconButton::new("comments", IconName::MessageSquareText)
-                                .toggle_state(self.comment_open)
-                                .when(!self.comment_open, |b| b.tip(strings.comment_tip, TipSide::Above))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.comment_open = !this.comment_open;
-                                    if this.comment_open {
-                                        window.focus(&this.comment_input.focus_handle(cx), cx);
-                                    } else {
-                                        this.comment_emoji = false;
-                                    }
-                                    cx.notify();
-                                })),
+                            h_flex()
+                                .flex_none()
+                                .gap_1()
+                                .child(
+                                    IconButton::new("format", IconName::Baseline)
+                                        .toggle_state(self.format_bar)
+                                        .when(!self.format_bar, |b| b.tip(strings.text_format, TipSide::Above))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.format_bar = !this.format_bar;
+                                            this.format_headings = false;
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    IconButton::new("comments", IconName::MessageSquareText)
+                                        .toggle_state(self.comment_open)
+                                        .when(!self.comment_open, |b| b.tip(strings.comment_tip, TipSide::Above))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.comment_open = !this.comment_open;
+                                            if this.comment_open {
+                                                window.focus(&this.comment_input.focus_handle(cx), cx);
+                                            } else {
+                                                this.comment_emoji = false;
+                                            }
+                                            cx.notify();
+                                        })),
+                                ),
                         )
                     })
                     .child(
                         div()
                             .debug_selector(|| "task-detail-more".to_owned())
+                            .flex_none()
                             .relative()
                             .child(
                                 IconButton::new("more", IconName::Ellipsis)

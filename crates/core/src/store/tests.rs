@@ -3647,3 +3647,31 @@ fn prepared_attachment_from_bytes_validates_and_saves() -> Result<()> {
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn settings_batch_reads_exact_keys_and_prefixes_safely() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    store.set_setting("kanban:column_size", "l")?;
+    store.set_setting("kanban:section_color:a", "#ff0000")?;
+    store.set_setting("kanban:section_color:b", "#00ff00")?;
+    store.set_setting("kanban_section_color:not_a_match", "#0000ff")?;
+    store.set_setting("prefix%wild:hit", "yes")?;
+    store.set_setting("prefixXwild:miss", "no")?;
+    store.set_setting("unrelated", "ignored")?;
+
+    assert!(store.settings_batch(&[], &[])?.is_empty());
+
+    let batch = store.settings_batch(
+        &["kanban:column_size", "missing_key"],
+        &["kanban:section_color:", "prefix%wild:"],
+    )?;
+    assert_eq!(batch.len(), 4);
+    assert_eq!(batch.get("kanban:column_size").map(String::as_str), Some("l"));
+    assert_eq!(batch.get("kanban:section_color:a").map(String::as_str), Some("#ff0000"));
+    assert_eq!(batch.get("kanban:section_color:b").map(String::as_str), Some("#00ff00"));
+    assert_eq!(batch.get("prefix%wild:hit").map(String::as_str), Some("yes"));
+    assert!(!batch.contains_key("kanban_section_color:not_a_match"));
+    assert!(!batch.contains_key("prefixXwild:miss"));
+    assert!(!batch.contains_key("unrelated"));
+    Ok(())
+}

@@ -362,7 +362,7 @@ pub fn foreground_on(stops: &[Hsla], target: f32) -> Hsla {
 }
 
 /// Keep the original fill color for controls while small accent text remains readable across all surfaces.
-pub(crate) fn readable_accent_on(accent: Hsla, surfaces: &[Hsla], ink: Hsla) -> Hsla {
+pub fn readable_accent_on(accent: Hsla, surfaces: &[Hsla], ink: Hsla) -> Hsla {
     let passes = |candidate| surfaces.iter().all(|&surface| contrast(candidate, surface) >= 4.5);
     if passes(accent) {
         return accent;

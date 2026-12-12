@@ -782,37 +782,37 @@ impl TodoView {
             self.refresh_list_colors();
             self.refresh_archived_list_ids();
         }
-        if let Some(filters) = self.check(self.store.filters()) {
+        let filters = self.check(self.store.filters());
+        let hidden_for_suggestions = {
             let list_tree = fern_core::ListTree::build(&self.lists);
-            self.filters = filters
-                .into_iter()
-                .map(|filter| {
-                    let count = all_tasks
-                        .iter()
-                        .filter(|t| filter.matches_with_lists(t, today, week_start, Some(&list_tree)))
-                        .count();
-                    (filter, count)
-                })
-                .collect();
-            if let View::Filter(id) = self.view
-                && !self.filters.iter().any(|(filter, _)| filter.id == id)
+            if let Some(filters) = filters {
+                self.filters = filters
+                    .into_iter()
+                    .map(|filter| {
+                        let count = all_tasks
+                            .iter()
+                            .filter(|t| filter.matches_with_lists(t, today, week_start, Some(&list_tree)))
+                            .count();
+                        (filter, count)
+                    })
+                    .collect();
+                if let View::Filter(id) = self.view
+                    && !self.filters.iter().any(|(filter, _)| filter.id == id)
+                {
+                    self.view = View::Inbox;
+                    switched = true;
+                }
+            }
+            // The current list may have been deleted.
+            if let View::List(id) = self.view
+                && !self.lists.iter().any(|l| l.id == id)
             {
                 self.view = View::Inbox;
                 switched = true;
             }
-        }
-        // The current list may have been deleted.
-        if let View::List(id) = self.view
-            && !self.lists.iter().any(|l| l.id == id)
-        {
-            self.view = View::Inbox;
-            switched = true;
-        }
-        if switched {
-            self.active_inline_project = None;
-        } else {
-            let list_tree = fern_core::ListTree::build(&self.lists);
-            if let Some(active_sub) = self.active_inline_project {
+            if switched {
+                self.active_inline_project = None;
+            } else if let Some(active_sub) = self.active_inline_project {
                 let valid = self.preferences.show_subprojects_in_list
                     && matches!(self.view, View::List(root_id)
                         if active_sub != root_id
@@ -822,7 +822,9 @@ impl TodoView {
                     self.active_inline_project = None;
                 }
             }
-        }
+            (self.suggestions_open.is_some() && self.view == View::Today)
+                .then(|| list_tree.effectively_hidden_ids())
+        };
         self.sync_subview_active(cx);
         self.sync_input_placeholder(cx);
         self.completing.retain(|id, pending| {
@@ -843,40 +845,47 @@ impl TodoView {
             .filter(|t| !t.is_closed() && !t.is_deleted())
             .filter_map(|t| t.due_date)
             .collect();
-        self.reload_view_settings();
-        self.kanban.column_size = match self.store.setting("kanban:column_size").ok().flatten().as_deref() {
+
+        let view_key = self.view_key();
+        let mut setting_keys = Self::view_setting_keys(&view_key);
+        let timeline_scale_key = format!("timeline_scale:{view_key}");
+        setting_keys.push(timeline_scale_key.clone());
+        let mut key_refs: Vec<&str> = setting_keys.iter().map(String::as_str).collect();
+        key_refs.extend_from_slice(&[
+            "kanban:column_size",
+            "kanban:column_color",
+            "kanban:quick_add",
+            "timeline_secondary_tz",
+            "timeline_color_by",
+            "timeline_show_weekends",
+            "collapsed_folders",
+            "collapsed_tags",
+            "tags_collapsed",
+        ]);
+        let settings = self
+            .store
+            .settings_batch(&key_refs, &["kanban:section_color:"])
+            .unwrap_or_default();
+
+        self.reload_view_settings_from(&settings);
+        self.kanban.column_size = match settings.get("kanban:column_size").map(String::as_str) {
             Some("s") => 0,
             Some("l") => 2,
             _ => 1,
         };
-        self.kanban.column_color = self.store.setting("kanban:column_color").ok().flatten().is_some_and(|v| v == "1");
-        self.kanban.quick_add = self.store.setting("kanban:quick_add").ok().flatten().is_some_and(|v| v == "1");
-        self.timeline.secondary_tz = self
-            .store
-            .setting("timeline_secondary_tz")
-            .ok()
-            .flatten()
+        self.kanban.column_color = settings.get("kanban:column_color").is_some_and(|v| v == "1");
+        self.kanban.quick_add = settings.get("kanban:quick_add").is_some_and(|v| v == "1");
+        self.timeline.secondary_tz = settings
+            .get("timeline_secondary_tz")
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty() && crate::calendar::is_valid_timezone(s));
-        self.timeline.color_by = self
-            .store
-            .setting("timeline_color_by")
-            .ok()
-            .flatten()
-            .and_then(|c| ColorBy::from_code(&c))
+        self.timeline.color_by = settings
+            .get("timeline_color_by")
+            .and_then(|c| ColorBy::from_code(c))
             .unwrap_or(ColorBy::List);
-        self.timeline.show_weekends = self
-            .store
-            .setting("timeline_show_weekends")
-            .ok()
-            .flatten()
-            .as_deref()
-            != Some("0");
-        self.timeline.scale = self
-            .store
-            .setting(&format!("timeline_scale:{}", self.view_key()))
-            .ok()
-            .flatten()
+        self.timeline.show_weekends = settings.get("timeline_show_weekends").map(String::as_str) != Some("0");
+        self.timeline.scale = settings
+            .get(&timeline_scale_key)
             .and_then(|s| s.parse().ok())
             .filter(|s| *s < 3)
             .unwrap_or(0);
@@ -890,28 +899,29 @@ impl TodoView {
             .sections
             .iter()
             .filter_map(|s| {
-                self.store
-                    .setting(&format!("kanban:section_color:{}", s.id))
-                    .ok()
-                    .flatten()
+                settings
+                    .get(&format!("kanban:section_color:{}", s.id))
                     .filter(|c| !c.is_empty())
-                    .map(|c| (s.id, c))
+                    .map(|c| (s.id, c.clone()))
             })
             .collect();
         self.folders = self.store.list_folders().unwrap_or_default();
-        self.collapsed_folders = self
-            .store
-            .setting("collapsed_folders")
-            .ok()
-            .flatten()
-            .unwrap_or_default()
+        self.collapsed_folders = settings
+            .get("collapsed_folders")
+            .map(String::as_str)
+            .unwrap_or("")
             .split(',')
             .filter_map(|id| Id::parse_str(id).ok())
             .collect();
-        self.collapsed_tags = self.store.setting("collapsed_tags").ok().flatten().unwrap_or_default().lines().map(str::to_owned).collect();
-        self.tags_collapsed = self.store.setting("tags_collapsed").ok().flatten().is_some_and(|v| v == "1");
-        if self.suggestions_open.is_some() && self.view == View::Today {
-            let hidden = fern_core::ListTree::build(&self.lists).effectively_hidden_ids();
+        self.collapsed_tags = settings
+            .get("collapsed_tags")
+            .map(String::as_str)
+            .unwrap_or("")
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        self.tags_collapsed = settings.get("tags_collapsed").is_some_and(|v| v == "1");
+        if let Some(hidden) = hidden_for_suggestions {
             let visible_tasks: Vec<Task> = all_tasks
                 .iter()
                 .filter(|t| t.list_id.is_none_or(|id| !hidden.contains(&id)))

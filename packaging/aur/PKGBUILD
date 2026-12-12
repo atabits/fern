@@ -1,6 +1,6 @@
 # Maintainer: Amin Atabiev <endlessspring.of@gmail.com>
 pkgname=fern-tasks-bin
-pkgver=0.3.0
+pkgver=0.4.2
 pkgrel=1
 pkgdesc="Tasks, horizons, calendar, habits, focus, and plugins in one native app"
 arch=('x86_64' 'aarch64')

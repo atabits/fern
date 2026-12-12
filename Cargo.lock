@@ -1748,6 +1748,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fern_cli"
+version = "0.4.2"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs",
+ "fern_core",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "uuid",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "fern_core"
 version = "0.4.2"
 dependencies = [

@@ -1,0 +1,299 @@
+use std::path::Path;
+use std::process::{Command, Output};
+
+use chrono::{Duration, Local};
+use fern_core::Store;
+use serde_json::Value;
+
+fn run_cli(data_dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fern-cli"))
+        .env("FERN_DATA_DIR", data_dir)
+        .args(args)
+        .output()
+        .expect("failed to execute fern-cli binary")
+}
+
+fn parse_json_stdout(output: &Output) -> Value {
+    assert!(
+        output.status.success(),
+        "expected success, got {:?}\nstdout: {}\nstderr: {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stderr.is_empty(),
+        "expected clean stderr on success, got: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|err| {
+        panic!(
+            "stdout is not valid JSON ({err}): {}",
+            String::from_utf8_lossy(&output.stdout)
+        )
+    })
+}
+
+#[test]
+fn read_commands_on_empty_dir_return_empty_json_without_creating_db() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        &["list", "--json"][..],
+        &["today", "--json"][..],
+        &["inbox", "--json"][..],
+        &["search", "anything", "--json"][..],
+    ] {
+        let out = run_cli(dir.path(), args);
+        let value = parse_json_stdout(&out);
+        assert_eq!(value, serde_json::json!([]), "args={args:?}");
+    }
+    assert!(
+        !dir.path().join("tasks.db").exists(),
+        "read-only commands must not create an empty tasks.db"
+    );
+}
+
+#[test]
+fn add_list_today_inbox_search_done_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let today = Local::now().date_naive();
+    let tomorrow = today + Duration::days(1);
+
+    // Seed a Work list directly in the isolated DB to verify ^list and --list resolution.
+    {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        store.create_list("Work").unwrap();
+    }
+
+    // 1. Quick-add parsing into Inbox.
+    let out = run_cli(
+        dir.path(),
+        &["add", "Buy", "milk", "tomorrow", "at", "18:00", "#home", "!1", "--json"],
+    );
+    let milk = parse_json_stdout(&out);
+    let milk_id = milk["id"].as_str().unwrap().to_owned();
+    assert_eq!(milk["title"], "Buy milk");
+    assert_eq!(milk["priority"], "high");
+    assert_eq!(milk["due_date"], tomorrow.format("%Y-%m-%d").to_string());
+    assert_eq!(milk["due_time"], "18:00");
+    assert_eq!(milk["tags"], serde_json::json!(["home"]));
+    assert!(milk["list_id"].is_null());
+
+    // 2. Explicit flags overriding/setting Work list, due today, tag, and notes.
+    let out = run_cli(
+        dir.path(),
+        &[
+            "--json",
+            "add",
+            "--list",
+            "Work",
+            "--priority",
+            "medium",
+            "--due",
+            "today",
+            "--tag",
+            "ops",
+            "--notes",
+            "Check deployment metrics",
+            "Ship v0.4.3",
+        ],
+    );
+    let ship = parse_json_stdout(&out);
+    let ship_id = ship["id"].as_str().unwrap().to_owned();
+    assert_eq!(ship["title"], "Ship v0.4.3");
+    assert_eq!(ship["list_name"], "Work");
+    assert_eq!(ship["priority"], "medium");
+    assert_eq!(ship["due_date"], today.format("%Y-%m-%d").to_string());
+    assert_eq!(ship["tags"], serde_json::json!(["ops"]));
+    assert_eq!(ship["notes"], "Check deployment metrics");
+
+    // 3. Literal mode (--no-parse) preserves tokens verbatim.
+    let out = run_cli(
+        dir.path(),
+        &["add", "--no-parse", "--json", "Literal #raw !1 tomorrow"],
+    );
+    let literal = parse_json_stdout(&out);
+    assert_eq!(literal["title"], "Literal #raw !1 tomorrow");
+    assert_eq!(literal["tags"], serde_json::json!([]));
+    assert!(literal["due_date"].is_null());
+
+    // 4. today returns only tasks due today (or overdue), not tomorrow's task.
+    let today_tasks = parse_json_stdout(&run_cli(dir.path(), &["today", "--json"]));
+    let today_ids: Vec<&str> = today_tasks
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["id"].as_str())
+        .collect();
+    assert_eq!(today_ids, vec![ship_id.as_str()]);
+
+    // 5. inbox returns only tasks without a list.
+    let inbox_tasks = parse_json_stdout(&run_cli(dir.path(), &["inbox", "--json"]));
+    let inbox_titles: Vec<&str> = inbox_tasks
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["title"].as_str())
+        .collect();
+    assert!(inbox_titles.contains(&"Buy milk"));
+    assert!(inbox_titles.contains(&"Literal #raw !1 tomorrow"));
+    assert!(!inbox_titles.contains(&"Ship v0.4.3"));
+
+    // 6. list filters by list and tag.
+    let work_tasks = parse_json_stdout(&run_cli(dir.path(), &["list", "--list", "Work", "--json"]));
+    assert_eq!(work_tasks.as_array().unwrap().len(), 1);
+    assert_eq!(work_tasks[0]["id"], ship_id);
+
+    let tagged = parse_json_stdout(&run_cli(dir.path(), &["list", "--tag", "HOME", "--json"]));
+    assert_eq!(tagged.as_array().unwrap().len(), 1);
+    assert_eq!(tagged[0]["id"], milk_id);
+
+    // 7. search matches title and notes.
+    let by_notes = parse_json_stdout(&run_cli(dir.path(), &["search", "deployment", "metrics", "--json"]));
+    assert_eq!(by_notes.as_array().unwrap().len(), 1);
+    assert_eq!(by_notes[0]["id"], ship_id);
+
+    // 8. Ambiguous short UUIDv7 prefix fails cleanly on stderr with empty stdout.
+    let shared_prefix = &milk_id[..6];
+    assert!(ship_id.starts_with(shared_prefix));
+    let ambiguous = run_cli(dir.path(), &["done", shared_prefix, "--json"]);
+    assert!(!ambiguous.status.success());
+    assert!(ambiguous.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&ambiguous.stderr);
+    assert!(stderr.contains("ambiguous"), "unexpected stderr: {stderr}");
+
+    // 9. done with a unique short prefix completes the task; repeating done reports already_completed.
+    let diff_idx = ship_id
+        .bytes()
+        .zip(milk_id.bytes())
+        .position(|(a, b)| a != b)
+        .unwrap_or(ship_id.len());
+    let literal_id = literal["id"].as_str().unwrap();
+    let diff_idx2 = ship_id
+        .bytes()
+        .zip(literal_id.bytes())
+        .position(|(a, b)| a != b)
+        .unwrap_or(ship_id.len());
+    let unique_prefix_len = (diff_idx.max(diff_idx2) + 1).min(ship_id.len());
+    let short_ship_prefix = &ship_id[..unique_prefix_len];
+    assert!(short_ship_prefix.len() < ship_id.len(), "prefix must be shorter than full UUID");
+
+    let done = parse_json_stdout(&run_cli(dir.path(), &["done", short_ship_prefix, "--json"]));
+    assert_eq!(done["id"], ship_id);
+    assert_eq!(done["completed"], true);
+    assert_eq!(done["already_completed"], false);
+    assert_eq!(done["repeated"], false);
+
+    let done_again = parse_json_stdout(&run_cli(dir.path(), &["done", &ship_id, "--json"]));
+    assert_eq!(done_again["already_completed"], true);
+
+    let completed = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["list", "--status", "completed", "--json"],
+    ));
+    assert_eq!(completed.as_array().unwrap().len(), 1);
+    assert_eq!(completed[0]["id"], ship_id);
+
+    // 10. Repeating task advances on done and emits completed_copy_id + next_due_date.
+    let repeat_task = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["add", "Daily standup today every day", "--json"],
+    ));
+    let repeat_id = repeat_task["id"].as_str().unwrap().to_owned();
+    let repeat_done = parse_json_stdout(&run_cli(dir.path(), &["done", &repeat_id, "--json"]));
+    assert_eq!(repeat_done["repeated"], true);
+    assert!(repeat_done["completed_copy_id"].as_str().is_some());
+    assert_eq!(
+        repeat_done["next_due_date"],
+        tomorrow.format("%Y-%m-%d").to_string()
+    );
+
+    // 11. Human-readable text output works cleanly without --json.
+    let text_out = run_cli(dir.path(), &["inbox"]);
+    assert!(text_out.status.success());
+    let text = String::from_utf8_lossy(&text_out.stdout);
+    assert!(text.contains("Buy milk"));
+    assert!(text.contains("#home"));
+
+    // 12. Unknown list fails cleanly on stderr with empty stdout; --version and --help work.
+    let missing_list = run_cli(dir.path(), &["list", "--list", "DoesNotExist", "--json"]);
+    assert!(!missing_list.status.success());
+    assert!(missing_list.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&missing_list.stderr).contains("not found"));
+
+    let version_out = run_cli(dir.path(), &["--version"]);
+    assert!(version_out.status.success());
+    assert!(String::from_utf8_lossy(&version_out.stdout).starts_with("fern-cli "));
+
+    let help_out = run_cli(dir.path(), &["--help"]);
+    assert!(help_out.status.success());
+    assert!(String::from_utf8_lossy(&help_out.stdout).contains("COMMANDS:"));
+}
+
+#[test]
+fn data_dir_flag_overrides_fern_data_dir_env() {
+    let env_dir = tempfile::tempdir().unwrap();
+    let flag_dir = tempfile::tempdir().unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_fern-cli"))
+        .env("FERN_DATA_DIR", env_dir.path())
+        .args([
+            "--data-dir",
+            flag_dir.path().to_str().unwrap(),
+            "add",
+            "--json",
+            "Flag wins",
+        ])
+        .output()
+        .unwrap();
+    let added = parse_json_stdout(&out);
+    assert_eq!(added["title"], "Flag wins");
+
+    assert!(flag_dir.path().join("tasks.db").exists());
+    assert!(!env_dir.path().join("tasks.db").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_mutations_send_reload_signal_to_running_desktop_socket() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::unix::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock = fern_cli::ipc::socket_path(dir.path());
+    if let Some(parent) = sock.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let _ = std::fs::remove_file(&sock);
+    let listener = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let mut received = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let _ = stream.write_all(b"OK\n");
+            received.push(line);
+        }
+        received
+    });
+
+    let add_out = Command::new(env!("CARGO_BIN_EXE_fern-cli"))
+        .env("FERN_DATA_DIR", dir.path())
+        .args(["add", "--json", "Trigger reload"])
+        .output()
+        .unwrap();
+    let task = parse_json_stdout(&add_out);
+    let task_id = task["id"].as_str().unwrap().to_owned();
+
+    let done_out = Command::new(env!("CARGO_BIN_EXE_fern-cli"))
+        .env("FERN_DATA_DIR", dir.path())
+        .args(["done", "--json", &task_id])
+        .output()
+        .unwrap();
+    let _ = parse_json_stdout(&done_out);
+
+    let received = server.join().unwrap();
+    assert_eq!(received, vec!["reload\n", "reload\n"]);
+    let _ = std::fs::remove_file(&sock);
+}

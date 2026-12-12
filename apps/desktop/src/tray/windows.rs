@@ -70,6 +70,7 @@ struct State {
     menu_open: bool,
     taskbar_created: u32,
     activate_instance: u32,
+    reload_data: u32,
 }
 
 thread_local! {
@@ -222,6 +223,7 @@ pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
         menu_open: false,
         taskbar_created: unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) },
         activate_instance: crate::single_instance::activate_message(),
+        reload_data: crate::single_instance::reload_message(),
     }));
 }
 
@@ -552,6 +554,10 @@ unsafe extern "system" fn subclass_proc(
                 STATE.set(Some(state));
                 restore(hwnd);
                 send_action(TrayAction::Activate);
+                return LRESULT(0);
+            }
+            msg if state.reload_data != 0 && msg == state.reload_data => {
+                send_action(TrayAction::Reload);
                 return LRESULT(0);
             }
             _ => {}

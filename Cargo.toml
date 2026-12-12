@@ -24,6 +24,7 @@ members = [
     "crates/things_ui",
     "crates/todo_ui",
     "crates/ui",
+    "apps/cli",
     "apps/desktop",
     "apps/server",
 ]
@@ -48,6 +49,7 @@ calendar_ui = { path = "crates/calendar_ui" }
 countdown_ui = { path = "crates/countdown_ui" }
 desktop_common = { path = "crates/desktop_common" }
 desktop_sync = { path = "crates/desktop_sync" }
+fern_cli = { path = "apps/cli" }
 fern_core = { path = "crates/core" }
 fern_i18n = { path = "crates/i18n" }
 fern_server = { path = "apps/server" }

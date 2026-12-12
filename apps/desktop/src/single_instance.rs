@@ -18,6 +18,7 @@ pub enum IpcCommand {
     Toggle,
     FocusMini,
     NewNote,
+    Reload,
     DeepLink(String),
 }
 
@@ -30,6 +31,7 @@ impl IpcCommand {
             Self::Toggle => "toggle\n".to_owned(),
             Self::FocusMini => "focus-mini\n".to_owned(),
             Self::NewNote => "new-note\n".to_owned(),
+            Self::Reload => "reload\n".to_owned(),
             Self::DeepLink(uri) => {
                 let sanitized: String = uri.chars().filter(|&c| c != '\n' && c != '\r').collect();
                 format!("link {sanitized}\n")
@@ -48,6 +50,8 @@ impl IpcCommand {
             Self::FocusMini
         } else if trimmed == "new-note" {
             Self::NewNote
+        } else if trimmed == "reload" {
+            Self::Reload
         } else if let Some(uri) = trimmed.strip_prefix("link ") {
             let uri = uri.trim();
             if uri.is_empty() {
@@ -130,6 +134,10 @@ mod platform {
 
     pub fn activate_message() -> u32 {
         unsafe { RegisterWindowMessageW(w!("FernActivateInstance")) }
+    }
+
+    pub fn reload_message() -> u32 {
+        unsafe { RegisterWindowMessageW(w!("FernReloadData")) }
     }
 
     pub(crate) fn mutex_name(data_dir: &Path) -> String {
@@ -412,7 +420,7 @@ mod platform {
 pub use platform::{InstanceGuard, release};
 
 #[cfg(windows)]
-pub use platform::{activate_message, register_window, take_pending_command};
+pub use platform::{activate_message, register_window, reload_message, take_pending_command};
 #[cfg(all(windows, test))]
 pub use platform::take_pending_link;
 
@@ -454,6 +462,7 @@ mod tests {
             IpcCommand::Toggle,
             IpcCommand::FocusMini,
             IpcCommand::NewNote,
+            IpcCommand::Reload,
             IpcCommand::DeepLink("fern://plugin/pomodoro/start?minutes=25".into()),
         ] {
             assert_eq!(IpcCommand::decode(&cmd.encode()), cmd);
@@ -510,6 +519,7 @@ mod tests {
             IpcCommand::Toggle,
             IpcCommand::FocusMini,
             IpcCommand::NewNote,
+            IpcCommand::Reload,
             IpcCommand::DeepLink("fern://plugin/pomodoro/start?minutes=25".into()),
         ] {
             platform::write_pending_command(&dir, &cmd);
@@ -568,10 +578,11 @@ mod tests {
 
         assert!(acquire(&dir, IpcCommand::QuickAdd).unwrap().is_none());
         assert!(acquire(&dir, IpcCommand::Toggle).unwrap().is_none());
+        assert!(acquire(&dir, IpcCommand::Reload).unwrap().is_none());
         assert!(acquire(&dir, IpcCommand::DeepLink("fern://task/123".into())).unwrap().is_none());
 
         let mut received = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..4 {
             received.push(rx.try_recv().expect("queued command"));
         }
         assert_eq!(
@@ -579,6 +590,7 @@ mod tests {
             vec![
                 IpcCommand::QuickAdd,
                 IpcCommand::Toggle,
+                IpcCommand::Reload,
                 IpcCommand::DeepLink("fern://task/123".into()),
             ]
         );

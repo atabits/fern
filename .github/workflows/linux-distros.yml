@@ -45,6 +45,7 @@ env:
 jobs:
   build-linux-packages:
     runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: |

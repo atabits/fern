@@ -14,9 +14,69 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run_rust: ${{ steps.filter.outputs.run_rust }}
+    steps:
+      - name: Classify changed files
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          files=""
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_NUMBER" ]; then
+            files="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename' || true)"
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+            files="$(gh api "repos/${REPO}/compare/${BEFORE_SHA}...${AFTER_SHA}" --jq '.files[].filename' || true)"
+          fi
+
+          if [ -z "$files" ]; then
+            echo "No file list available; running full Rust CI (fail-safe)."
+            echo "run_rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          file_count=$(printf '%s\n' "$files" | wc -l)
+          if [ "$EVENT_NAME" = "push" ] && [ "$file_count" -ge 300 ]; then
+            echo "Compare list may be truncated ($file_count files); running full Rust CI (fail-safe)."
+            echo "run_rust=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          run_rust=false
+          while IFS= read -r path; do
+            [ -z "$path" ] && continue
+            case "$path" in
+              README.md|AGENTS.md|CLA.md|LICENSE|LICENSE.*|docs/*)
+                ;;
+              *)
+                echo "Non-docs change detected: $path"
+                run_rust=true
+                break
+                ;;
+            esac
+          done <<< "$files"
+
+          echo "run_rust=${run_rust}" >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.name }}
+    needs: changes
+    if: needs.changes.outputs.run_rust == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -52,7 +112,10 @@ jobs:
 
   wasm-check:
     name: WASM shared crates check
+    needs: changes
+    if: needs.changes.outputs.run_rust == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 

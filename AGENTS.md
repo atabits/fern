@@ -83,6 +83,7 @@ cargo build --profile dbg -p fern_desktop
 ```
 
 - **Protect user data:** When launching debug builds manually, set `FERN_DATA_DIR` to a temporary directory so the user's real `tasks.db` is untouched.
+- **Isolate `CARGO_TARGET_DIR` for worktrees:** Never share `CARGO_TARGET_DIR` across multiple `git worktree` checkouts. In debug builds, `crates/assets` (`rust-embed`) bakes absolute worktree paths into `libassets-*.rlib`, causing `fern_desktop` asset tests to fail once the temporary worktree is removed (until `cargo clean -p assets`).
 - **Disk cleanup:** Avoid bare `cargo clean` if `target/` contains release binaries or QA artifacts; remove only `target/debug` when reclaiming debug cache space.
 
 ---
@@ -96,6 +97,11 @@ cargo build --profile dbg -p fern_desktop
   - Keep blocking I/O, HTTP (`ureq`), and heavy exports off the foreground UI thread via `cx.background_spawn(...)`.
   - Always `.detach()`, `.detach_and_log_err(cx)`, `.await`, or store `gpui::Task` values (dropping a `Task` cancels it).
   - After mutating SQLite data that other windows (e.g., sticky notes) also display, call `desktop_common::data_version::data_changed(cx.entity_id(), cx)`.
+  - **Rows with badges & popovers (overflow discipline):** In rows with a title and right-side badges or buttons, apply `.truncate()` on the inner `Label` and give the button/slot `.min_w_0().max_w_full().flex_shrink(1.)`. Never put `.overflow_hidden()` on a container that anchors a `PopoverAttachment` (it clips the popover). Verify long strings (EN/RU/DE, multi-day date ranges, time zones) in narrow cards (`402px`) and with the narrow macOS rail (`66pt`).
+- **SQLite migrations & E2EE sync safety:** Any migration that modifies or deletes rows in synced tables (`tasks`, `lists`, `list_sections`, `tags`, etc.) must be covered by a `crates/core` test (see `assert_sync_migration_invariants` in `crates/core/src/sync/tests.rs`) verifying:
+  1. Clean `since=0` replay onto a fresh peer with zero foreign-key violations (`PRAGMA foreign_key_check`),
+  2. Upgrading after `reset_sync_cursors(true)` (empty `sync_watermarks`),
+  3. Zero spurious `note conflict` markers when applying a newer remote `notes` edit via `apply_changes_detailed` to untouched tasks.
 - **Cross-platform builds:** Gate Win32/WinRT code (`windows`, `raw-window-handle`, `tray`) behind `#[cfg(windows)]` so Linux and macOS CI never break.
 
 ---

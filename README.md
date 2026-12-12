@@ -278,6 +278,7 @@ Thanks to [HeliusHao](https://github.com/HeliusHao) for contributing the Simplif
 Copyright © Amin Atabiev and contributors.
 
 - **Fern Desktop, `fern-server`, and all crates in this repository** are free software licensed under the [GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`). If you distribute a modified version or operate one as a network service, you must make its complete corresponding source code available under the same license.
+- **The plugin SDK (`sdk/fern-sdk`, `@fern/sdk`)** is licensed under the [MIT License](sdk/fern-sdk/LICENSE) so plugin authors can build and distribute plugins under any compatible license.
 - **Fern Cloud** (the optional hosted multi-tenant sync service at `fern.atabits.com`) is a separate private service operated by the copyright holder to sustain development. Fern never requires Fern Cloud and works 100% locally offline or with the open-source `fern-server`.
 - **Contributions** to this repository require agreement with [CLA.md](CLA.md) so the maintainer can legally sustain the project, publish to platform app stores, and operate Fern Cloud while keeping Fern open source under AGPL-3.0-or-later.
 

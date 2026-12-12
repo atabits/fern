@@ -2,7 +2,7 @@
   "name": "@fern/sdk",
   "version": "0.1.0",
   "description": "Lightweight TypeScript and JSX SDK for Fern desktop plugins",
-  "license": "AGPL-3.0-or-later",
+  "license": "MIT",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
@@ -22,6 +22,7 @@
     "./fern.d.ts": "./fern.d.ts"
   },
   "files": [
+    "LICENSE",
     "src",
     "fern.d.ts",
     "tsconfig.json",

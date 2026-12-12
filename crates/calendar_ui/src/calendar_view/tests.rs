@@ -157,7 +157,7 @@ fn calendar_year_day_card_and_jumps_use_the_clicked_date(cx: &mut TestAppContext
     let task_position = cx.debug_bounds(task_selector).unwrap().center();
     cx.simulate_mouse_move(task_position, None, modifiers);
     cx.simulate_click(task_position, modifiers);
-    cx.update(|_, cx| assert_eq!(view.read(cx).card, Some((task.id, day))));
+    cx.update(|_, cx| assert_eq!(view.read(cx).card, Some(OpenCard { anchor: task.id, task: task.id, day })));
     cx.simulate_keystrokes("escape");
     assert!(cx.debug_bounds("year-day-card").is_some());
     cx.simulate_keystrokes("escape");
@@ -339,7 +339,7 @@ fn month_cell_creates_a_task_for_its_date_and_list_without_intercepting_task_cli
     cx.simulate_click(bar, modifiers);
     cx.update(|_, cx| {
         let view = view.read(cx);
-        assert_eq!(view.card, Some((task.id, day)));
+        assert_eq!(view.card, Some(OpenCard { anchor: task.id, task: task.id, day }));
         assert!(view.task_editor.is_none());
     });
     cx.simulate_keystrokes("escape");
@@ -568,7 +568,7 @@ fn unchecking_a_calendar_card_reopens_the_task(cx: &mut TestAppContext) {
     let modifiers = Modifiers::default();
     cx.simulate_mouse_move(position, None, modifiers);
     cx.simulate_click(position, modifiers);
-    cx.update(|_, cx| assert_eq!(view.read(cx).card, Some((task.id, today))));
+    cx.update(|_, cx| assert_eq!(view.read(cx).card, Some(OpenCard { anchor: task.id, task: task.id, day: today })));
     let header = cx.debug_bounds("task-detail-header").expect("calendar task card is rendered");
     let position = point(header.left() + px(27.), header.center().y);
     cx.simulate_mouse_move(position, None, modifiers);
@@ -578,7 +578,7 @@ fn unchecking_a_calendar_card_reopens_the_task(cx: &mut TestAppContext) {
     assert_eq!(reopened.due_date, Some(today));
     cx.update(|_, cx| {
         let view = view.read(cx);
-        assert_eq!(view.card, Some((task.id, today)));
+        assert_eq!(view.card, Some(OpenCard { anchor: task.id, task: task.id, day: today }));
         assert!(view.tasks_on(today).iter().any(|task| !task.is_closed()));
     });
 }
@@ -2112,7 +2112,7 @@ fn spanning_bar_interactions_click_checkbox_drag_drop_and_resize(cx: &mut TestAp
     cx.simulate_click(sprint_bar.center(), modifiers);
     cx.run_until_parked();
     view.read_with(cx, |cal, _| {
-        assert_eq!(cal.card, Some((sprint.id, tue)), "clicking spanning bar should open its task card");
+        assert_eq!(cal.card, Some(OpenCard { anchor: sprint.id, task: sprint.id, day: tue }), "clicking spanning bar should open its task card");
         assert!(cal.task_editor.is_none(), "clicking spanning bar MUST NOT also open day task editor underneath");
     });
 
@@ -2399,4 +2399,80 @@ fn day_and_week_views_drag_tasks_to_specific_hours_and_back_to_all_day(cx: &mut 
     assert_eq!(week_moved.due_time, Some(t10));
     assert_eq!(week_moved.end_time, Some(t11_30));
     cx.update(|_, cx| assert_eq!(view.read(cx).timed_drop_hover, None));
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn calendar_card_navigating_to_subtask_stays_open_and_editable(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = Local::now().date_naive();
+    let parent = store.add_task("Parent task").unwrap();
+    store.set_due(parent.id, Some(today), None).unwrap();
+    let child = store.add_subtask(parent.id, "Child task").unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| CalendarView::new(store.clone(), window, cx));
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.run_until_parked();
+
+    let modifiers = Modifiers::default();
+    let parent_sel: &'static str = format!("calendar-task-{}", parent.id).leak();
+    let parent_pos = cx.debug_bounds(parent_sel).expect("parent bar rendered").center();
+    cx.simulate_click(parent_pos, modifiers);
+    cx.run_until_parked();
+
+    assert!(cx.debug_bounds("calendar-task-card").is_some(), "parent card must open");
+    cx.update(|_, cx| {
+        let cal = view.read(cx);
+        assert_eq!(cal.card, Some(OpenCard { anchor: parent.id, task: parent.id, day: today }));
+        assert_eq!(cal.detail.read(cx).task_id(), Some(parent.id));
+    });
+
+    // Click the undated subtask inside the parent's calendar card.
+    let sub_sel: &'static str = format!("subtask-row-{}", child.id).leak();
+    let sub_pos = cx.debug_bounds(sub_sel).expect("subtask row rendered inside card").center();
+    cx.simulate_click(sub_pos, modifiers);
+    cx.run_until_parked();
+
+    // The card must remain rendered (anchored to parent on today) and display the child task.
+    assert!(cx.debug_bounds("calendar-task-card").is_some(), "card must stay visible for undated subtask");
+    cx.update(|_, cx| {
+        let cal = view.read(cx);
+        assert_eq!(cal.card, Some(OpenCard { anchor: parent.id, task: child.id, day: today }));
+        assert_eq!(cal.detail.read(cx).task_id(), Some(child.id));
+    });
+
+    // Clicking the title input inside the child's card and typing modifies the child (never resets back to parent).
+    let title_pos = cx.debug_bounds("task-detail-title").expect("child title rendered").center();
+    cx.simulate_click(title_pos, modifiers);
+    cx.simulate_input(" edited");
+    cx.update(|_, cx| {
+        let detail = view.read(cx).detail.clone();
+        detail.update(cx, |detail, cx| {
+            detail.flush_pending_text_edits(cx);
+        });
+    });
+    cx.run_until_parked();
+
+    assert_eq!(store.task(child.id).unwrap().unwrap().title, "Child task edited");
+    assert_eq!(store.task(parent.id).unwrap().unwrap().title, "Parent task");
+    assert!(cx.debug_bounds("calendar-task-card").is_some());
+    cx.update(|_, cx| {
+        assert_eq!(view.read(cx).detail.read(cx).task_id(), Some(child.id));
+    });
+
+    // Clicking the parent breadcrumb returns cleanly to the parent inside the same card.
+    let back_pos = cx.debug_bounds("detail-parent-open").expect("parent breadcrumb rendered").center();
+    cx.simulate_click(back_pos, modifiers);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("calendar-task-card").is_some());
+    cx.update(|_, cx| {
+        let cal = view.read(cx);
+        assert_eq!(cal.card, Some(OpenCard { anchor: parent.id, task: parent.id, day: today }));
+        assert_eq!(cal.detail.read(cx).task_id(), Some(parent.id));
+    });
 }

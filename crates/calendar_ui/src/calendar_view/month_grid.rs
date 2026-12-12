@@ -738,7 +738,7 @@ impl CalendarView {
                     window.focus(&this.focus_handle, cx);
                 }),
             )
-            .when(self.card == Some((id, date)), |el| {
+            .when(self.card.is_some_and(|card| card.anchor == id && card.day == date), |el| {
                 let column = calendar::week_of(date, cx).iter().position(|d| *d == date).unwrap_or(0);
                 let placement = if column < 3 { Placement::RightOf } else { Placement::LeftOf };
                 el.relative().child(PopoverAttachment::new(placement, self.render_card(cx)))
@@ -929,7 +929,7 @@ impl CalendarView {
             )
             // As in the original, the card opens on the bar's left, or on its right in the first
             // days of the week, where there is no room.
-            .when_some(day.filter(|d| self.card == Some((id, *d))), |el, day| {
+            .when_some(day.filter(|d| self.card.is_some_and(|card| card.anchor == id && card.day == *d)), |el, day| {
                 let column = calendar::week_of(day, cx).iter().position(|d| *d == day).unwrap_or(0);
                 let span_cols = edges.span_cols.unwrap_or(1);
                 let placement = if span_cols >= 4 || (span_cols >= 3 && (2..=3).contains(&column)) {

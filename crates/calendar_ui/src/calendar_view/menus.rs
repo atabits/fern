@@ -319,7 +319,29 @@ impl CalendarView {
             detail.set_lists(lists);
             detail.show(Some(task), cx);
         });
-        self.card = Some((id, day));
+        self.card = Some(super::OpenCard {
+            anchor: id,
+            task: id,
+            day,
+        });
+        cx.notify();
+    }
+
+    /// Switches the task shown inside an already-open card (for example, clicking a subtask or
+    /// parent breadcrumb) without losing the card's anchor on the calendar grid.
+    pub(super) fn navigate_card(&mut self, id: Id, cx: &mut Context<Self>) {
+        let Some(mut card) = self.card else { return };
+        if !self.finish_task_before_navigation(cx) {
+            return;
+        }
+        let Ok(Some(task)) = self.store.task(id) else { return };
+        let lists = self.lists.clone();
+        self.detail.update(cx, |detail, cx| {
+            detail.set_lists(lists);
+            detail.show(Some(task), cx);
+        });
+        card.task = id;
+        self.card = Some(card);
         cx.notify();
     }
 
@@ -335,6 +357,7 @@ impl CalendarView {
         let theme = cx.theme().clone();
         div()
             .id("calendar-task-card")
+            .debug_selector(|| "calendar-task-card".to_owned())
             .occlude()
             .w(px(CARD_WIDTH))
             .h(px(CARD_HEIGHT))
@@ -344,6 +367,10 @@ impl CalendarView {
             .border_color(theme.colors().border)
             .bg(theme.colors().background)
             .shadow_lg()
+            // Keep clicks inside the card from bubbling to the anchor task bar underneath.
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
             // The details' own popovers lie outside the card; a click in them keeps it open.
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 if !this.detail.read(cx).has_popup() {

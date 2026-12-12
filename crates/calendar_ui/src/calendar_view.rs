@@ -114,9 +114,9 @@ pub struct CalendarView {
     year_heatmap: BTreeMap<i32, BTreeMap<NaiveDate, usize>>,
     year_heatmap_day: NaiveDate,
     year_jump: Option<calendar_year::YearJump>,
-    /// The task card a click on a task opens beside it, as in the original: the task, the day
-    /// it was clicked on, and the details it shows.
-    card: Option<(Id, NaiveDate)>,
+    /// The task card a click on a task opens beside it: the anchored bar `(anchor, day)` and
+    /// the task currently shown in `detail` (which may navigate to a subtask or parent).
+    card: Option<OpenCard>,
     /// A subscribed calendar's event whose card is open: its UID and the day it starts.
     open_event: Option<(String, NaiveDate)>,
     open_habit: Option<(Id, NaiveDate)>,
@@ -155,6 +155,15 @@ pub struct CalendarView {
     feeds_revision: u64,
     events_cache: std::cell::RefCell<EventsCache>,
     refresh: crate::data_version::ViewRefreshState,
+}
+
+/// An open calendar task card: anchored to `anchor` on `day`, while displaying `task`
+/// (initially equal to `anchor`, and updated in place when opening a subtask or parent).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct OpenCard {
+    pub(super) anchor: Id,
+    pub(super) task: Id,
+    pub(super) day: NaiveDate,
 }
 
 /// A new task stays in a draft until it is saved. A day anchors the editor to a month cell;
@@ -236,11 +245,9 @@ impl CalendarView {
         })
         .detach();
         cx.subscribe(&detail, |_, _, StartFocus(id, title, stopwatch), cx| cx.emit(StartFocus(*id, title.clone(), *stopwatch))).detach();
-        // A subtask clicked in the card opens in the card.
+        // A subtask or parent clicked in the card opens in place inside the anchored card.
         cx.subscribe(&detail, |this, _, crate::task_detail::OpenTask(id), cx| {
-            if let Some((_, day)) = this.card {
-                this.open_card(*id, day, cx);
-            }
+            this.navigate_card(*id, cx);
         })
         .detach();
         let mut this = Self {

@@ -115,8 +115,8 @@ impl CalendarView {
     /// is gone.
     pub(super) fn card_updated(&mut self, cx: &mut Context<Self>) {
         self.reload(cx);
-        let Some((id, _)) = self.card else { return };
-        match self.store.task(id) {
+        let Some(card) = self.card else { return };
+        match self.store.task(card.task) {
             Ok(Some(task)) if !task.is_deleted() => self.detail.update(cx, |detail, cx| detail.refresh(Some(task), cx)),
             _ => self.close_card(cx),
         }

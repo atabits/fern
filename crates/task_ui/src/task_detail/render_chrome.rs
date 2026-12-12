@@ -581,10 +581,14 @@ impl TaskDetail {
             .child(
                 h_flex()
                     .id("detail-parent-open")
+                    .debug_selector(|| "detail-parent-open".to_owned())
                     .min_w_0()
                     .gap_1()
                     .cursor_pointer()
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenTask(parent_id))))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(OpenTask(parent_id));
+                    }))
                     .child(Label::new(parent_title).color(muted).truncate())
                     .child(Icon::new(IconName::ChevronRight).size(IconSize::Small).color(muted)),
             )

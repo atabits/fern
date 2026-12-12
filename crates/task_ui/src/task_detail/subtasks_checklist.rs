@@ -442,8 +442,12 @@ impl TaskDetail {
                         })
                         .into_any_element()
                 };
-                div().group(group_name.clone()).child(
-                    ListItem::new(SharedString::from(format!("subtask-{id}")))
+                div()
+                    .debug_selector(move || format!("subtask-row-{id}"))
+                    .group(group_name.clone())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        ListItem::new(SharedString::from(format!("subtask-{id}")))
                         .height(px(30.))
                         .when_some(sticky, |item, t| item.hover_color(t.surface))
                         .start_slot(checkbox)
@@ -524,7 +528,10 @@ impl TaskDetail {
                                 })
                                 .child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).when_some(sticky, |i, t| i.color(t.muted))),
                         )
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(OpenTask(id)))),
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(OpenTask(id));
+                        })),
                 )
             }))
             .when(can_add, |el| {

@@ -543,6 +543,11 @@ pub(crate) fn handle_ipc_command(
                 });
             }
         }
+        single_instance::IpcCommand::Reload => {
+            let _ = main_window.update(cx, |view, _, cx| {
+                view.reload_from_external(cx);
+            });
+        }
         single_instance::IpcCommand::DeepLink(raw) => {
             if let Some(link) = fern_core::link::parse_deep_link(&raw) {
                 let _ = main_window.update(cx, |view, window, cx| {

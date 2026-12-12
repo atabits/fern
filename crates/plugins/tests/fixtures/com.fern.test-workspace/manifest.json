@@ -1,0 +1,92 @@
+{
+  "id": "com.fern.test-workspace",
+  "name": "Test Workspace",
+  "version": "1.0.0",
+  "api_version": 1,
+  "min_fern_version": "0.4.0",
+  "description": "Self-contained workspace plugin fixture covering QuickJS runtime, storage, meta, search, hooks, and GPUI view rendering.",
+  "author": "Fern",
+  "entry": "dist/index.js",
+  "permissions": [
+    "tasks:read",
+    "tasks:write",
+    "lists:read",
+    "lists:write",
+    "tags:write",
+    "storage",
+    "meta",
+    "hooks:intercept",
+    "clipboard",
+    { "network": ["api.example.org"] }
+  ],
+  "activation_events": [
+    "onStartup",
+    "onView:workspace",
+    "onCommand:*",
+    "onHook:beforeTaskComplete"
+  ],
+  "contributions": {
+    "sidebar": [
+      {
+        "id": "workspace",
+        "title": "Workspace",
+        "icon": "icons/workspace.svg"
+      }
+    ],
+    "commands": [
+      {
+        "id": "sync",
+        "title": "Workspace: Sync Now"
+      },
+      {
+        "id": "open_item",
+        "title": "Workspace: Open URL"
+      }
+    ],
+    "search_providers": [
+      {
+        "id": "test-workspace",
+        "title": "Test Workspace",
+        "prefix": "ws:"
+      }
+    ]
+  },
+  "settings": [
+    {
+      "key": "auth_mode",
+      "type": "select",
+      "label": "Authentication Mode",
+      "options": [
+        { "label": "Token", "value": "token" },
+        { "label": "OAuth", "value": "oauth" }
+      ],
+      "default": "token"
+    },
+    {
+      "key": "token",
+      "type": "secret",
+      "label": "Access Token"
+    },
+    {
+      "key": "sync_enabled",
+      "type": "boolean",
+      "label": "Enable Background Sync",
+      "default": true
+    },
+    {
+      "key": "sync_interval_min",
+      "type": "number",
+      "label": "Sync Interval (minutes)",
+      "default": 5,
+      "min": 1,
+      "max": 1440,
+      "step": 1
+    },
+    {
+      "key": "repos_filter",
+      "type": "text",
+      "label": "Repository Filter",
+      "default": ""
+    }
+  ]
+}

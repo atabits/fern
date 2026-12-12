@@ -933,7 +933,6 @@ impl TodoView {
         if let Some(tasks) = self.check(self.store.tasks_in_from_with_today_completed(all_tasks, &self.view, today, show_completed)) {
             self.tasks = tasks;
         }
-        self.ensure_kanban_sections(i18n::t(cx), cx);
         self.refresh_subtask_progress();
         if let Some(tags) = self.check(self.store.tags()) {
             self.tags = tags;

@@ -273,3 +273,84 @@ fn list_backups_sorts_newest_first_and_parses_dates() {
     assert_eq!(entries[3].date, None);
     assert!(list_backups(&dir.path().join("missing")).is_empty());
 }
+
+#[test]
+fn migrate_removes_legacy_not_sectioned_placeholder_sections() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("legacy_not_sectioned.db");
+    let list_id = Uuid::now_v7();
+    let placeholder_ru = Uuid::now_v7();
+    let placeholder_en = Uuid::now_v7();
+    let real_sec = Uuid::now_v7();
+    let task_in_placeholder = Uuid::now_v7();
+    let task_in_real = Uuid::now_v7();
+    let task_unsectioned = Uuid::now_v7();
+
+    {
+        let conn = Connection::open(&path).expect("open pre-cleanup db");
+        conn.pragma_update(None, "foreign_keys", true).expect("enable fk");
+        apply_migrations_up_to(&conn, SCHEMA_VERSION - 1).expect("apply previous schema");
+
+        conn.execute(
+            "INSERT INTO lists (id, name, created_at) VALUES (?1, 'Projects', 1000)",
+            [list_id.to_string()],
+        )
+        .expect("insert list");
+        conn.execute(
+            "INSERT INTO list_sections (id, list_id, name, created_at, sort_order) VALUES (?1, ?2, 'Без раздела', 1000, 0)",
+            params![placeholder_ru.to_string(), list_id.to_string()],
+        )
+        .expect("insert ru placeholder section");
+        conn.execute(
+            "INSERT INTO list_sections (id, list_id, name, created_at, sort_order) VALUES (?1, NULL, 'Not Sectioned', 1001, 0)",
+            [placeholder_en.to_string()],
+        )
+        .expect("insert en placeholder section");
+        conn.execute(
+            "INSERT INTO list_sections (id, list_id, name, created_at, sort_order) VALUES (?1, ?2, 'In Progress', 1002, 1)",
+            params![real_sec.to_string(), list_id.to_string()],
+        )
+        .expect("insert real section");
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, '#FF5C62')",
+            [format!("kanban:section_color:{placeholder_ru}")],
+        )
+        .expect("insert placeholder section color");
+        conn.execute(
+            "INSERT INTO tasks (id, title, list_id, section_id, created_at, sort_order) VALUES (?1, 'Moved to unsectioned', ?2, ?3, 1000, -1000)",
+            params![task_in_placeholder.to_string(), list_id.to_string(), placeholder_ru.to_string()],
+        )
+        .expect("insert placeholder task");
+        conn.execute(
+            "INSERT INTO tasks (id, title, list_id, section_id, created_at, sort_order) VALUES (?1, 'Stays in real section', ?2, ?3, 1001, -999)",
+            params![task_in_real.to_string(), list_id.to_string(), real_sec.to_string()],
+        )
+        .expect("insert real section task");
+        conn.execute(
+            "INSERT INTO tasks (id, title, list_id, section_id, created_at, sort_order) VALUES (?1, 'Already unsectioned', ?2, NULL, 1002, -998)",
+            params![task_unsectioned.to_string(), list_id.to_string()],
+        )
+        .expect("insert unsectioned task");
+    }
+
+    let store = Store::open(&path).expect("migrate legacy placeholder sections");
+    assert_eq!(store.schema_version().expect("schema_version"), SCHEMA_VERSION);
+    assert_eq!(store.integrity_check().expect("integrity_check"), vec!["ok"]);
+
+    let sections = store.list_sections(Some(list_id)).expect("list sections");
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].id, real_sec);
+    assert_eq!(sections[0].name, "In Progress");
+    assert!(store.list_sections(None).expect("inbox sections").is_empty());
+
+    assert_eq!(store.task(task_in_placeholder).expect("task").unwrap().section_id, None);
+    assert_eq!(store.task(task_in_real).expect("task").unwrap().section_id, Some(real_sec));
+    assert_eq!(store.task(task_unsectioned).expect("task").unwrap().section_id, None);
+    assert_eq!(
+        store.setting(&format!("kanban:section_color:{placeholder_ru}")).expect("setting"),
+        None
+    );
+
+    drop(store);
+    assert_foreign_keys_clean(&path);
+}

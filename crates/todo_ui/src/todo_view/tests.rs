@@ -749,14 +749,15 @@ fn kanban_keeps_pinned_completed_and_subtasks_inside_their_own_columns(cx: &mut 
     });
     cx.run_until_parked();
 
-    // Switching to Kanban auto-creates a real ListSection and assigns unsectioned root tasks to it.
+    // Switching to Kanban keeps unsectioned tasks virtual (`section_id == None`) and never
+    // auto-creates a real "Not Sectioned" ListSection row in SQLite.
     let sections = store.list_sections(Some(list.id)).unwrap();
-    assert_eq!(sections.len(), 1);
-    assert_eq!(sections[0].name, "Not Sectioned");
-    assert_eq!(store.task(t_open.id).unwrap().unwrap().section_id, Some(sections[0].id));
-    assert_eq!(store.task(t_done.id).unwrap().unwrap().section_id, Some(sections[0].id));
+    assert!(sections.is_empty(), "switching to Kanban must not auto-create a real section");
+    assert_eq!(store.task(t_open.id).unwrap().unwrap().section_id, None);
+    assert_eq!(store.task(t_done.id).unwrap().unwrap().section_id, None);
 
-    // Add a second section and move t_done into it: no separate rightmost Completed column is created.
+    // Add a real section and move t_done into it: unsectioned tasks stay in the virtual
+    // "Not Sectioned" column, and no separate rightmost Completed column is created.
     let sec2 = store.add_list_section(Some(list.id), "Review").unwrap();
     store.set_section(t_done.id, Some(sec2.id)).unwrap();
     cx.update(|_, cx| view.update(cx, |view, cx| view.reload(cx)));
@@ -765,7 +766,8 @@ fn kanban_keeps_pinned_completed_and_subtasks_inside_their_own_columns(cx: &mut 
     cx.update(|_, cx| {
         let v = view.read(cx);
         let cols = v.board_columns(i18n::t(cx), cx);
-        assert_eq!(cols.len(), 2, "only the two real sections exist, no separate Completed column");
+        assert_eq!(cols.len(), 2, "virtual Not Sectioned + real Review, no separate Completed column");
+        assert_eq!(cols[0].key, "sec:none");
         assert_eq!(cols[0].title, "Not Sectioned");
         assert_eq!(cols[0].open_count(), 2);
         assert_eq!(cols[0].pinned_cards.len(), 1);
@@ -777,6 +779,36 @@ fn kanban_keeps_pinned_completed_and_subtasks_inside_their_own_columns(cx: &mut 
         assert_eq!(cols[1].open_count(), 0, "header count counts only open tasks");
         assert_eq!(cols[1].completed_cards.len(), 1, "completed task stays inside its own section column");
         assert_eq!(cols[1].completed_cards[0].0.id, t_done.id);
+    });
+
+    // Switching back to List view renders "Not Sectioned" at most once (never duplicated).
+    cx.update(|_, cx| view.update(cx, |view, cx| view.set_layout(false, false, cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        let rows = v.rows(i18n::t(cx), cx);
+        let not_sectioned_headers = rows
+            .iter()
+            .filter(|r| matches!(r, Row::Day { label, .. } if label == "Not Sectioned"))
+            .count();
+        assert_eq!(not_sectioned_headers, 1, "List view must show Not Sectioned once, never duplicated");
+    });
+
+    // Moving all remaining open tasks into the real section hides the virtual Not Sectioned column in Kanban.
+    store.set_section(t_open.id, Some(sec2.id)).unwrap();
+    store.set_section(t_pinned.id, Some(sec2.id)).unwrap();
+    cx.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            view.set_layout(true, false, cx);
+            view.reload(cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        let cols = v.board_columns(i18n::t(cx), cx);
+        assert_eq!(cols.len(), 1);
+        assert_eq!(cols[0].title, "Review");
     });
 
     // Grouping by Priority keeps subtasks nested under their root task's priority column.
@@ -4268,4 +4300,136 @@ fn kanban_subprojects_show_empty_nested_dnd_quick_add_navigation_menu_and_groupi
     cx.update(|_, cx| {
         assert_eq!(view.read(cx).view, View::List(sub_empty.id));
     });
+}
+
+#[gpui::test]
+fn kanban_roundtrip_and_adding_task_in_list_view_never_duplicates_not_sectioned(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let root = store.create_list("Root").unwrap();
+    let _sub = store
+        .add_list(&fern_core::ListDraft {
+            name: "Trovies".into(),
+            parent_id: Some(root.id),
+            ..Default::default()
+        })
+        .unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::Ru));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::List(root.id), cx);
+        view.set_layout(true, false, cx);
+        view.set_layout(false, false, cx);
+        view
+    });
+    cx.run_until_parked();
+
+    // Add a task in List view after visiting Kanban.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let added = v.add_task("Заканчивается домен", cx).expect("task added");
+            let saved = store.task(added.id).unwrap().unwrap();
+            assert_eq!(saved.list_id, Some(root.id));
+            assert_eq!(saved.section_id, None);
+            v.reload(cx);
+        });
+    });
+    cx.run_until_parked();
+
+    // No real sections were created, so List view shows no "Без раздела" header at all.
+    assert!(store.list_sections(Some(root.id)).unwrap().is_empty());
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        let strings = i18n::t(cx);
+        let rows = v.rows(strings, cx);
+        let not_sec_count = rows
+            .iter()
+            .filter(|r| matches!(r, Row::Day { label, .. } if label == strings.not_sectioned))
+            .count();
+        assert_eq!(not_sec_count, 0, "flat list with no real sections must not show any 'Без раздела' header");
+    });
+
+    // Adding a real section shows "Без раздела" exactly once (for the unsectioned task), plus the real section.
+    store.add_list_section(Some(root.id), "В работе").unwrap();
+    cx.update(|_, cx| view.update(cx, |v, cx| v.reload(cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        let strings = i18n::t(cx);
+        let rows = v.rows(strings, cx);
+        let not_sec_count = rows
+            .iter()
+            .filter(|r| matches!(r, Row::Day { label, .. } if label == strings.not_sectioned))
+            .count();
+        assert_eq!(not_sec_count, 1, "list with real section + unsectioned task must show 'Без раздела' exactly once");
+    });
+}
+
+#[gpui::test]
+fn workflow_kanban_list_badge_wraps_cleanly_without_truncating_or_overflowing(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = Local::now().date_naive();
+    let list = store.create_list("Product Roadmap").unwrap();
+    store.set_list_color(list.id, Some("#4772fa")).unwrap();
+
+    // Crowded card: multi-day date range + deadline + reminder + checklist + list name.
+    let crowded = store.add_task("Crowded workflow card").unwrap();
+    store.set_list(crowded.id, Some(list.id)).unwrap();
+    store.set_in_progress(crowded.id, true).unwrap();
+    store.set_due(crowded.id, Some(today), None).unwrap();
+    store.set_due_end(crowded.id, Some((today + chrono::Duration::days(11), None))).unwrap();
+    store.set_deadline(crowded.id, Some(today + chrono::Duration::days(8))).unwrap();
+    store.set_reminders(crowded.id, &[0]).unwrap();
+    store.add_checklist_item(crowded.id, "Item 1", None).unwrap();
+    store.add_checklist_item(crowded.id, "Item 2", None).unwrap();
+    store.add_checklist_item(crowded.id, "Item 3", None).unwrap();
+
+    // Sparse card: only deadline + list name (should fit on one line).
+    let sparse = store.add_task("Sparse workflow card").unwrap();
+    store.set_list(sparse.id, Some(list.id)).unwrap();
+    store.set_deadline(sparse.id, Some(today + chrono::Duration::days(21))).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (_view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::All, cx);
+        view.set_layout(true, false, cx);
+        view.toggle_kanban_workflow(cx);
+        view
+    });
+    cx.simulate_resize(gpui::size(px(1200.), px(720.)));
+    cx.run_until_parked();
+
+    let crowded_card_sel: &'static str = format!("kanban-card-{}", crowded.id).leak();
+    let crowded_badge_sel: &'static str = format!("kanban-list-badge-{}", crowded.id).leak();
+    let crowded_card = cx.debug_bounds(crowded_card_sel).expect("crowded card bounds");
+    let crowded_badge = cx.debug_bounds(crowded_badge_sel).expect("crowded list badge bounds");
+    assert!(
+        crowded_badge.right() <= crowded_card.right(),
+        "list badge must not overflow card right edge: badge={crowded_badge:?}, card={crowded_card:?}"
+    );
+    assert!(
+        crowded_badge.left() >= crowded_card.left(),
+        "list badge must stay inside card left edge: badge={crowded_badge:?}, card={crowded_card:?}"
+    );
+    assert!(
+        crowded_badge.size.width >= px(75.),
+        "wrapped list badge must keep full width to display list name instead of truncating to ellipsis: {crowded_badge:?}"
+    );
+
+    let sparse_card_sel: &'static str = format!("kanban-card-{}", sparse.id).leak();
+    let sparse_badge_sel: &'static str = format!("kanban-list-badge-{}", sparse.id).leak();
+    let sparse_card = cx.debug_bounds(sparse_card_sel).expect("sparse card bounds");
+    let sparse_badge = cx.debug_bounds(sparse_badge_sel).expect("sparse list badge bounds");
+    assert!(sparse_badge.right() <= sparse_card.right());
+    assert!(
+        (sparse_badge.size.width - crowded_badge.size.width).abs() <= px(2.),
+        "crowded badge should display the same full list name width as sparse badge: sparse={sparse_badge:?}, crowded={crowded_badge:?}"
+    );
 }

@@ -939,10 +939,11 @@ impl ThingsView {
             }];
         }
 
+        let known: HashSet<Id> = self.sections.iter().map(|s| s.id).collect();
         let mut groups = Vec::new();
         let unsectioned: Vec<Task> = open
             .iter()
-            .filter(|t| t.section_id.is_none())
+            .filter(|t| t.section_id.is_none_or(|s| !known.contains(&s)))
             .cloned()
             .collect();
         groups.push(TaskGroup {

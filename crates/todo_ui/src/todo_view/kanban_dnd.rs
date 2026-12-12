@@ -366,24 +366,22 @@ impl TodoView {
                         }
                     })),
             )
-            .when(self.sections.len() > 1, |el| {
+            .child({
                 let section_name = self
                     .sections
                     .iter()
                     .find(|s| s.id == section)
                     .map(|s| s.name.clone())
                     .unwrap_or_default();
-                el.child(
-                    ListItem::new("section-delete")
-                        .height(px(34.))
-                        .start_slot(Icon::new(IconName::Trash).color(Color::Error))
-                        .child(Label::new(strings.delete).color(Color::Error))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.kanban.column_menu = None;
-                            this.overlays.confirm_delete = Some(super::ConfirmDeleteTarget::Section(section, section_name.clone()));
-                            cx.notify();
-                        })),
-                )
+                ListItem::new("section-delete")
+                    .height(px(34.))
+                    .start_slot(Icon::new(IconName::Trash).color(Color::Error))
+                    .child(Label::new(strings.delete).color(Color::Error))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.kanban.column_menu = None;
+                        this.overlays.confirm_delete = Some(super::ConfirmDeleteTarget::Section(section, section_name.clone()));
+                        cx.notify();
+                    }))
             })
             .into_any_element()
     }

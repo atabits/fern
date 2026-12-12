@@ -733,7 +733,8 @@ fn deadline_syncs_and_clears_across_stores() -> Result<()> {
 fn project_parent_migration_and_legacy_sync_bridge_never_resurrect() -> Result<()> {
     // 1. Build a pre-migration database with a legacy folder and child list, then migrate to latest.
     let mut conn = rusqlite::Connection::open_in_memory()?;
-    crate::store::apply_migrations_up_to(&conn, crate::SCHEMA_VERSION - 1)?;
+    let before_parent = crate::store::version_before_migration("ALTER TABLE lists ADD COLUMN parent_id TEXT");
+    crate::store::apply_migrations_up_to(&conn, before_parent)?;
     let folder_id = uuid::Uuid::now_v7();
     let folder_no_wm_id = uuid::Uuid::now_v7();
     let child_id = uuid::Uuid::now_v7();
@@ -1168,5 +1169,137 @@ fn apply_changes_reconciles_dangling_foreign_keys_instead_of_failing_787() -> Re
         |r| r.get(0),
     )?;
     assert_eq!(orphan_section_count, 0);
+    Ok(())
+}
+
+#[test]
+fn not_sectioned_cleanup_migration_is_sync_safe() -> Result<()> {
+    // Build a pre-cleanup database that synced at t=1000 with two legacy placeholder sections
+    // (one will be deleted cleanly, one was renamed on another device before this device synced).
+    let mut conn = rusqlite::Connection::open_in_memory()?;
+    let before_cleanup = crate::store::version_before_migration("kanban:section_color:");
+    crate::store::apply_migrations_up_to(&conn, before_cleanup)?;
+
+    let list_id = uuid::Uuid::now_v7();
+    let placeholder_id = uuid::Uuid::now_v7();
+    let renamed_placeholder_id = uuid::Uuid::now_v7();
+    let task_id = uuid::Uuid::now_v7();
+
+    conn.execute("INSERT INTO sync_applying VALUES (1)", [])?;
+    conn.execute(
+        "INSERT INTO lists (id, name, created_at, sort_order) VALUES (?1, 'Projects', 1000, 0)",
+        [list_id.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO list_sections (id, list_id, name, created_at, sort_order) VALUES (?1, ?2, 'Без раздела', 1000, 0)",
+        params![placeholder_id.to_string(), list_id.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO list_sections (id, list_id, name, created_at, sort_order) VALUES (?1, ?2, 'Not Sectioned', 1000, 1)",
+        params![renamed_placeholder_id.to_string(), list_id.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO tasks (id, title, list_id, section_id, created_at, sort_order) VALUES (?1, 'Stale local title', ?2, ?3, 1000, -1000)",
+        params![task_id.to_string(), list_id.to_string(), placeholder_id.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO sync_watermarks (entity, key, at) VALUES ('list_sections', ?1, 1500)",
+        [placeholder_id.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO sync_watermarks (entity, key, at) VALUES ('list_sections', ?1, 1500)",
+        [renamed_placeholder_id.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO sync_watermarks (entity, key, at) VALUES ('tasks', ?1, 1500)",
+        [task_id.to_string()],
+    )?;
+    conn.execute("DELETE FROM sync_applying", [])?;
+
+    let bytes = conn.serialize(rusqlite::MAIN_DB)?.to_vec();
+    let migrated = Store::open_from_bytes(&bytes)?;
+
+    // 1. Outbound sync_log must NOT contain the detached task (no NOW_MS LWW clobber),
+    //    and must contain deterministic orig_at + 1 (1501) tombstones for the deleted placeholders.
+    let (changes, _) = migrated.changes_since(0)?;
+    assert!(
+        changes.iter().all(|c| c.entity != "tasks"),
+        "migration must not stamp detached tasks into sync_log: {changes:?}"
+    );
+    let placeholder_tombstone = changes
+        .iter()
+        .find(|c| c.entity == "list_sections" && c.key == placeholder_id.to_string())
+        .expect("placeholder section tombstone must be logged");
+    assert_eq!(placeholder_tombstone.row, None);
+    assert_eq!(placeholder_tombstone.at, 1501);
+
+    // 2. A newer remote edit to the task (at=2000 < NOW_MS) still pointing to the deleted
+    //    placeholder section must NOT be overwritten; its edits apply and section_id reconciles to None.
+    let mut remote_task = serde_json::Map::new();
+    remote_task.insert("id".into(), Json::from(task_id.to_string()));
+    remote_task.insert("title".into(), Json::from("Newer remote title"));
+    remote_task.insert("list_id".into(), Json::from(list_id.to_string()));
+    remote_task.insert("section_id".into(), Json::from(placeholder_id.to_string()));
+    remote_task.insert("created_at".into(), Json::from(1000));
+    remote_task.insert("modified_at".into(), Json::from(2000));
+    remote_task.insert("sort_order".into(), Json::from(-1000));
+
+    // 3. A newer remote rename of the second placeholder section (at=2000 > 1501) must win over
+    //    the deterministic tombstone and restore the renamed section.
+    let mut remote_renamed_section = serde_json::Map::new();
+    remote_renamed_section.insert("id".into(), Json::from(renamed_placeholder_id.to_string()));
+    remote_renamed_section.insert("list_id".into(), Json::from(list_id.to_string()));
+    remote_renamed_section.insert("name".into(), Json::from("Backlog"));
+    remote_renamed_section.insert("created_at".into(), Json::from(1000));
+    remote_renamed_section.insert("sort_order".into(), Json::from(1));
+
+    migrated.apply_changes(&[
+        Change {
+            entity: "tasks".into(),
+            key: task_id.to_string(),
+            at: 2000,
+            row: Some(remote_task),
+        },
+        Change {
+            entity: "list_sections".into(),
+            key: renamed_placeholder_id.to_string(),
+            at: 2000,
+            row: Some(remote_renamed_section),
+        },
+    ])?;
+
+    let task = migrated.task(task_id)?.expect("task exists");
+    assert_eq!(task.title, "Newer remote title", "newer remote edit must win over pre-sync migration");
+    assert_eq!(task.section_id, None, "dangling placeholder section_id must reconcile to None");
+
+    let sections = migrated.list_sections(Some(list_id))?;
+    assert_eq!(sections.len(), 1);
+    assert_eq!(sections[0].id, renamed_placeholder_id);
+    assert_eq!(sections[0].name, "Backlog", "remote rename must beat deterministic placeholder tombstone");
+
+    // 4. Propagating the tombstone to another peer cleanly removes the placeholder and nulls task.section_id.
+    let peer = Store::open_in_memory()?;
+    peer.conn.execute("INSERT INTO sync_applying VALUES (1)", [])?;
+    peer.conn.execute(
+        "INSERT INTO lists (id, name, created_at, sort_order) VALUES (?1, 'Projects', 1000, 0)",
+        [list_id.to_string()],
+    )?;
+    peer.conn.execute(
+        "INSERT INTO list_sections (id, list_id, name, created_at, sort_order) VALUES (?1, ?2, 'Без раздела', 1000, 0)",
+        params![placeholder_id.to_string(), list_id.to_string()],
+    )?;
+    peer.conn.execute(
+        "INSERT INTO tasks (id, title, list_id, section_id, created_at, sort_order) VALUES (?1, 'Peer task', ?2, ?3, 1000, -1000)",
+        params![task_id.to_string(), list_id.to_string(), placeholder_id.to_string()],
+    )?;
+    peer.conn.execute(
+        "INSERT INTO sync_watermarks (entity, key, at) VALUES ('list_sections', ?1, 1500)",
+        [placeholder_id.to_string()],
+    )?;
+    peer.conn.execute("DELETE FROM sync_applying", [])?;
+
+    peer.apply_changes(std::slice::from_ref(placeholder_tombstone))?;
+    assert!(peer.list_sections(Some(list_id))?.is_empty());
+    assert_eq!(peer.task(task_id)?.unwrap().section_id, None);
     Ok(())
 }

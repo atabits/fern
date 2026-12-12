@@ -84,10 +84,6 @@ impl TodoView {
         self.reload_view_settings();
         self.timeline.from = Self::today();
         self.overlays.header_menu_open = false;
-        if kanban && !timeline {
-            let strings = i18n::t(cx);
-            self.ensure_kanban_sections(strings, cx);
-        }
         self.sync_kanban_column_state(cx);
         if was_board != self.uses_board_layout() {
             self.sync_layout_selection(cx);
@@ -108,10 +104,6 @@ impl TodoView {
             .collect::<anyhow::Result<Vec<()>>>();
         self.check(result);
         self.reload_view_settings();
-        if group == Some(GroupBy::Custom) {
-            let strings = i18n::t(cx);
-            self.ensure_kanban_sections(strings, cx);
-        }
         self.sync_kanban_column_state(cx);
         self.close_sort_menu(window, cx);
     }

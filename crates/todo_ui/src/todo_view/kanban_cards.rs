@@ -355,8 +355,13 @@ impl TodoView {
                         .when(has_tips_row, |el| {
                             el.child(
                                 h_flex()
+                                    .w_full()
+                                    .min_w_0()
                                     .min_h(px(18.))
-                                    .gap_1p5()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_x(px(6.))
+                                    .gap_y(px(2.))
                                     .when_some(due, |el, (label, overdue)| {
                                         let color = if done {
                                             Color::Muted
@@ -371,6 +376,7 @@ impl TodoView {
                                         el.child(
                                             div()
                                                 .id(SharedString::from(format!("kanban-due-toggle-{id}")))
+                                                .flex_none()
                                                 .px_0p5()
                                                 .rounded(px(3.))
                                                 .cursor_pointer()
@@ -402,6 +408,7 @@ impl TodoView {
                                         el.child(
                                             h_flex()
                                                 .id(SharedString::from(format!("kanban-dl-{id}")))
+                                                .flex_none()
                                                 .gap_0p5()
                                                 .items_center()
                                                 .tooltip(Tooltip::text(dl_tip))
@@ -428,6 +435,7 @@ impl TodoView {
                                     .when_some(checklist, |el, (done_items, total)| {
                                         el.child(
                                             h_flex()
+                                                .flex_none()
                                                 .gap_0p5()
                                                 .child(Icon::new(IconName::ListChecks).size(IconSize::XSmall).color(Color::Muted))
                                                 .child(Label::new(format!("{done_items}/{total}")).size(LabelSize::XSmall).color(Color::Muted)),
@@ -436,18 +444,27 @@ impl TodoView {
                                     .when(collapsed && has_children, |el| {
                                         el.child(
                                             h_flex()
+                                                .flex_none()
                                                 .gap_0p5()
                                                 .child(Icon::new(IconName::ListTree).size(IconSize::XSmall).color(Color::Muted))
                                                 .child(Label::new(format!("{done_subs}/{total_subs}")).size(LabelSize::XSmall).color(Color::Muted)),
                                         )
                                     })
                                     .when_some(list_info, |el, (name, dot)| {
-                                        el.child(div().flex_1()).child(
+                                        el.child(
                                             h_flex()
-                                                .min_w_0()
+                                                .debug_selector(move || format!("kanban-list-badge-{id}"))
+                                                .flex_none()
+                                                .max_w_full()
+                                                .ml_auto()
+                                                .items_center()
                                                 .gap_1()
                                                 .when_some(dot, |el, c| el.child(div().size(px(6.)).rounded_full().bg(c).flex_none()))
-                                                .child(Label::new(name).size(LabelSize::XSmall).color(Color::Muted).truncate()),
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .child(Label::new(name).size(LabelSize::XSmall).color(Color::Muted).truncate()),
+                                                ),
                                         )
                                     }),
                             )

@@ -61,72 +61,6 @@ pub(super) struct KanbanCacheKey {
 }
 
 impl TodoView {
-    pub(super) fn ensure_kanban_sections(&mut self, strings: &Strings, cx: &mut Context<Self>) {
-        if !self.kanban.enabled
-            || self.timeline.enabled
-            || self.is_current_view_archived_list()
-            || matches!(self.view, View::Trash | View::Completed | View::WontDo | View::Search(_))
-        {
-            return;
-        }
-        let Some(owner) = self.section_owner() else { return };
-        let mut mutated = false;
-        if self.sections.is_empty()
-            && let Some(section) = self.check(self.store.add_list_section(owner, strings.not_sectioned))
-        {
-            self.sections.push(section);
-            mutated = true;
-        }
-        let Some(first_id) = self.sections.first().map(|s| s.id) else {
-            if mutated {
-                crate::data_version::data_changed(cx.entity_id(), cx);
-            }
-            return;
-        };
-        if self.sort_settings().1 != GroupBy::Custom {
-            if mutated {
-                crate::data_version::data_changed(cx.entity_id(), cx);
-            }
-            return;
-        }
-        let known: HashSet<Id> = self.sections.iter().map(|s| s.id).collect();
-        let unsectioned_roots: Vec<Id> = self
-            .tasks
-            .iter()
-            .filter(|t| t.list_id == owner && t.parent_id.is_none() && t.section_id.is_none_or(|s| !known.contains(&s)))
-            .map(|t| t.id)
-            .collect();
-        if unsectioned_roots.is_empty() {
-            if mutated {
-                crate::data_version::data_changed(cx.entity_id(), cx);
-            }
-            return;
-        }
-        for root_id in &unsectioned_roots {
-            let result = self.store.set_section(*root_id, Some(first_id));
-            if self.check(result).is_some() {
-                mutated = true;
-            }
-        }
-        let tree = fern_core::TaskTree::build(&self.tasks);
-        let mut moved: HashSet<Id> = HashSet::new();
-        for root_id in unsectioned_roots {
-            moved.insert(root_id);
-            for desc in tree.descendants(root_id) {
-                moved.insert(desc.id);
-            }
-        }
-        drop(tree);
-        for task in &mut self.tasks {
-            if moved.contains(&task.id) {
-                task.section_id = Some(first_id);
-            }
-        }
-        if mutated {
-            crate::data_version::data_changed(cx.entity_id(), cx);
-        }
-    }
-
     pub(super) fn board_columns(&self, strings: &Strings, cx: &App) -> Rc<Vec<BoardCol>> {
         let (sort, group) = self.sort_settings();
         let show_completed = self.view_flag("show_completed", true);
@@ -250,27 +184,38 @@ impl TodoView {
                         )]
                     } else {
                         let known: HashSet<Id> = self.sections.iter().map(|s| s.id).collect();
-                        let first_id = self.sections[0].id;
+                        let mut unsectioned = Vec::new();
                         let mut buckets: HashMap<Id, Vec<(Task, Vec<Task>)>> =
                             self.sections.iter().map(|s| (s.id, Vec::new())).collect();
                         for card in owner_cards {
-                            let target_sec = card.0.section_id.filter(|s| known.contains(s)).unwrap_or(first_id);
-                            if let Some(bucket) = buckets.get_mut(&target_sec) {
-                                bucket.push(card);
+                            match card.0.section_id.filter(|s| known.contains(s)) {
+                                Some(sec_id) => {
+                                    if let Some(bucket) = buckets.get_mut(&sec_id) {
+                                        bucket.push(card);
+                                    }
+                                }
+                                None => unsectioned.push(card),
                             }
                         }
-                        self.sections
-                            .iter()
-                            .map(|sec| {
-                                let cards = buckets.remove(&sec.id).unwrap_or_default();
-                                make_col(
-                                    format!("sec:{}", sec.id),
-                                    sec.name.clone(),
-                                    Some(DropTarget::Section { list: owner, section: Some(sec.id) }),
-                                    cards,
-                                )
-                            })
-                            .collect()
+                        let mut cols = Vec::with_capacity(self.sections.len() + usize::from(!unsectioned.is_empty()));
+                        if !unsectioned.is_empty() {
+                            cols.push(make_col(
+                                "sec:none".into(),
+                                strings.not_sectioned.to_owned(),
+                                Some(DropTarget::Section { list: owner, section: None }),
+                                unsectioned,
+                            ));
+                        }
+                        cols.extend(self.sections.iter().map(|sec| {
+                            let cards = buckets.remove(&sec.id).unwrap_or_default();
+                            make_col(
+                                format!("sec:{}", sec.id),
+                                sec.name.clone(),
+                                Some(DropTarget::Section { list: owner, section: Some(sec.id) }),
+                                cards,
+                            )
+                        }));
+                        cols
                     };
                     if let Some(root_id) = owner
                         && self.preferences.show_subprojects_in_list
@@ -791,7 +736,8 @@ impl TodoView {
         let colored = self.kanban.column_color;
         let card_px = if colored { px(10.) } else { px(12.) };
         let owner = self.section_owner();
-        let show_list_name = self.view.shows_list_names() && self.sort_settings().1 != GroupBy::List;
+        let show_list_name =
+            self.view.shows_list_names() && (self.kanban.workflow || self.sort_settings().1 != GroupBy::List);
         let subproject_badge_root = match self.view {
             View::List(root_id)
                 if self.preferences.show_subprojects_in_list

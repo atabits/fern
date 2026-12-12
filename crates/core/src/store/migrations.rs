@@ -1689,6 +1689,101 @@ pub(super) const MIGRATIONS: &[&str] = &[
       AND NOT EXISTS (SELECT 1 FROM sync_watermarks w WHERE w.entity = 'lists' AND w.key = f.id)
       AND NOT EXISTS (SELECT 1 FROM sync_log s WHERE s.entity = 'lists' AND s.key = f.id);
     ",
+    // Remove legacy Kanban auto-created "Not Sectioned" placeholder sections across all locales
+    // so unsectioned tasks consistently use `section_id IS NULL` and never render duplicate
+    // "Not Sectioned" headers alongside the virtual unsectioned bucket.
+    // Runs under `sync_applying` so detached tasks never receive `NOW_MS` timestamps in
+    // `sync_log` (which would overwrite newer remote edits before the first sync), while
+    // emitting deterministic `orig_at + 1` tombstones for the deleted placeholder sections.
+    "
+    INSERT INTO sync_applying VALUES (1);
+
+    INSERT INTO sync_log (entity, key, at)
+    SELECT
+        'list_sections',
+        ls.id,
+        MAX(
+            COALESCE((SELECT MAX(s.at) FROM sync_log s WHERE s.entity = 'list_sections' AND s.key = ls.id), 0),
+            COALESCE((SELECT w.at FROM sync_watermarks w WHERE w.entity = 'list_sections' AND w.key = ls.id), 0),
+            COALESCE(ls.created_at, 0)
+        ) + 1
+    FROM list_sections ls
+    WHERE ls.name IN (
+        'Not Sectioned',
+        'Без раздела',
+        'Ohne Abschnitt',
+        'Sin sección',
+        'Sans section',
+        'Senza sezione',
+        'セクションなし',
+        '섹션 없음',
+        'Bez sekcji',
+        'Sem Seção',
+        'Bölümsüz',
+        '未分组',
+        '未分組'
+    );
+
+    UPDATE tasks
+    SET section_id = NULL
+    WHERE section_id IN (
+        SELECT id FROM list_sections
+        WHERE name IN (
+            'Not Sectioned',
+            'Без раздела',
+            'Ohne Abschnitt',
+            'Sin sección',
+            'Sans section',
+            'Senza sezione',
+            'セクションなし',
+            '섹션 없음',
+            'Bez sekcji',
+            'Sem Seção',
+            'Bölümsüz',
+            '未分组',
+            '未分組'
+        )
+    );
+
+    DELETE FROM settings
+    WHERE key IN (
+        SELECT 'kanban:section_color:' || id FROM list_sections
+        WHERE name IN (
+            'Not Sectioned',
+            'Без раздела',
+            'Ohne Abschnitt',
+            'Sin sección',
+            'Sans section',
+            'Senza sezione',
+            'セクションなし',
+            '섹션 없음',
+            'Bez sekcji',
+            'Sem Seção',
+            'Bölümsüz',
+            '未分组',
+            '未分組'
+        )
+    );
+
+    DELETE FROM list_sections
+    WHERE name IN (
+        'Not Sectioned',
+        'Без раздела',
+        'Ohne Abschnitt',
+        'Sin sección',
+        'Sans section',
+        'Senza sezione',
+        'セクションなし',
+        '섹션 없음',
+        'Bez sekcji',
+        'Sem Seção',
+        'Bölümsüz',
+        '未分组',
+        '未分組'
+    );
+
+    DELETE FROM sync_applying;
+    ",
 ];
 
 /// Current SQLite schema version (`PRAGMA user_version`).
@@ -1804,11 +1899,16 @@ pub fn apply_migrations_up_to(conn: &Connection, target_version: usize) -> Resul
 }
 
 #[cfg(test)]
-pub(crate) fn init_legacy_db_before_filter_rules(path: &Path) -> Result<Connection> {
-    let version = MIGRATIONS
+pub(crate) fn version_before_migration(needle: &str) -> usize {
+    MIGRATIONS
         .iter()
-        .position(|sql| sql.contains("ALTER TABLE filters ADD COLUMN rules TEXT"))
-        .expect("filter rules migration must exist");
+        .position(|sql| sql.contains(needle))
+        .unwrap_or_else(|| panic!("migration containing `{needle}` must exist"))
+}
+
+#[cfg(test)]
+pub(crate) fn init_legacy_db_before_filter_rules(path: &Path) -> Result<Connection> {
+    let version = version_before_migration("ALTER TABLE filters ADD COLUMN rules TEXT");
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "foreign_keys", true)?;
     apply_migrations_up_to(&conn, version)?;

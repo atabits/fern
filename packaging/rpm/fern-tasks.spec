@@ -72,8 +72,9 @@ appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/io.github.atabit
 %{_datadir}/icons/hicolor/scalable/apps/fern.svg
 
 %changelog
-* Sat Dec 05 2026 Amin Atabiev <endlessspring.of@gmail.com> - 0.4.2-1
-- Add editable completion time for completed tasks, custom default reminders, macOS Dock/badge settings, and sync fixes
+* Sat Dec 12 2026 Amin Atabiev <endlessspring.of@gmail.com> - 0.4.2-1
+- Add rich title links, editable comments and completion time, Kanban subprojects, fullscreen mode, blank-note shortcut, context menu and image paste, custom default reminders, and macOS Dock/badge controls
+- Fix calendar subtask navigation, expanded card header wrapping, Kanban badge wrapping, modal Search backdrop and overlay click isolation, sync FK reconciliation, and legacy Not Sectioned cleanup
 
 * Fri Dec 04 2026 Amin Atabiev <endlessspring.of@gmail.com> - 0.4.1-1
 - Add inline image attachment previews and clickable Markdown preview images

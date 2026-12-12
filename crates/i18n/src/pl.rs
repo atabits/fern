@@ -370,10 +370,10 @@ pub const PL: Strings = Strings {
         // Ogólne (0..11)
         "Synchronizuj teraz", "Anuluj", "Cofnij", "Ponów", "Drukuj", "Drukuj szczegóły", "Menu poleceń i wyszukiwanie",
         "Skróty klawiszowe", "Minimalizuj okno", "Przełącz pełny ekran", "Zakończ",
-        // Nowe zadanie (10..17)
+        // Nowe zadanie (11..18)
         "Dodaj zadanie", "Dodaj podzadanie", "Dodaj podprojekt", "Przełącz wszystkie grupy", "Rozwiń / Zwiń wszystkie podzadania",
         "Następne zadanie", "Poprzednie zadanie",
-        // Edycja zadania (17..33)
+        // Edycja zadania (18..33)
         "Ukończ zadanie", "Przypnij zadanie", "Usuń zadanie", "Ustaw termin", "Wyczyść termin",
         "Ustaw na dzisiaj", "Ustaw na jutro", "Ustaw na przyszły tydzień",
         "Brak priorytetu", "Niski priorytet", "Średni priorytet", "Wysoki priorytet",
@@ -383,12 +383,12 @@ pub const PL: Strings = Strings {
         "Przejdź do „Dzisiaj”", "Przejdź do „Jutro”", "Przejdź do „Następne 7 dni”",
         "Przejdź do „Ukończone”", "Przejdź do „Nie wykonam”", "Przejdź do „Kosz”",
         "Przejdź do „Horyzonty”", "Przejdź do „Podsumowanie”",
-        // Zmiana widoku (42..52)
+        // Zmiana widoku (45..55)
         "Widok listy", "Widok Kanban", "Widok osi czasu",
         "Widok dnia", "Widok tygodnia", "Widok miesiąca", "Widok roku", "Widok agendy", "Widok wielodniowy", "Przejdź do dzisiaj",
-        // Skupienie (52..54)
+        // Skupienie (55..57)
         "Wznów / Wstrzymaj", "Rozpocznij / Zakończ",
-        // Karteczka (54..60)
+        // Karteczka (57..63)
         "Przypnij", "Kolor", "Rozwiń / Zwiń", "Wyrównaj do góry", "Wyrównaj do lewej", "Wyrównaj do prawej",
     ],
     shortcut_groups: [

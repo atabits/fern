@@ -370,10 +370,10 @@ pub const TR: Strings = Strings {
         // General (0..11)
         "Şimdi eşitle", "İptal", "Geri Al", "Yinele", "Yazdır", "Ayrıntıları yazdır", "Komut menüsü ve arama",
         "Kısayollar", "Pencereyi küçült", "Tam ekranı aç / kapat", "Çık",
-        // New Task (10..17)
+        // New Task (11..18)
         "Görev ekle", "Alt görev ekle", "Alt proje ekle", "Tüm grupları aç/kapat", "Tüm alt görevleri genişlet / daralt",
         "Sonraki görev", "Önceki görev",
-        // Edit Task (17..33)
+        // Edit Task (18..33)
         "Görevi tamamla", "Görevi sabitle", "Görevi sil", "Son tarih belirle", "Son tarihi temizle",
         "Bugüne ayarla", "Yarına ayarla", "Gelecek haftaya ayarla",
         "Öncelik Yok yap", "Düşük Öncelik yap", "Orta Öncelik yap", "Yüksek Öncelik yap",
@@ -383,12 +383,12 @@ pub const TR: Strings = Strings {
         "\"Bugün\"e git", "\"Yarın\"a git", "\"Önümüzdeki 7 Gün\"e git",
         "\"Tamamlandı\"ya git", "\"Yapılmayacak\"a git", "\"Çöp Kutusu\"na git",
         "\"Ufuklar\"a git", "\"Özet\"e git",
-        // Switch Views (42..52)
+        // Switch Views (45..55)
         "Liste görünümü", "Kanban görünümü", "Zaman çizelgesi görünümü",
         "Gün görünümü", "Hafta görünümü", "Ay görünümü", "Yıl görünümü", "Ajanda görünümü", "Çok günlü görünüm", "Bugüne atla",
-        // Focus (52..54)
+        // Focus (55..57)
         "Devam Et / Duraklat", "Başlat / Bitir",
-        // Sticky Note (54..60)
+        // Sticky Note (57..63)
         "Sabitle", "Renk", "Genişlet / Daralt", "Üste hizala", "Sola hizala", "Sağa hizala",
     ],
     shortcut_groups: [

@@ -62,9 +62,9 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="0.4.2" date="2026-12-05">
+    <release version="0.4.2" date="2026-12-12">
       <description>
-        <p>Editable completion timestamps for completed tasks, custom and multiple default reminders, macOS Dock and badge count controls, and sync foreign-key reliability fixes.</p>
+        <p>Rich clickable task title links, inline comment and completion-time editing, Kanban subprojects, fullscreen mode, blank-note shortcut, right-click editing and clipboard image paste, custom default reminders, macOS Dock and badge controls, modal Search with overlay click isolation, calendar and Kanban layout fixes, and sync reliability improvements.</p>
       </description>
     </release>
     <release version="0.4.1" date="2026-12-04">

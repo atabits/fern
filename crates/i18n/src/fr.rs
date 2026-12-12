@@ -370,10 +370,10 @@ pub const FR: Strings = Strings {
         // General (0..11)
         "Synchroniser maintenant", "Annuler", "Annuler l'action", "Rétablir", "Imprimer", "Imprimer les détails", "Menu de commandes et recherche",
         "Raccourcis", "Réduire la fenêtre", "Basculer en plein écran", "Quitter",
-        // New Task (10..17)
+        // New Task (11..18)
         "Ajouter une tâche", "Ajouter une sous-tâche", "Ajouter un sous-projet", "Replier / déplier tous les groupes", "Déplier / replier toutes les sous-tâches",
         "Tâche suivante", "Tâche précédente",
-        // Edit Task (17..33)
+        // Edit Task (18..33)
         "Terminer la tâche", "Épingler la tâche", "Supprimer la tâche", "Définir l'échéance", "Effacer l'échéance",
         "Définir sur aujourd'hui", "Définir sur demain", "Définir sur la semaine prochaine",
         "Priorité : aucune", "Priorité : basse", "Priorité : moyenne", "Priorité : haute",
@@ -383,12 +383,12 @@ pub const FR: Strings = Strings {
         "Aller dans « Aujourd'hui »", "Aller dans « Demain »", "Aller dans « 7 prochains jours »",
         "Aller dans « Terminées »", "Aller dans « Abandonnées »", "Aller dans « Corbeille »",
         "Aller dans « Horizons »", "Aller dans « Résumé »",
-        // Switch Views (42..52)
+        // Switch Views (45..55)
         "Vue Liste", "Vue Kanban", "Vue Chronologie",
         "Vue Jour", "Vue Semaine", "Vue Mois", "Vue Année", "Vue Agenda", "Vue Plusieurs jours", "Aller à aujourd'hui",
-        // Focus (52..54)
+        // Focus (55..57)
         "Reprendre / Pause", "Démarrer / Terminer",
-        // Sticky Note (54..60)
+        // Sticky Note (57..63)
         "Épingler", "Couleur", "Déplier / Replier", "Aligner en haut", "Aligner à gauche", "Aligner à droite",
     ],
     shortcut_groups: [

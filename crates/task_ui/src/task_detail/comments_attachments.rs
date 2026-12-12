@@ -41,7 +41,7 @@ impl TaskDetail {
         let strings = i18n::t(cx);
         let dt = Local
             .timestamp_millis_opt(comment.created_at)
-            .single()
+            .earliest()
             .unwrap_or_else(Local::now);
         let date = dt.date_naive();
         let time = dt.time();

@@ -370,10 +370,10 @@ pub const IT: Strings = Strings {
         // General (0..11)
         "Sincronizza ora", "Annulla", "Annulla azione", "Ripeti", "Stampa", "Stampa dettagli", "Menu comandi e ricerca",
         "Scorciatoie", "Riduci a icona", "Attiva/disattiva schermo intero", "Esci",
-        // New Task (10..17)
+        // New Task (11..18)
         "Aggiungi attività", "Aggiungi sottoattività", "Aggiungi sottoprogetto", "Espandi/comprimi tutti i gruppi", "Espandi / comprimi tutte le sottoattività",
         "Attività successiva", "Attività precedente",
-        // Edit Task (17..33)
+        // Edit Task (18..33)
         "Completa attività", "Fissa attività", "Elimina attività", "Imposta scadenza", "Rimuovi scadenza",
         "Imposta oggi", "Imposta domani", "Imposta prossima settimana",
         "Nessuna priorità", "Priorità bassa", "Priorità media", "Priorità alta",
@@ -383,12 +383,12 @@ pub const IT: Strings = Strings {
         "Vai a \"Oggi\"", "Vai a \"Domani\"", "Vai a \"Prossimi 7 giorni\"",
         "Vai a \"Completate\"", "Vai a \"Non da fare\"", "Vai a \"Cestino\"",
         "Vai a \"Orizzonti\"", "Vai a \"Riepilogo\"",
-        // Switch Views (42..52)
+        // Switch Views (45..55)
         "Vista elenco", "Vista Kanban", "Vista cronologia",
         "Vista giorno", "Vista settimana", "Vista mese", "Vista anno", "Vista agenda", "Vista più giorni", "Vai a oggi",
-        // Focus (52..54)
+        // Focus (55..57)
         "Riprendi / Pausa", "Avvia / Termina",
-        // Sticky Note (54..60)
+        // Sticky Note (57..63)
         "Fissa", "Colore", "Espandi / Comprimi", "Allinea in alto", "Allinea a sinistra", "Allinea a destra",
     ],
     shortcut_groups: [

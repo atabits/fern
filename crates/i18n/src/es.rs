@@ -370,10 +370,10 @@ pub const ES: Strings = Strings {
         // General (0..11)
         "Sincronizar ahora", "Cancelar", "Deshacer", "Rehacer", "Imprimir", "Imprimir detalles", "Menú de comandos y búsqueda",
         "Atajos", "Minimizar ventana", "Alternar pantalla completa", "Salir",
-        // New Task (10..17)
+        // New Task (11..18)
         "Añadir tarea", "Añadir subtarea", "Añadir subproyecto", "Contraer o expandir grupos", "Expandir / contraer todas las subtareas",
         "Siguiente tarea", "Tarea anterior",
-        // Edit Task (17..33)
+        // Edit Task (18..33)
         "Completar tarea", "Fijar tarea", "Eliminar tarea", "Establecer fecha límite", "Quitar fecha límite",
         "Fijar para hoy", "Fijar para mañana", "Fijar para la próxima semana",
         "Sin prioridad", "Prioridad baja", "Prioridad media", "Prioridad alta",
@@ -383,12 +383,12 @@ pub const ES: Strings = Strings {
         "Ir a \"Hoy\"", "Ir a \"Mañana\"", "Ir a \"Próximos 7 días\"",
         "Ir a \"Completadas\"", "Ir a \"Descartadas\"", "Ir a \"Papelera\"",
         "Ir a \"Horizontes\"", "Ir a \"Resumen\"",
-        // Switch Views (42..52)
+        // Switch Views (45..55)
         "Vista de lista", "Vista Kanban", "Vista de línea de tiempo",
         "Vista de día", "Vista de semana", "Vista de mes", "Vista de año", "Vista de agenda", "Vista de varios días", "Ir a Hoy",
-        // Focus (52..54)
+        // Focus (55..57)
         "Reanudar / Pausar", "Iniciar / Finalizar",
-        // Sticky Note (54..60)
+        // Sticky Note (57..63)
         "Fijar", "Color", "Expandir / Contraer", "Alinear arriba", "Alinear a la izquierda", "Alinear a la derecha",
     ],
     shortcut_groups: [

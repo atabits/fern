@@ -370,10 +370,10 @@ pub static EN: Strings = Strings {
         // General (0..11)
         "Sync now", "Cancel", "Undo", "Redo", "Print", "Print details", "Command menu & search",
         "Shortcuts", "Minimize window", "Toggle fullscreen", "Quit",
-        // New Task (10..17)
+        // New Task (11..18)
         "Add task", "Add subtask", "Add subproject", "Toggle all groups", "Expand / Collapse all subtasks",
         "Next task", "Previous task",
-        // Edit Task (17..33)
+        // Edit Task (18..33)
         "Complete task", "Pin task", "Delete task", "Set due date", "Clear due date",
         "Set today", "Set tomorrow", "Set next week",
         "Set No Priority", "Set Low Priority", "Set Medium Priority", "Set High Priority",
@@ -383,12 +383,12 @@ pub static EN: Strings = Strings {
         "Go to \"Today\"", "Go to \"Tomorrow\"", "Go to \"Next 7 Days\"",
         "Go to \"Completed\"", "Go to \"Won't Do\"", "Go to \"Trash\"",
         "Go to \"Horizons\"", "Go to \"Summary\"",
-        // Switch Views (42..52)
+        // Switch Views (45..55)
         "List view", "Kanban view", "Timeline view",
         "Day view", "Week view", "Month view", "Year view", "Agenda view", "Multi-day view", "Jump to Today",
-        // Focus (52..54)
+        // Focus (55..57)
         "Resume / Pause", "Start / End",
-        // Sticky Note (54..60)
+        // Sticky Note (57..63)
         "Pin", "Color", "Expand / Collapse", "Align to top", "Align to left", "Align to right",
     ],
     shortcut_groups: [

@@ -515,7 +515,7 @@ impl TaskDetail {
         let today = Local::now().date_naive();
         let when = Local
             .timestamp_millis_opt(completed_at)
-            .single()
+            .earliest()
             .map(|dt| {
                 let day = dt.date_naive();
                 let date_label = if day == today {

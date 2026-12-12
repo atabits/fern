@@ -370,10 +370,10 @@ pub const DE: Strings = Strings {
         // Allgemein (0..11)
         "Jetzt synchronisieren", "Abbrechen", "Rückgängig", "Wiederholen", "Drucken", "Details drucken", "Befehlsmenü & Suche",
         "Tastenkürzel", "Fenster minimieren", "Vollbild umschalten", "Beenden",
-        // Neue Aufgabe (10..17)
+        // Neue Aufgabe (11..18)
         "Aufgabe hinzufügen", "Unteraufgabe hinzufügen", "Unterprojekt hinzufügen", "Alle Gruppen umschalten", "Alle Unteraufgaben auf-/zuklappen",
         "Nächste Aufgabe", "Vorherige Aufgabe",
-        // Aufgabe bearbeiten (17..33)
+        // Aufgabe bearbeiten (18..33)
         "Aufgabe erledigen", "Aufgabe anheften", "Aufgabe löschen", "Fälligkeitsdatum setzen", "Fälligkeitsdatum entfernen",
         "Auf Heute setzen", "Auf Morgen setzen", "Auf Nächste Woche setzen",
         "Keine Priorität", "Niedrige Priorität", "Mittlere Priorität", "Hohe Priorität",
@@ -383,12 +383,12 @@ pub const DE: Strings = Strings {
         "Zu „Heute“", "Zu „Morgen“", "Zu „Nächste 7 Tage“",
         "Zu „Erledigt“", "Zu „Verworfen“", "Zu „Papierkorb“",
         "Zu „Horizonte“", "Zu „Zusammenfassung“",
-        // Ansichten wechseln (42..52)
+        // Ansichten wechseln (45..55)
         "Listenansicht", "Kanban-Ansicht", "Zeitstrahl-Ansicht",
         "Tagesansicht", "Wochenansicht", "Monatsansicht", "Jahresansicht", "Agenda-Ansicht", "Mehrtagesansicht", "Zu Heute springen",
-        // Fokus (52..54)
+        // Fokus (55..57)
         "Fortsetzen / Pause", "Starten / Beenden",
-        // Haftnotiz (54..60)
+        // Haftnotiz (57..63)
         "Anheften", "Farbe", "Auf- / Zuklappen", "Oben ausrichten", "Links ausrichten", "Rechts ausrichten",
     ],
     shortcut_groups: [

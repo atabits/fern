@@ -214,7 +214,7 @@ pub const SHORTCUT_SPECS: [ShortcutSpec; SHORTCUT_COUNT] = [
     ShortcutSpec { action: "fern::MinimizeWindow", section: ShortcutSection::General, context: Some("Workspace && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "fern::ToggleFullscreen", section: ShortcutSection::General, context: Some("Workspace"), fixed_chord: None, allow_unmodified: false },
     ShortcutSpec { action: "fern::Quit", section: ShortcutSection::General, context: None, fixed_chord: None, allow_unmodified: false },
-    // New Task (10..17)
+    // New Task (11..18)
     ShortcutSpec { action: "fern::NewTask", section: ShortcutSection::NewTask, context: Some("Workspace"), fixed_chord: None, allow_unmodified: false },
     ShortcutSpec { action: "task_list::AddSubtask", section: ShortcutSection::NewTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::NewSubproject", section: ShortcutSection::NewTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
@@ -222,7 +222,7 @@ pub const SHORTCUT_SPECS: [ShortcutSpec; SHORTCUT_COUNT] = [
     ShortcutSpec { action: "task_list::ToggleAllSubtasks", section: ShortcutSection::NewTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::SelectNext", section: ShortcutSection::NewTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::SelectPrevious", section: ShortcutSection::NewTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
-    // Edit Task (17..33)
+    // Edit Task (18..33)
     ShortcutSpec { action: "task_list::ToggleComplete", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::PinTask", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "task_list::DeleteTask", section: ShortcutSection::EditTask, context: Some("TaskList && !TextInput"), fixed_chord: None, allow_unmodified: true },
@@ -251,7 +251,7 @@ pub const SHORTCUT_SPECS: [ShortcutSpec; SHORTCUT_COUNT] = [
     ShortcutSpec { action: "fern::ShowTrash", section: ShortcutSection::Navigation, context: Some("Workspace"), fixed_chord: Some(("Workspace && !TextInput", "g g")), allow_unmodified: false },
     ShortcutSpec { action: "fern::GoToHorizons", section: ShortcutSection::Navigation, context: Some("Workspace"), fixed_chord: Some(("Workspace && !TextInput", "g h")), allow_unmodified: false },
     ShortcutSpec { action: "fern::GoToSummary", section: ShortcutSection::Navigation, context: Some("Workspace"), fixed_chord: Some(("Workspace && !TextInput", "g u")), allow_unmodified: false },
-    // Switch Views (42..52)
+    // Switch Views (45..55)
     ShortcutSpec { action: "task_list::ViewList", section: ShortcutSection::SwitchView, context: Some("TaskList && !TextInput"), fixed_chord: Some(("TaskList && !TextInput", "v l")), allow_unmodified: true },
     ShortcutSpec { action: "task_list::ViewKanban", section: ShortcutSection::SwitchView, context: Some("TaskList && !TextInput"), fixed_chord: Some(("TaskList && !TextInput", "v k")), allow_unmodified: true },
     ShortcutSpec { action: "task_list::ViewTimeline", section: ShortcutSection::SwitchView, context: Some("TaskList && !TextInput"), fixed_chord: Some(("TaskList && !TextInput", "v t")), allow_unmodified: true },
@@ -262,10 +262,10 @@ pub const SHORTCUT_SPECS: [ShortcutSpec; SHORTCUT_COUNT] = [
     ShortcutSpec { action: "calendar::AgendaView", section: ShortcutSection::SwitchView, context: Some("Calendar && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "calendar::MultiDayMode", section: ShortcutSection::SwitchView, context: Some("Calendar && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "calendar::CalendarToday", section: ShortcutSection::SwitchView, context: Some("Calendar && !TextInput"), fixed_chord: None, allow_unmodified: true },
-    // Focus (52..54)
+    // Focus (55..57)
     ShortcutSpec { action: "focus::TogglePause", section: ShortcutSection::Focus, context: Some("Focus && !TextInput"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "focus::StartStop", section: ShortcutSection::Focus, context: None, fixed_chord: None, allow_unmodified: false },
-    // Sticky Note (54..60)
+    // Sticky Note (57..63)
     ShortcutSpec { action: "sticky::TogglePin", section: ShortcutSection::StickyNote, context: Some("StickyNote"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "sticky::ToggleColor", section: ShortcutSection::StickyNote, context: Some("StickyNote"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "sticky::ToggleCollapse", section: ShortcutSection::StickyNote, context: Some("StickyNote"), fixed_chord: None, allow_unmodified: true },

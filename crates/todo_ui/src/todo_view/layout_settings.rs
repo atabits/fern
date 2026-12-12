@@ -1,41 +1,68 @@
+use std::collections::HashMap;
+
 use super::*;
 use crate::resize::{self, DraggedEdge, Panel};
 
+pub(super) const VIEW_SETTING_NAMES: [&str; 9] = [
+    "show_details",
+    "kanban",
+    "timeline",
+    "kanban_workflow",
+    "show_completed",
+    "descending",
+    "kanban:hide_new_section",
+    "group",
+    "sort",
+];
+
 impl TodoView {
-    /// Reads a per-view boolean flag from SQLite (used only in `reload_view_settings`).
-    fn load_view_flag(&self, name: &str, default: bool) -> bool {
-        let key = format!("{name}:{}", self.view_key());
-        self.store.setting(&key).ok().flatten().map_or(default, |v| v == "1")
+    pub(super) fn view_setting_keys(view_key: &str) -> Vec<String> {
+        VIEW_SETTING_NAMES.iter().map(|name| format!("{name}:{view_key}")).collect()
     }
 
-    /// Loads all per-view flags and sort/group settings from SQLite into cached fields so
-    /// `render()`, `rows()`, `board_columns()`, and `move_task_drag()` perform zero DB queries.
-    pub(super) fn reload_view_settings(&mut self) {
-        self.show_details = self.load_view_flag("show_details", false);
-        self.kanban.enabled = self.load_view_flag("kanban", false);
-        self.timeline.enabled = self.load_view_flag("timeline", false);
-        self.kanban.workflow = self.load_view_flag("kanban_workflow", false);
-        self.show_completed = self.load_view_flag("show_completed", true);
-        self.sort_descending = self.load_view_flag("descending", false);
-        self.hide_new_section = self.load_view_flag("kanban:hide_new_section", false);
+    /// Reads a per-view boolean flag from an already-loaded settings snapshot.
+    fn view_flag_from(settings: &HashMap<String, String>, name: &str, view_key: &str, default: bool) -> bool {
+        let key = format!("{name}:{view_key}");
+        settings.get(&key).map_or(default, |v| v == "1")
+    }
 
+    /// Applies all per-view flags and sort/group settings from a batched settings snapshot.
+    pub(super) fn reload_view_settings_from(&mut self, settings: &HashMap<String, String>) {
         let key = self.view_key();
-        let get = |what: &str| self.store.setting(&format!("{what}:{key}")).ok().flatten().unwrap_or_default();
+        self.show_details = Self::view_flag_from(settings, "show_details", &key, false);
+        self.kanban.enabled = Self::view_flag_from(settings, "kanban", &key, false);
+        self.timeline.enabled = Self::view_flag_from(settings, "timeline", &key, false);
+        self.kanban.workflow = Self::view_flag_from(settings, "kanban_workflow", &key, false);
+        self.show_completed = Self::view_flag_from(settings, "show_completed", &key, true);
+        self.sort_descending = Self::view_flag_from(settings, "descending", &key, false);
+        self.hide_new_section = Self::view_flag_from(settings, "kanban:hide_new_section", &key, false);
+
+        let get = |what: &str| settings.get(&format!("{what}:{key}")).map(String::as_str).unwrap_or("");
         // A tag's view is grouped by list until chosen otherwise, as the original's.
         let group = match get("group") {
             g if g.is_empty() && matches!(self.view, View::Tag(_)) => GroupBy::List,
             // The original's board of a smart list has a column per list.
             g if g.is_empty() && self.kanban.enabled && self.view.shows_list_names() => GroupBy::List,
-            g => GroupBy::from_key(&g),
+            g => GroupBy::from_key(g),
         };
         let group = if self.kanban.enabled && !self.timeline.enabled && group == GroupBy::None {
             if self.view.shows_list_names() { GroupBy::List } else { GroupBy::Custom }
         } else {
             group
         };
-        self.sort_by = SortBy::from_key(&get("sort"));
+        self.sort_by = SortBy::from_key(get("sort"));
         self.group_by = group;
         self.invalidate_rows();
+    }
+
+    /// Loads all per-view flags and sort/group settings from SQLite in a single batched query so
+    /// `render()`, `rows()`, `board_columns()`, and `move_task_drag()` perform zero DB queries.
+    pub(super) fn reload_view_settings(&mut self) {
+        let view_key = self.view_key();
+        let keys = Self::view_setting_keys(&view_key);
+        let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let settings = self.store.settings_batch(&key_refs, &[]).unwrap_or_default();
+        self.reload_view_settings_from(&settings);
     }
 
     /// Cached per-list switch of the header's "…" menu ("Show Completed", "Show Details", etc.).

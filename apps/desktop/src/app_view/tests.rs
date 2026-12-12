@@ -1237,7 +1237,9 @@ fn search_modal_backdrop_blocks_background_clicks_and_dismisses_on_outside_click
     let task_a = store.add_task("Alpha task").unwrap();
     let task_b = store.add_task("Beta task").unwrap();
     let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store.clone(), false, window, cx));
-    cx.simulate_resize(gpui::size(px(1200.), px(700.)));
+    // Wide enough that the centered 560px search card (left=420px) stays well to the right of
+    // task B's checkbox on all platforms, including macOS's wider 66px rail.
+    cx.simulate_resize(gpui::size(px(1400.), px(700.)));
     cx.run_until_parked();
 
     cx.update(|window, cx| {
@@ -1265,12 +1267,12 @@ fn search_modal_backdrop_blocks_background_clicks_and_dismisses_on_outside_click
         .debug_bounds("search-modal-card")
         .expect("search modal card must render");
     assert!(
-        backdrop.size.width >= px(1100.) && backdrop.size.height >= px(650.),
+        backdrop.size.width >= px(1300.) && backdrop.size.height >= px(650.),
         "search backdrop must cover the full window: {backdrop:?}"
     );
     assert!(
-        !card.contains(&row_b_checkbox),
-        "test point on task B checkbox must lie on the backdrop outside the card: card={card:?}, pt={row_b_checkbox:?}"
+        backdrop.contains(&row_b_checkbox) && !card.contains(&row_b_checkbox),
+        "test point on task B checkbox must lie on the backdrop outside the card: backdrop={backdrop:?}, card={card:?}, pt={row_b_checkbox:?}"
     );
 
     // Clicking inside the SearchModal card keeps it open.

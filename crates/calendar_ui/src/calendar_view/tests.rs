@@ -2476,3 +2476,73 @@ fn calendar_card_navigating_to_subtask_stays_open_and_editable(cx: &mut TestAppC
         assert_eq!(cal.detail.read(cx).task_id(), Some(parent.id));
     });
 }
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn calendar_card_header_wraps_metadata_without_clipping_in_progress_or_priority(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = Local::now().date_naive();
+    let task = store.add_task("Crowded calendar header").unwrap();
+    store
+        .set_due(task.id, Some(today), Some(NaiveTime::from_hms_opt(9, 0, 0).unwrap()))
+        .unwrap();
+    store
+        .set_due_end(
+            task.id,
+            Some((today + chrono::Duration::days(11), Some(NaiveTime::from_hms_opt(18, 0, 0).unwrap()))),
+        )
+        .unwrap();
+    store.set_deadline(task.id, Some(today + chrono::Duration::days(8))).unwrap();
+    store.set_priority(task.id, fern_core::Priority::High).unwrap();
+    store.set_in_progress(task.id, true).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| CalendarView::new(store.clone(), window, cx));
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    cx.run_until_parked();
+
+    cx.update(|_, cx| {
+        view.update(cx, |cal, cx| cal.open_card(task.id, today, cx));
+    });
+    cx.run_until_parked();
+
+    let card = cx.debug_bounds("calendar-task-card").expect("calendar task card rendered");
+    let header = cx.debug_bounds("task-detail-header").expect("task detail header rendered");
+    let due = cx.debug_bounds("task-detail-due-date").expect("due date rendered");
+    let deadline = cx.debug_bounds("task-detail-deadline").expect("deadline rendered");
+    let in_progress = cx.debug_bounds("task-detail-in-progress").expect("in-progress badge rendered");
+    let priority = cx.debug_bounds("task-detail-priority").expect("priority button rendered");
+
+    for (name, bounds) in [
+        ("due", due),
+        ("deadline", deadline),
+        ("in_progress", in_progress),
+        ("priority", priority),
+    ] {
+        assert!(
+            bounds.left() >= card.left() && bounds.right() <= card.right(),
+            "{name} must stay horizontally inside calendar card: {name}={bounds:?}, card={card:?}"
+        );
+        assert!(
+            bounds.top() >= header.top() && bounds.bottom() <= header.bottom(),
+            "{name} must stay vertically inside task-detail-header: {name}={bounds:?}, header={header:?}"
+        );
+    }
+
+    assert!(
+        in_progress.right() <= priority.left(),
+        "in-progress badge must not collide with priority button: in_progress={in_progress:?}, priority={priority:?}"
+    );
+    assert!(
+        in_progress.size.width >= px(70.),
+        "in-progress badge must keep full untruncated width: {in_progress:?}"
+    );
+    assert!(
+        header.size.height > px(48.),
+        "crowded calendar card header should wrap cleanly onto a second line instead of clipping: {header:?}"
+    );
+}

@@ -282,9 +282,11 @@ impl TaskDetail {
             .debug_selector(|| "task-detail-header".into())
             .when(self.top_inset, |el| el.mt(desktop_common::layout::header_inset(window, cx)))
             .gap_2()
-            .h(px(48.))
+            .min_h(px(48.))
+            .py_2()
             .flex_none()
             .px_5()
+            .items_center()
             .border_b_1()
             .border_color(theme.colors().border)
             // The original's 15 px box and the short line after it; a note has neither.
@@ -302,142 +304,158 @@ impl TaskDetail {
                             cb.on_click(cx.listener(|this, _, _, cx| this.toggle_completed(cx)))
                         }),
                 )
-                .child(div().w(px(1.)).h(px(14.)).bg(theme.colors().border))
+                .child(div().w(px(1.)).h(px(14.)).flex_none().bg(theme.colors().border))
             })
-            .child(if read_only {
+            .child(
                 h_flex()
-                    .id("due-date")
-                    .debug_selector(|| "task-detail-due-date".into())
-                    .gap_1p5()
-                    .px_1p5()
-                    .py_1()
-                    .rounded(px(6.))
-                    .opacity(0.75)
-                    .child(Icon::new(due.icon).color(due.color))
-                    .child(Label::new(due.text.clone()).color(due.color))
-                    .when(due.repeats, |el| {
-                        el.child(Icon::new(IconName::Repeat).size(IconSize::Small).color(due.color))
+                    .flex_1()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x_2()
+                    .gap_y_1()
+                    .child(if read_only {
+                        h_flex()
+                            .id("due-date")
+                            .debug_selector(|| "task-detail-due-date".into())
+                            .flex_none()
+                            .max_w_full()
+                            .gap_1p5()
+                            .px_1p5()
+                            .py_1()
+                            .rounded(px(6.))
+                            .opacity(0.75)
+                            .child(Icon::new(due.icon).color(due.color))
+                            .child(Label::new(due.text.clone()).color(due.color))
+                            .when(due.repeats, |el| {
+                                el.child(Icon::new(IconName::Repeat).size(IconSize::Small).color(due.color))
+                            })
+                            .into_any_element()
+                    } else {
+                        label_button("due-date", due.icon, due.text.clone(), due.color, button_hover)
+                            .debug_selector(|| "task-detail-due-date".into())
+                            .flex_none()
+                            .max_w_full()
+                            .when(due.repeats, |el| {
+                                el.child(Icon::new(IconName::Repeat).size(IconSize::Small).color(due.color))
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| this.open_popup_from_ui(Popup::Due, window, cx)))
+                            .when(self.sticky_style.is_none() && self.session.popup == Some(Popup::Due), |el| {
+                                el.child(PopoverAttachment::new(
+                                    Placement::BelowLeft,
+                                    self.render_due_popup(strings, window, cx),
+                                ))
+                            })
+                            .into_any_element()
                     })
-                    .into_any_element()
-            } else {
-                label_button("due-date", due.icon, due.text.clone(), due.color, button_hover)
-                    .debug_selector(|| "task-detail-due-date".into())
-                    .when(due.repeats, |el| {
-                        el.child(Icon::new(IconName::Repeat).size(IconSize::Small).color(due.color))
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| this.open_popup_from_ui(Popup::Due, window, cx)))
-                    .when(self.sticky_style.is_none() && self.session.popup == Some(Popup::Due), |el| {
-                        el.child(PopoverAttachment::new(
-                            Placement::BelowLeft,
-                            self.render_due_popup(strings, window, cx),
-                        ))
-                    })
-                    .into_any_element()
-            })
-            .when(kind != Kind::Note, |el| {
-                let today = chrono::Local::now().date_naive();
-                let preview_dl = self.session.draft.as_ref().map(|_| self.due_preview(task, today).deadline);
-                let deadline = preview_dl.unwrap_or(task.deadline);
-                let dl_tone = deadline.map(|dl| {
-                    let mut preview_task = task.clone();
-                    preview_task.deadline = Some(dl);
-                    if let Some(due_preview) = self.session.draft.as_ref().map(|_| self.due_preview(task, today)) {
-                        preview_task.due_date = due_preview.date;
-                        preview_task.horizon = due_preview.horizon;
-                    }
-                    let color = match task_rows::deadline_badge_with(&preview_task, today, false, done, strings) {
-                        Some((_, task_rows::DeadlineTone::Error, _)) => Color::Error,
-                        Some((_, task_rows::DeadlineTone::Warning, _)) => Color::Warning,
-                        _ => meta.muted,
-                    };
-                    let label = task_rows::detail_deadline_label(&preview_task, dl, today, done, strings);
-                    (label, color)
-                });
-                let trigger: AnyElement = match (read_only, dl_tone) {
-                    (true, Some((label, color))) => h_flex()
-                        .id("deadline-date")
-                        .debug_selector(|| "task-detail-deadline".into())
-                        .gap_1()
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded(px(6.))
-                        .opacity(0.75)
-                        .child(Icon::new(IconName::Target).size(IconSize::Small).color(color))
-                        .child(Label::new(label).size(LabelSize::Small).color(color))
-                        .into_any_element(),
-                    (true, None) => return el,
-                    (false, Some((label, color))) => h_flex()
-                        .id("deadline-date")
-                        .debug_selector(|| "task-detail-deadline".into())
-                        .relative()
-                        .gap_1()
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(button_hover))
-                        .child(Icon::new(IconName::Target).size(IconSize::Small).color(color))
-                        .child(Label::new(label).size(LabelSize::Small).color(color))
-                        .on_click(cx.listener(|this, _, window, cx| this.open_popup_from_ui(Popup::Deadline, window, cx)))
-                        .when(self.sticky_style.is_none() && self.session.popup == Some(Popup::Deadline), |el| {
-                            el.child(PopoverAttachment::new(
-                                Placement::BelowLeft,
-                                self.render_deadline_popup(strings, window, cx),
-                            ))
-                        })
-                        .into_any_element(),
-                    (false, None) => div()
-                        .relative()
-                        .debug_selector(|| "task-detail-deadline".into())
-                        .child(
-                            IconButton::new("deadline-date", IconName::Target)
-                                .size(px(26.))
-                                .icon_size(IconSize::Small)
-                                .icon_color(meta.muted)
-                                .when(self.session.popup != Some(Popup::Deadline), |b| {
-                                    b.tip(strings.set_deadline, TipSide::Below)
+                    .when(kind != Kind::Note, |el| {
+                        let today = chrono::Local::now().date_naive();
+                        let preview_dl = self.session.draft.as_ref().map(|_| self.due_preview(task, today).deadline);
+                        let deadline = preview_dl.unwrap_or(task.deadline);
+                        let dl_tone = deadline.map(|dl| {
+                            let mut preview_task = task.clone();
+                            preview_task.deadline = Some(dl);
+                            if let Some(due_preview) = self.session.draft.as_ref().map(|_| self.due_preview(task, today)) {
+                                preview_task.due_date = due_preview.date;
+                                preview_task.horizon = due_preview.horizon;
+                            }
+                            let color = match task_rows::deadline_badge_with(&preview_task, today, false, done, strings) {
+                                Some((_, task_rows::DeadlineTone::Error, _)) => Color::Error,
+                                Some((_, task_rows::DeadlineTone::Warning, _)) => Color::Warning,
+                                _ => meta.muted,
+                            };
+                            let label = task_rows::detail_deadline_label(&preview_task, dl, today, done, strings);
+                            (label, color)
+                        });
+                        let trigger: AnyElement = match (read_only, dl_tone) {
+                            (true, Some((label, color))) => h_flex()
+                                .id("deadline-date")
+                                .debug_selector(|| "task-detail-deadline".into())
+                                .flex_none()
+                                .gap_1()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(6.))
+                                .opacity(0.75)
+                                .child(Icon::new(IconName::Target).size(IconSize::Small).color(color))
+                                .child(Label::new(label).size(LabelSize::Small).color(color))
+                                .into_any_element(),
+                            (true, None) => return el,
+                            (false, Some((label, color))) => h_flex()
+                                .id("deadline-date")
+                                .debug_selector(|| "task-detail-deadline".into())
+                                .flex_none()
+                                .relative()
+                                .gap_1()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(button_hover))
+                                .child(Icon::new(IconName::Target).size(IconSize::Small).color(color))
+                                .child(Label::new(label).size(LabelSize::Small).color(color))
+                                .on_click(cx.listener(|this, _, window, cx| this.open_popup_from_ui(Popup::Deadline, window, cx)))
+                                .when(self.sticky_style.is_none() && self.session.popup == Some(Popup::Deadline), |el| {
+                                    el.child(PopoverAttachment::new(
+                                        Placement::BelowLeft,
+                                        self.render_deadline_popup(strings, window, cx),
+                                    ))
                                 })
-                                .on_click(cx.listener(|this, _, window, cx| this.open_popup_from_ui(Popup::Deadline, window, cx))),
+                                .into_any_element(),
+                            (false, None) => div()
+                                .relative()
+                                .flex_none()
+                                .debug_selector(|| "task-detail-deadline".into())
+                                .child(
+                                    IconButton::new("deadline-date", IconName::Target)
+                                        .size(px(26.))
+                                        .icon_size(IconSize::Small)
+                                        .icon_color(meta.muted)
+                                        .when(self.session.popup != Some(Popup::Deadline), |b| {
+                                            b.tip(strings.set_deadline, TipSide::Below)
+                                        })
+                                        .on_click(cx.listener(|this, _, window, cx| this.open_popup_from_ui(Popup::Deadline, window, cx))),
+                                )
+                                .when(self.sticky_style.is_none() && self.session.popup == Some(Popup::Deadline), |el| {
+                                    el.child(PopoverAttachment::new(
+                                        Placement::BelowLeft,
+                                        self.render_deadline_popup(strings, window, cx),
+                                    ))
+                                })
+                                .into_any_element(),
+                        };
+                        el.child(trigger)
+                    })
+                    .when(in_progress, |el| {
+                        el.child(
+                            h_flex()
+                                .id("detail-in-progress-badge")
+                                .debug_selector(|| "task-detail-in-progress".into())
+                                .flex_none()
+                                .px_1p5()
+                                .py_0p5()
+                                .gap_1()
+                                .rounded(px(5.))
+                                .bg(theme.colors().accent.opacity(0.14))
+                                .child(Icon::new(IconName::Hourglass).size(IconSize::XSmall).color(Color::Accent))
+                                .child(Label::new(strings.in_progress).size(LabelSize::XSmall).color(Color::Accent))
+                                .when(!read_only, |el| {
+                                    el.cursor_pointer()
+                                        .tooltip(Tooltip::text(strings.clear_in_progress))
+                                        .on_click(cx.listener(|this, _, _, cx| this.toggle_in_progress(cx)))
+                                }),
                         )
-                        .when(self.sticky_style.is_none() && self.session.popup == Some(Popup::Deadline), |el| {
-                            el.child(PopoverAttachment::new(
-                                Placement::BelowLeft,
-                                self.render_deadline_popup(strings, window, cx),
-                            ))
-                        })
-                        .into_any_element(),
-                };
-                el.child(trigger)
-            })
-            .when(in_progress, |el| {
-                el.child(
-                    h_flex()
-                        .id("detail-in-progress-badge")
-                        .px_1p5()
-                        .py_0p5()
-                        .gap_1()
-                        .rounded(px(5.))
-                        .bg(theme.colors().accent.opacity(0.14))
-                        .child(Icon::new(IconName::Hourglass).size(IconSize::XSmall).color(Color::Accent))
-                        .child(Label::new(strings.in_progress).size(LabelSize::XSmall).color(Color::Accent))
-                        .when(!read_only, |el| {
-                            el.cursor_pointer()
-                                .tooltip(Tooltip::text(strings.clear_in_progress))
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_in_progress(cx)))
-                        }),
-                )
-            })
-            .child(if self.top_inset {
-                desktop_common::window_chrome::macos_window_drag_area(
-                    div().id("task-detail-header-drag").flex_1().h_full(),
-                )
-                .into_any_element()
-            } else {
-                div().flex_1().into_any_element()
-            })
+                    })
+                    .when(self.top_inset, |el| {
+                        el.child(desktop_common::window_chrome::macos_window_drag_area(
+                            div().id("task-detail-header-drag").flex_1().min_w(px(16.)).h(px(28.)),
+                        ))
+                    }),
+            )
             .child(
                 div()
                     .debug_selector(|| "task-detail-priority".to_owned())
+                    .flex_none()
                     .relative()
                     .child(if read_only {
                         h_flex()

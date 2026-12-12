@@ -490,6 +490,7 @@ impl MatrixView {
                 el.child(
                     div()
                         .id(SharedString::from(format!("matrix-expand-q{quadrant}-{id}")))
+                        .flex_none()
                         .w(px(16.))
                         .h(px(16.))
                         .flex()
@@ -513,6 +514,7 @@ impl MatrixView {
             })
             .child(if is_note {
                 div()
+                    .flex_none()
                     .w(px(16.))
                     .flex()
                     .items_center()
@@ -534,6 +536,7 @@ impl MatrixView {
                 h_flex()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .h_full()
                     .gap(px(6.))
                     .border_b_1()
@@ -541,7 +544,8 @@ impl MatrixView {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(108.))
+                            .debug_selector(move || format!("matrix-task-title-{id}"))
                             .when(completed, |el| el.line_through())
                             .child(
                                 Label::new(task.title.clone())
@@ -549,8 +553,29 @@ impl MatrixView {
                                     .truncate(),
                             ),
                     )
-                    .children(tags)
-                    .child(Label::new(list_name.clone()).size(LabelSize::Small).color(Color::Muted))
+                    .when(!tags.is_empty(), |el| {
+                        el.child(
+                            h_flex()
+                                .min_w_0()
+                                .flex_shrink(1.)
+                                .max_w(px(136.))
+                                .overflow_hidden()
+                                .gap_1()
+                                .children(tags),
+                        )
+                    })
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_shrink(1.)
+                            .max_w(px(108.))
+                            .child(
+                                Label::new(list_name.clone())
+                                    .size(LabelSize::Small)
+                                    .color(Color::Muted)
+                                    .truncate(),
+                            ),
+                    )
                     .when(has_notes, |el| {
                         el.child(Icon::new(IconName::FileText).size(IconSize::XSmall).color(Color::Muted))
                     })
@@ -560,6 +585,7 @@ impl MatrixView {
                     .when_some(checklist_progress, |el, (done_items, total)| {
                         el.child(
                             h_flex()
+                                .flex_none()
                                 .gap_0p5()
                                 .child(Icon::new(IconName::ListChecks).size(IconSize::XSmall).color(Color::Muted))
                                 .child(Label::new(format!("{done_items}/{total}")).size(LabelSize::XSmall).color(Color::Muted)),
@@ -568,6 +594,7 @@ impl MatrixView {
                     .when_some(subtask_progress, |el, (done_subs, total_subs)| {
                         el.child(
                             h_flex()
+                                .flex_none()
                                 .gap_0p5()
                                 .child(Icon::new(IconName::ListTree).size(IconSize::XSmall).color(Color::Muted))
                                 .child(Label::new(format!("{done_subs}/{total_subs}")).size(LabelSize::XSmall).color(Color::Muted)),
@@ -591,6 +618,10 @@ impl MatrixView {
                         el.child(
                             div()
                                 .id(SharedString::from(format!("matrix-due-toggle-{quadrant}-{id}")))
+                                .debug_selector(move || format!("matrix-due-toggle-{id}"))
+                                .min_w_0()
+                                .flex_shrink(1.)
+                                .max_w(px(148.))
                                 .px_1()
                                 .rounded(px(4.))
                                 .cursor_pointer()
@@ -608,7 +639,8 @@ impl MatrixView {
                                             }
                                         } else {
                                             Color::Accent
-                                        }),
+                                        })
+                                        .truncate(),
                                 )
                                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|this, _, _, cx| {

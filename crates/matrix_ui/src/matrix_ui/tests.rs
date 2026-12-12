@@ -813,3 +813,69 @@ fn drop_on_overdue_and_subproject_quadrants_land_correctly(cx: &mut gpui::TestAp
         });
     });
 }
+
+#[gpui::test]
+fn quadrant_row_preserves_readable_title_width_with_dense_badges(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        assert!(keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = Local::now().date_naive();
+    let long_list = store
+        .create_list("Product Architecture & Platform Engineering Operations")
+        .unwrap();
+    let task = store
+        .create_task(
+            TaskDraft {
+                title: "Extreme timezone & multi-badge quadrant title check".into(),
+                list_id: Some(long_list.id),
+                priority: Priority::High,
+                due_date: Some(today),
+                due_time: chrono::NaiveTime::from_hms_opt(9, 30, 0),
+                end_date: Some(today + Duration::days(44)),
+                end_time: chrono::NaiveTime::from_hms_opt(18, 45, 0),
+                deadline: Some(today + Duration::days(10)),
+                tags: vec!["architecture".into(), "release-ops".into(), "priority-p1".into()],
+                notes: "Verify title does not collapse under dense right-side badges.".into(),
+                location: Some("San Francisco HQ".into()),
+                ..TaskDraft::default()
+            },
+            true,
+        )
+        .unwrap();
+
+    let (view, cx) = cx.add_window_view(|_, cx| MatrixView::new(store.clone(), cx));
+    let row_sel: &'static str = format!("matrix-task-{}", task.id).leak();
+    let title_sel: &'static str = format!("matrix-task-title-{}", task.id).leak();
+    let due_sel: &'static str = format!("matrix-due-toggle-{}", task.id).leak();
+
+    for width in [1280., 900.] {
+        cx.simulate_resize(gpui::size(px(width), px(700.)));
+        cx.run_until_parked();
+
+        let row = cx.debug_bounds(row_sel).expect("matrix task row rendered");
+        let title = cx.debug_bounds(title_sel).expect("matrix task title rendered");
+        let due = cx.debug_bounds(due_sel).expect("matrix due toggle rendered");
+        assert!(
+            title.size.width >= px(100.),
+            "dense badges at {width}px must not crush task title: title={title:?}, row={row:?}"
+        );
+        assert!(
+            title.left() >= row.left() && title.right() <= row.right(),
+            "task title must stay within row bounds at {width}px: title={title:?}, row={row:?}"
+        );
+        assert!(
+            due.right() <= row.right(),
+            "due badge must stay within row bounds at {width}px: due={due:?}, row={row:?}"
+        );
+    }
+
+    // Clicking the due toggle still switches countdown_dates cleanly without opening detail card.
+    let due = cx.debug_bounds(due_sel).unwrap();
+    cx.simulate_click(due.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(store.preferences().unwrap().countdown_dates);
+    cx.update(|_, cx| assert!(view.read(cx).detail_task.is_none()));
+}

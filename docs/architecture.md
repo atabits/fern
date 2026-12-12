@@ -12,7 +12,8 @@ crates/
   theme/                 Theme, semantic ThemeColors, StatusColors, and JSONC ThemeRegistry
   ui/                    Reusable RenderOnce GPUI primitives (Button, Icon, Label, Checkbox,
                          Chip, ListItem, Modal, Popover, Scrollbar); import via ui::prelude::*
-  i18n/                  Static translation tables (EN, RU, ZH_CN) and CurrentLocale global
+  i18n/                  Static translation tables (13 locales: EN, RU, ZH_CN, ZH_TW, DE, ES, FR,
+                         PT_BR, JA, KO, PL, IT, TR) and CurrentLocale global
   desktop_common/        Shared actions, keymap, text_input, calendar helpers, audio synthesis,
                          export, undo, portable paths, DataVersion, StickyOpener, layout tokens
   desktop_sync/          Background sync runner, two-way CalDAV client, and iCal subscriptions
@@ -28,6 +29,7 @@ crates/
   horizons_ui/           Panoramic Horizons planner (Inbox, Today, Week..Life, rollover)
   life_clock_ui/         Split-screen kinetic Life Clock timeline
   matrix_ui/             Eisenhower Matrix with custom profiles and rule editor
+  settings_ui/           Modular Settings window (General, Appearance, Shortcuts, Data & Sync, Integrations, About)
   sticky_ui/             Floating desktop sticky notes
   summary_ui/            Auto-generated Markdown Summary reports & templates
   things_ui/             Optional Things-style workspace (Beta)
@@ -35,7 +37,8 @@ crates/
 apps/
   desktop/               Thin native desktop shell (main, window frame, sidebar, settings window,
                          quick add window, reminders, global hotkeys, tray, updater, user themes)
-  server/                fern-server — self-hosted HTTP sync server (Protocol v2)
+  cli/                   fern-cli — lightweight CLI for tasks, search, JSON output, and IPC reload
+  server/                fern-server — self-hosted HTTP sync server (Protocol v3)
 ```
 
 ## Crate Boundaries
@@ -52,7 +55,7 @@ Devices can stay 100% local, sync through **Fern Cloud**, or sync through a self
 - SQLite triggers record every write to synced tables in `sync_log` (`table`, `row key`, `timestamp`), so all write paths are captured consistently. `compact_sync_log` retains only the latest entry per row.
 - Each device sends `changes_since(position)` and applies remote changes with `apply_changes` using last-write-wins watermarks, deferred foreign-key validation at commit, and echo suppression so applied changes are not re-logged.
 - **Fern Cloud Zero-Knowledge Vault (`crates/core/src/cloud.rs`):** Accounts use a split-key design. Clients run **Argon2id** (`m=19456 KiB, t=2, p=1`, unique 16-byte salt) and split the master key via **HKDF-SHA256** into an `auth_key` (sent over TLS and hashed again server-side with Argon2id) and a client-only `kek` that unwraps a random 256-bit `VaultKey` (ChaCha20-Poly1305). A 256-bit Crockford Base32 **Recovery Key** independently wraps the same `VaultKey`, enabling password changes and recovery without re-encrypting rows. On Desktop, sessions persist in an OS-protected `cloud-session.vault` whose master key is stored in the OS keychain via GPUI (Windows Credential Manager, macOS Keychain, Linux Secret Service, with DPAPI/`0600` local fallback); HTTP calls share pooled keep-alive agents behind a single-flight session coordinator, and real-time cross-device push uses single-use-ticket Server-Sent Events (`/api/v1/events`).
-- **Self-Hosted Protocol v2 & E2EE (`apps/server`):** When an encryption passphrase is configured for `fern-server`, clients derive a 256-bit key via PBKDF2-HMAC-SHA256 and encrypt row payloads and attachment blobs locally with **ChaCha20-Poly1305** and domain-separated AAD before upload (see [self-hosting.md](self-hosting.md)).
+- **Self-Hosted Protocol v3 & E2EE (`apps/server`):** When an encryption passphrase is configured for `fern-server`, clients derive a 256-bit key via PBKDF2-HMAC-SHA256 and encrypt row payloads and attachment blobs locally with **ChaCha20-Poly1305** and domain-separated AAD before upload (see [self-hosting.md](self-hosting.md)).
 - `fern-server` (`apps/server`) persists the latest change of each row with a monotonic server sequence number in SQLite (`POST /sync`), stores attachment and countdown-cover blobs in `<data>.files/` (`PUT`/`GET`/`DELETE /files/<key>`), exposes `GET /health` and `POST /gc`, and speaks plain HTTP behind a TLS reverse proxy.
 - Device-local preferences (such as active views, theme mode, and habit snoozes) are intentionally not synced so each device can keep its own layout.
 
@@ -73,7 +76,7 @@ Devices can stay 100% local, sync through **Fern Cloud**, or sync through a self
 - **GPUI Views:** Views are GPUI entities implementing `Render`, communicating via `EventEmitter` events and subscriptions instead of direct sibling dependencies.
 - **UI Primitives & Tokens:** Reusable elements live in `crates/ui` as `RenderOnce` builders. Views read colors strictly from `Color` or `cx.theme().colors()` — never hardcoded RGB literals.
 - **Icons:** Referenced via `IconName` (`crates/icons`), backed by SVGs in `assets/icons/`. Unit tests assert every variant has a matching asset.
-- **Internationalization:** All user-visible strings live in `crates/i18n/src/` across `EN`, `RU`, and `ZH_CN`.
+- **Internationalization:** All user-visible strings live in `crates/i18n/src/` across all 13 locales (`EN`, `RU`, `ZH_CN`, `ZH_TW`, `DE`, `ES`, `FR`, `PT_BR`, `JA`, `KO`, `PL`, `IT`, `TR`).
 - **Text Input:** Editable fields share `desktop_common::text_input::TextInput`, which clips text, selection, and carets to the viewport with consistent mouse/IME hit-testing and bounded flex widths (`flex_1().min_w_0()`).
 - **Actions & Keymaps:** Actions are declared in `desktop_common::actions`, bound in `assets/keymaps/default.json` (with user overrides in `keymap.json`), and validated by tests so unknown actions fail CI.
 - **Performance & Threading:** Blocking I/O, network calls, backups, audio synthesis, and printing run off the foreground UI thread (`cx.background_spawn`). Hidden views defer reloads via lazy `DataVersion` checks to keep edits and startup snappy.

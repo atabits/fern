@@ -201,7 +201,6 @@ impl AppView {
             v_flex()
                 .id("active-reminder-alerts")
                 .debug_selector(|| "active-reminder-alerts".to_owned())
-                .occlude()
                 .absolute()
                 .top(title_bar::height(window, cx) + px(12.))
                 .right(px(16.))
@@ -217,6 +216,8 @@ impl AppView {
                     let can_focus = matches!(target, Target::Task(_) | Target::Habit(_));
                     v_flex()
                         .id(SharedString::from(format!("alert-{i}")))
+                        .debug_selector(move || format!("alert-{i}"))
+                        .occlude()
                         .p_3()
                         .gap_2()
                         .rounded(px(10.))
@@ -224,6 +225,9 @@ impl AppView {
                         .border_1()
                         .border_color(if notice.constant { theme.colors().accent } else { theme.colors().border })
                         .shadow_md()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
                             h_flex()
                                 .gap_2()
@@ -237,7 +241,10 @@ impl AppView {
                                         .cursor_pointer()
                                         .tooltip(Tooltip::text(notice.title.clone()))
                                         .child(Label::new(notice.title.clone()).truncate())
-                                        .on_click(cx.listener(move |this, _, window, cx| this.open_notice(target, window, cx))),
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.open_notice(target, window, cx);
+                                        })),
                                 )
                                 .when(can_focus, |el| {
                                     el.child(
@@ -328,8 +335,13 @@ impl AppView {
         let today = chrono::Local::now().date_naive();
         let theme = cx.theme().clone();
         popover(cx)
+            .id("notices-popover")
+            .debug_selector(|| "notices-popover".to_owned())
             .w(px(300.))
             .max_h(px(420.))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.set_notices_open(false, cx)))
             .child(
                 h_flex()
@@ -346,6 +358,7 @@ impl AppView {
                                         .variant(ButtonVariant::Ghost)
                                         .size(ButtonSize::Sm)
                                         .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
                                             this.notices.items.clear();
                                             this.notices.unread = 0;
                                             this.active_alerts.clear();
@@ -406,7 +419,10 @@ impl AppView {
                             .rounded(px(6.))
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.colors().ghost_element_hover))
-                            .on_click(cx.listener(move |this, _, window, cx| this.open_notice(target, window, cx)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_notice(target, window, cx);
+                            }))
                             .child(
                                 div()
                                     .flex_none()

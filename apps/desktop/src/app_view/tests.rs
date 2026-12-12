@@ -1224,3 +1224,129 @@ fn toggle_fullscreen_updates_window_state_without_overwriting_saved_bounds(cx: &
         assert!(!window.is_fullscreen());
     });
 }
+
+#[gpui::test]
+fn search_modal_backdrop_blocks_background_clicks_and_dismisses_on_outside_click(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task_a = store.add_task("Alpha task").unwrap();
+    let task_b = store.add_task("Beta task").unwrap();
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store.clone(), false, window, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(700.)));
+    cx.run_until_parked();
+
+    cx.update(|window, cx| {
+        app.update(cx, |view, cx| {
+            view.show_view(fern_core::View::All, window, cx);
+            view.todo.update(cx, |todo, cx| todo.select(task_a.id, cx));
+        });
+    });
+    cx.run_until_parked();
+
+    let row_b_sel: &'static str = format!("task-row-{}", task_b.id).leak();
+    let row_b_bounds = cx.debug_bounds(row_b_sel).expect("task B row visible before search");
+    let row_b_checkbox = gpui::point(row_b_bounds.left() + px(28.), row_b_bounds.center().y);
+
+    // Open SearchModal.
+    cx.update(|window, cx| {
+        app.update(cx, |view, cx| view.search(&crate::actions::Search, window, cx));
+    });
+    cx.run_until_parked();
+
+    let backdrop = cx
+        .debug_bounds("search-modal-backdrop")
+        .expect("search modal must render a fullscreen backdrop");
+    let card = cx
+        .debug_bounds("search-modal-card")
+        .expect("search modal card must render");
+    assert!(
+        backdrop.size.width >= px(1100.) && backdrop.size.height >= px(650.),
+        "search backdrop must cover the full window: {backdrop:?}"
+    );
+    assert!(
+        !card.contains(&row_b_checkbox),
+        "test point on task B checkbox must lie on the backdrop outside the card: card={card:?}, pt={row_b_checkbox:?}"
+    );
+
+    // Clicking inside the SearchModal card keeps it open.
+    let inside_card = gpui::point(card.left() + px(8.), card.bottom() - px(8.));
+    cx.simulate_click(inside_card, gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(app.read(cx).search.is_some(), "clicking inside search card must keep search open");
+    });
+
+    // Clicking on the backdrop over task B dismisses search WITHOUT clicking/completing task B behind it.
+    cx.simulate_click(row_b_checkbox, gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let view = app.read(cx);
+        assert!(view.search.is_none(), "clicking outside search card must dismiss search");
+        assert_eq!(view.section, Section::Tasks);
+    });
+    assert!(
+        !store.task(task_b.id).unwrap().unwrap().is_completed(),
+        "backdrop must block background task clicks while search is open"
+    );
+}
+
+#[gpui::test]
+fn active_alert_blocks_click_through_while_leaving_rest_of_window_interactive(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Background task").unwrap();
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store.clone(), false, window, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(700.)));
+    cx.run_until_parked();
+
+    let notice = Notice {
+        target: Target::Task(task.id),
+        title: task.title.clone(),
+        at: chrono::Local::now().naive_local(),
+        constant: false,
+        has_goal: false,
+    };
+    cx.update(|window, cx| {
+        app.update(cx, |view, cx| {
+            view.show_view(fern_core::View::All, window, cx);
+            view.push_active_alerts(vec![notice], cx);
+        });
+    });
+    cx.run_until_parked();
+
+    let alert = cx.debug_bounds("alert-0").expect("active alert card rendered");
+    let row_sel: &'static str = format!("task-row-{}", task.id).leak();
+    let row_bounds = cx.debug_bounds(row_sel).expect("background task row rendered");
+    assert!(
+        !alert.contains(&row_bounds.center()),
+        "alert banner must stay compact top-right without blocking the task list"
+    );
+
+    // Clicking padding inside the alert card does not leak through or dismiss the alert.
+    let inside_alert = gpui::point(alert.right() - px(6.), alert.bottom() - px(6.));
+    cx.simulate_click(inside_alert, gpui::Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(app.read(cx).has_active_alert(Target::Task(task.id)));
+    });
+    assert!(!store.task(task.id).unwrap().unwrap().is_completed());
+
+    // Clicking outside the alert banner (on the task row's checkbox) still works (non-blocking).
+    let row_checkbox = gpui::point(row_bounds.left() + px(28.), row_bounds.center().y);
+    cx.simulate_click(row_checkbox, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(
+        store.task(task.id).unwrap().unwrap().is_completed(),
+        "reminder alerts must remain non-blocking for the rest of the window"
+    );
+}

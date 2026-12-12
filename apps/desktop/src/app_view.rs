@@ -1260,7 +1260,37 @@ impl Render for AppView {
             .when(self.statistics_open, |el| el.child(div().size_full().child(self.focus.clone())))
             .when_some(main_panel, |el, (rail, body)| el.children(rail).child(body))
             .when_some(self.search.clone(), |el, search| {
-                el.child(div().absolute().top(px(160.)).left_0().right_0().flex().justify_center().child(search))
+                let scrim_opacity = if theme.is_dark() { 0.50 } else { 0.35 };
+                el.child(
+                    div()
+                        .id("search-modal-backdrop")
+                        .debug_selector(|| "search-modal-backdrop".to_owned())
+                        .absolute()
+                        .inset_0()
+                        .pt(px(120.))
+                        .px_4()
+                        .flex()
+                        .items_start()
+                        .justify_center()
+                        .bg(gpui::black().opacity(scrim_opacity))
+                        .occlude()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_search(cx);
+                            }),
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_search(cx);
+                            }),
+                        )
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(search),
+                )
             });
         let root = v_flex()
             .relative()

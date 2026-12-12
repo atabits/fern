@@ -138,7 +138,11 @@ impl AppView {
             .map(|g| g.0.clone())
             .filter(|s| s.signed_in);
         popover(cx)
+            .id("account-menu-popover")
             .min_w(px(224.))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.set_account_menu(false, cx)))
             .when_some(cloud, |menu, snap| {
                 let title = if snap.display_name.trim().is_empty() {
@@ -262,6 +266,9 @@ impl AppView {
                 .w(px(296.))
                 .p_2()
                 .gap_1()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
                 .child(
                     h_flex().items_start().gap_2()
                         .child(div().flex_none().pl_1().pt(px(5.)).child(

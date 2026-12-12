@@ -644,7 +644,11 @@ impl SearchModal {
             }
         }
         popover(cx)
+            .id(("search-menu-popover", menu as usize))
             .w(px(if menu == Menu::Date { 250. } else { 210. }))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.menu = None;
                 cx.notify();
@@ -1374,6 +1378,9 @@ impl Render for SearchModal {
         };
 
         v_flex()
+            .id("search-modal-card")
+            .debug_selector(|| "search-modal-card".to_owned())
+            .occlude()
             .w(px(560.))
             .max_h(px(520.))
             .p_3()
@@ -1384,6 +1391,9 @@ impl Render for SearchModal {
             .border_color(theme.colors().border)
             .shadow_lg()
             .text_color(theme.colors().text)
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 if this.menu.is_some() {
                     return;
@@ -1401,7 +1411,9 @@ impl Render for SearchModal {
                 }
             }))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.emit_close(SearchEvent::Dismissed, cx);
+                if this.menu.is_none() {
+                    this.emit_close(SearchEvent::Dismissed, cx);
+                }
             }))
             .child(
                 h_flex()

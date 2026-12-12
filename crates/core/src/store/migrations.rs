@@ -1693,8 +1693,11 @@ pub(super) const MIGRATIONS: &[&str] = &[
     // so unsectioned tasks consistently use `section_id IS NULL` and never render duplicate
     // "Not Sectioned" headers alongside the virtual unsectioned bucket.
     // Runs under `sync_applying` so detached tasks never receive `NOW_MS` timestamps in
-    // `sync_log` (which would overwrite newer remote edits before the first sync), while
-    // emitting deterministic `orig_at + 1` tombstones for the deleted placeholder sections.
+    // `sync_log` (which would overwrite newer remote edits or trigger false note conflicts
+    // before the first sync), while emitting deterministic tombstones for deleted placeholder
+    // sections: per-row `orig_at + 1` when tracked in `sync_log`/`sync_watermarks`, or the
+    // database's highest known historical timestamp + 1 when per-row tracking was cleared
+    // (e.g. after `reset_sync_cursors(true)` on Cloud reconnect).
     "
     INSERT INTO sync_applying VALUES (1);
 
@@ -1702,11 +1705,23 @@ pub(super) const MIGRATIONS: &[&str] = &[
     SELECT
         'list_sections',
         ls.id,
-        MAX(
-            COALESCE((SELECT MAX(s.at) FROM sync_log s WHERE s.entity = 'list_sections' AND s.key = ls.id), 0),
-            COALESCE((SELECT w.at FROM sync_watermarks w WHERE w.entity = 'list_sections' AND w.key = ls.id), 0),
-            COALESCE(ls.created_at, 0)
-        ) + 1
+        CASE
+            WHEN EXISTS (SELECT 1 FROM sync_log s WHERE s.entity = 'list_sections' AND s.key = ls.id)
+              OR EXISTS (SELECT 1 FROM sync_watermarks w WHERE w.entity = 'list_sections' AND w.key = ls.id)
+            THEN MAX(
+                COALESCE((SELECT MAX(s.at) FROM sync_log s WHERE s.entity = 'list_sections' AND s.key = ls.id), 0),
+                COALESCE((SELECT w.at FROM sync_watermarks w WHERE w.entity = 'list_sections' AND w.key = ls.id), 0),
+                COALESCE(ls.created_at, 0)
+            ) + 1
+            ELSE MAX(
+                COALESCE(ls.created_at, 0),
+                COALESCE((SELECT MAX(w.at) FROM sync_watermarks w), 0),
+                COALESCE((SELECT MAX(s.at) FROM sync_log s), 0),
+                COALESCE((SELECT MAX(t.modified_at) FROM tasks t), 0),
+                COALESCE((SELECT MAX(s2.created_at) FROM list_sections s2), 0),
+                COALESCE((SELECT MAX(l.created_at) FROM lists l), 0)
+            ) + 1
+        END
     FROM list_sections ls
     WHERE ls.name IN (
         'Not Sectioned',

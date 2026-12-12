@@ -1199,7 +1199,7 @@ fn not_sectioned_cleanup_migration_is_sync_safe() -> Result<()> {
         params![renamed_placeholder_id.to_string(), list_id.to_string()],
     )?;
     conn.execute(
-        "INSERT INTO tasks (id, title, list_id, section_id, created_at, sort_order) VALUES (?1, 'Stale local title', ?2, ?3, 1000, -1000)",
+        "INSERT INTO tasks (id, title, notes, list_id, section_id, created_at, sort_order) VALUES (?1, 'Stale local title', 'Local draft v1', ?2, ?3, 1000, -1000)",
         params![task_id.to_string(), list_id.to_string(), placeholder_id.to_string()],
     )?;
     conn.execute(
@@ -1238,6 +1238,7 @@ fn not_sectioned_cleanup_migration_is_sync_safe() -> Result<()> {
     let mut remote_task = serde_json::Map::new();
     remote_task.insert("id".into(), Json::from(task_id.to_string()));
     remote_task.insert("title".into(), Json::from("Newer remote title"));
+    remote_task.insert("notes".into(), Json::from("Remote final v2"));
     remote_task.insert("list_id".into(), Json::from(list_id.to_string()));
     remote_task.insert("section_id".into(), Json::from(placeholder_id.to_string()));
     remote_task.insert("created_at".into(), Json::from(1000));
@@ -1253,7 +1254,7 @@ fn not_sectioned_cleanup_migration_is_sync_safe() -> Result<()> {
     remote_renamed_section.insert("created_at".into(), Json::from(1000));
     remote_renamed_section.insert("sort_order".into(), Json::from(1));
 
-    migrated.apply_changes(&[
+    let outcome = migrated.apply_changes_detailed(&[
         Change {
             entity: "tasks".into(),
             key: task_id.to_string(),
@@ -1268,8 +1269,13 @@ fn not_sectioned_cleanup_migration_is_sync_safe() -> Result<()> {
         },
     ])?;
 
+    assert_eq!(
+        outcome.conflicts_preserved, 0,
+        "migration must not trigger spurious offline note conflict banners for untouched tasks"
+    );
     let task = migrated.task(task_id)?.expect("task exists");
     assert_eq!(task.title, "Newer remote title", "newer remote edit must win over pre-sync migration");
+    assert_eq!(task.notes, "Remote final v2", "newer remote notes must apply cleanly without conflict markers");
     assert_eq!(task.section_id, None, "dangling placeholder section_id must reconcile to None");
 
     let sections = migrated.list_sections(Some(list_id))?;
@@ -1301,5 +1307,154 @@ fn not_sectioned_cleanup_migration_is_sync_safe() -> Result<()> {
     peer.apply_changes(std::slice::from_ref(placeholder_tombstone))?;
     assert!(peer.list_sections(Some(list_id))?.is_empty());
     assert_eq!(peer.task(task_id)?.unwrap().section_id, None);
+    Ok(())
+}
+
+#[test]
+fn not_sectioned_cleanup_migration_handles_empty_sync_watermarks_after_cursor_reset() -> Result<()> {
+    // Simulate a device where placeholder sections arrived via `apply_changes` (absent from
+    // `sync_log`) and `reset_sync_cursors(true)` cleared `sync_watermarks` before upgrading.
+    // On the server, `placeholder_id` had its `sort_order` updated at t=5000 (> created_at=1000).
+    let mut conn = rusqlite::Connection::open_in_memory()?;
+    let before_cleanup = crate::store::version_before_migration("kanban:section_color:");
+    crate::store::apply_migrations_up_to(&conn, before_cleanup)?;
+
+    let list_id = uuid::Uuid::now_v7();
+    let other_list_id = uuid::Uuid::now_v7();
+    let placeholder_id = uuid::Uuid::now_v7();
+    let renamed_placeholder_id = uuid::Uuid::now_v7();
+    let sibling_section_id = uuid::Uuid::now_v7();
+    let task_id = uuid::Uuid::now_v7();
+
+    conn.execute("INSERT INTO sync_applying VALUES (1)", [])?;
+    conn.execute(
+        "INSERT INTO lists (id, name, created_at, sort_order) VALUES (?1, 'Projects', 1000, 0)",
+        [list_id.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO lists (id, name, created_at, sort_order) VALUES (?1, 'Other', 2000, 1)",
+        [other_list_id.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO list_sections (id, list_id, name, created_at, sort_order) VALUES (?1, ?2, 'Not Sectioned', 1000, 0)",
+        params![placeholder_id.to_string(), list_id.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO list_sections (id, list_id, name, created_at, sort_order) VALUES (?1, ?2, 'Без раздела', 1000, 1)",
+        params![renamed_placeholder_id.to_string(), list_id.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO list_sections (id, list_id, name, created_at, sort_order) VALUES (?1, ?2, 'Doing', 3000, 2)",
+        params![sibling_section_id.to_string(), list_id.to_string()],
+    )?;
+    conn.execute(
+        "INSERT INTO tasks (id, title, list_id, section_id, created_at, modified_at, sort_order) VALUES (?1, 'Synced task', ?2, ?3, 1000, 4000, -1000)",
+        params![task_id.to_string(), list_id.to_string(), placeholder_id.to_string()],
+    )?;
+    // Unrelated local change that survived `reset_sync_cursors(true)` in `sync_log`.
+    conn.execute(
+        "INSERT INTO sync_log (entity, key, at) VALUES ('lists', ?1, 5000)",
+        [other_list_id.to_string()],
+    )?;
+    // `reset_sync_cursors(true)` clears `sync_watermarks` completely.
+    conn.execute("DELETE FROM sync_watermarks", [])?;
+    conn.execute("DELETE FROM sync_applying", [])?;
+
+    let bytes = conn.serialize(rusqlite::MAIN_DB)?.to_vec();
+    let migrated = Store::open_from_bytes(&bytes)?;
+
+    let (changes, _) = migrated.changes_since(0)?;
+    assert!(
+        changes.iter().all(|c| c.entity != "tasks"),
+        "migration must still not relog detached tasks: {changes:?}"
+    );
+    let placeholder_tombstone = changes
+        .iter()
+        .find(|c| c.entity == "list_sections" && c.key == placeholder_id.to_string())
+        .expect("placeholder tombstone must be logged");
+    assert_eq!(placeholder_tombstone.row, None);
+    assert!(
+        placeholder_tombstone.at >= 5001,
+        "fallback tombstone must beat server sort_order update at 5000 (not fall back to created_at + 1 = 1001): got {}",
+        placeholder_tombstone.at
+    );
+
+    // Server / peer holding `placeholder_id` with watermark 5000 accepts the tombstone and deletes it.
+    let peer = Store::open_in_memory()?;
+    peer.conn.execute("INSERT INTO sync_applying VALUES (1)", [])?;
+    peer.conn.execute(
+        "INSERT INTO lists (id, name, created_at, sort_order) VALUES (?1, 'Projects', 1000, 0)",
+        [list_id.to_string()],
+    )?;
+    peer.conn.execute(
+        "INSERT INTO list_sections (id, list_id, name, created_at, sort_order) VALUES (?1, ?2, 'Not Sectioned', 1000, 2)",
+        params![placeholder_id.to_string(), list_id.to_string()],
+    )?;
+    peer.conn.execute(
+        "INSERT INTO tasks (id, title, list_id, section_id, created_at, sort_order) VALUES (?1, 'Synced task', ?2, ?3, 1000, -1000)",
+        params![task_id.to_string(), list_id.to_string(), placeholder_id.to_string()],
+    )?;
+    peer.conn.execute(
+        "INSERT INTO sync_watermarks (entity, key, at) VALUES ('list_sections', ?1, 5000)",
+        [placeholder_id.to_string()],
+    )?;
+    peer.conn.execute("DELETE FROM sync_applying", [])?;
+
+    peer.apply_changes(std::slice::from_ref(placeholder_tombstone))?;
+    assert!(peer.list_sections(Some(list_id))?.is_empty());
+    assert_eq!(peer.task(task_id)?.unwrap().section_id, None);
+
+    // A genuinely newer remote rename (at=6000) still beats the fallback tombstone (LWW preserved).
+    let mut remote_renamed = serde_json::Map::new();
+    remote_renamed.insert("id".into(), Json::from(renamed_placeholder_id.to_string()));
+    remote_renamed.insert("list_id".into(), Json::from(list_id.to_string()));
+    remote_renamed.insert("name".into(), Json::from("Backlog"));
+    remote_renamed.insert("created_at".into(), Json::from(1000));
+    remote_renamed.insert("sort_order".into(), Json::from(1));
+    migrated.apply_changes(&[Change {
+        entity: "list_sections".into(),
+        key: renamed_placeholder_id.to_string(),
+        at: 6000,
+        row: Some(remote_renamed),
+    }])?;
+    let sections = migrated.list_sections(Some(list_id))?;
+    assert!(
+        sections.iter().any(|s| s.id == renamed_placeholder_id && s.name == "Backlog"),
+        "newer remote rename must still win over fallback tombstone: {sections:?}"
+    );
+
+    // Also verify read-only device case where both `sync_watermarks` and `sync_log` are empty:
+    // fallback still rises to max historical `tasks.modified_at` / `list_sections.created_at` + 1.
+    let mut conn_empty = rusqlite::Connection::open_in_memory()?;
+    crate::store::apply_migrations_up_to(&conn_empty, before_cleanup)?;
+    let ro_list = uuid::Uuid::now_v7();
+    let ro_placeholder = uuid::Uuid::now_v7();
+    let ro_task = uuid::Uuid::now_v7();
+    conn_empty.execute("INSERT INTO sync_applying VALUES (1)", [])?;
+    conn_empty.execute(
+        "INSERT INTO lists (id, name, created_at, sort_order) VALUES (?1, 'RO', 1000, 0)",
+        [ro_list.to_string()],
+    )?;
+    conn_empty.execute(
+        "INSERT INTO list_sections (id, list_id, name, created_at, sort_order) VALUES (?1, ?2, 'Not Sectioned', 1000, 0)",
+        params![ro_placeholder.to_string(), ro_list.to_string()],
+    )?;
+    conn_empty.execute(
+        "INSERT INTO tasks (id, title, list_id, section_id, created_at, modified_at, sort_order) VALUES (?1, 'Edited elsewhere', ?2, ?3, 1000, 4000, -1000)",
+        params![ro_task.to_string(), ro_list.to_string(), ro_placeholder.to_string()],
+    )?;
+    conn_empty.execute("DELETE FROM sync_log", [])?;
+    conn_empty.execute("DELETE FROM sync_watermarks", [])?;
+    conn_empty.execute("DELETE FROM sync_applying", [])?;
+
+    let ro_bytes = conn_empty.serialize(rusqlite::MAIN_DB)?.to_vec();
+    let ro_migrated = Store::open_from_bytes(&ro_bytes)?;
+    let (ro_changes, _) = ro_migrated.changes_since(0)?;
+    let ro_tombstone = ro_changes
+        .iter()
+        .find(|c| c.entity == "list_sections" && c.key == ro_placeholder.to_string())
+        .expect("read-only device placeholder tombstone must be logged");
+    assert_eq!(ro_tombstone.row, None);
+    assert_eq!(ro_tombstone.at, 4001);
     Ok(())
 }

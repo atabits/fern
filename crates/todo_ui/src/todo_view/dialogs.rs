@@ -860,9 +860,6 @@ impl TodoView {
         h_flex()
             .id(SharedString::from(format!("group-{section:?}")))
             .h(px(36.))
-            // As the original's, the arrow sits 7 px in from the rows' edge.
-            .pl(px(7.))
-            .gap_1()
             .rounded(px(6.))
             .cursor_pointer()
             .when(self.view != View::Trash && !self.is_current_view_archived_list(), |el| {
@@ -875,9 +872,22 @@ impl TodoView {
                     }))
             })
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(section, cx)))
-            .child(chevron(collapsed))
-            .child(Label::new(section.title(strings)).weight(FontWeight::BOLD))
-            .child(div().pl_1().child(Label::new(count.to_string()).size(LabelSize::Small).color(Color::Muted)))
+            .child(
+                div()
+                    .w(px(GUTTER))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(chevron(collapsed)),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .when(cfg!(test), |el| el.debug_selector(move || format!("section-title-{section:?}")))
+                    .child(Label::new(section.title(strings)).weight(FontWeight::BOLD))
+                    .child(Label::new(count.to_string()).size(LabelSize::Small).color(Color::Muted)),
+            )
             .into_any_element()
     }
 

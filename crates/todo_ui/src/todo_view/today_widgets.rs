@@ -90,7 +90,7 @@ impl TodoView {
                         .h(px(ROW_HEIGHT))
                         .pl(px(GUTTER))
                         .pr_3()
-                        .gap(px(10.))
+                        .gap(px(ROW_ICON_GAP))
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.colors().ghost_element_hover))
                         .child(
@@ -273,7 +273,7 @@ impl TodoView {
                         .h(px(ROW_HEIGHT))
                         .pl(px(GUTTER))
                         .pr_3()
-                        .gap(px(10.))
+                        .gap(px(ROW_ICON_GAP))
                         .child(match countdown.icon.clone() {
                             Some(icon) => div().w(px(16.)).child(icon).into_any_element(),
                             None => Icon::new(crate::countdown_view::kind_icon(countdown.kind)).color(Color::Accent).into_any_element(),

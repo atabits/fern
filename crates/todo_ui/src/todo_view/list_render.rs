@@ -219,7 +219,7 @@ impl TodoView {
         div()
             .relative()
             .w_full()
-            .px(px(14.))
+            .px(px(LIST_COLUMN_INSET))
             .child(
                 gpui::canvas(move |area, _, _| {
                     entry_bounds.borrow_mut().insert(ix, area);
@@ -287,7 +287,15 @@ impl TodoView {
                                 this.drop_on_column(dragged.id, target.clone(), cx);
                             }))
                     })
-                    .child(div().w(px(GUTTER)).flex_none().pl(px(4.)).child(chevron(collapsed)))
+                    .child(
+                        div()
+                            .w(px(GUTTER))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(chevron(collapsed)),
+                    )
                     .child(div().flex_1().min_w_0().child(self.render_group_header(ix, label, count, drop.as_ref(), 36., cx)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.section_rename.is_none() {
@@ -335,7 +343,7 @@ impl TodoView {
             .debug_selector(move || format!("subproject-row-{sub_id}"))
             .group(group.clone())
             .mt(px(12.))
-            .pl(px(4.))
+            .pl(px(GUTTER - 2.))
             .pr(px(8.))
             .py(px(6.))
             .gap(px(2.))
@@ -725,8 +733,8 @@ impl TodoView {
                     let after = pos.y >= mid_y;
                     let dx = f32::from(pos.x - start_x);
                     let row_indent = self.list_entry_ctx.get(ix).map_or(0.0, |c| c.indent_px());
-                    // Subtract `render_entry`'s 14 px horizontal padding and any subproject indent so `rel_x = 0` is the task row's left edge.
-                    let rel_x = f32::from(pos.x - bounds.left()) - 14.0 - row_indent;
+                    // Subtract `render_entry`'s horizontal inset and any subproject indent so `rel_x = 0` is the task row's left edge.
+                    let rel_x = f32::from(pos.x - bounds.left()) - LIST_COLUMN_INSET - row_indent;
                     task_rows::plan_task_drop(
                         &self.list_rows,
                         dragged_id,
@@ -1033,7 +1041,7 @@ impl TodoView {
                             .iter()
                             .position(|e| matches!(e, ListEntry::Row(Row::Task { task, .. }) if task.id == dragged_id))
                             .and_then(|ix| this.list_entry_bounds.borrow().get(&ix).copied())
-                            .map_or(fallback_x, |area| area.left() + px(14. + project_indent) + cursor_offset.x);
+                            .map_or(fallback_x, |area| area.left() + px(LIST_COLUMN_INSET + project_indent) + cursor_offset.x);
                         this.panel_dnd.task_drag_origin = Some((dragged_id, start_x));
                         this.panel_dnd.task_drop = None;
                         cx.notify();
@@ -1089,15 +1097,21 @@ impl TodoView {
             )
             .child(
                 h_flex()
+                    .when(cfg!(test), |el| el.debug_selector(move || format!("task-row-content-{id}")))
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .gap(px(10.))
+                    .gap(px(ROW_ICON_GAP))
                     // Reserve the menu button's width and gap even when it is hidden.
                     .pr(px(36.))
                     .border_b_1()
                     .border_color(theme.colors().border_variant)
-                    .child(marker)
+                    .child(
+                        div()
+                            .flex_none()
+                            .when(cfg!(test), |el| el.debug_selector(move || format!("task-marker-{id}")))
+                            .child(marker),
+                    )
                     .when(depth > task_rows::MAX_VISUAL_TASK_INDENT, |el| {
                         el.child(
                             Label::new(format!("·{depth}"))
@@ -1496,6 +1510,7 @@ impl TodoView {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         v_flex()
+            .when(cfg!(test), |el| el.debug_selector(|| "todo-list-pane".to_owned()))
             .flex_1()
             .min_w_0()
             .h_full()
@@ -1507,12 +1522,16 @@ impl TodoView {
                     .py(px(6.))
                     .flex_none()
                     .gap_2()
-                    .pl(px(24.))
-                    .pr(px(16.))
+                    .px(px(HEADER_INSET))
                     .child(
-                        IconButton::new("toggle-sidebar", IconName::PanelLeft)
-                            .tooltip(Tooltip::text(strings.toggle_sidebar))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_lists(cx))),
+                        div()
+                            .flex_none()
+                            .when(cfg!(test), |el| el.debug_selector(|| "todo-header-toggle-sidebar".to_owned()))
+                            .child(
+                                IconButton::new("toggle-sidebar", IconName::PanelLeft)
+                                    .tooltip(Tooltip::text(strings.toggle_sidebar))
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_lists(cx))),
+                            ),
                     )
                     .child(if matches!(self.view, View::Search(_)) {
                         div()
@@ -1758,6 +1777,7 @@ impl TodoView {
                     .when(self.view != View::Trash && !closed_header, |el| el.child(
                         div()
                             .relative()
+                            .when(cfg!(test), |el| el.debug_selector(|| "todo-header-more".to_owned()))
                             .child(
                                 IconButton::new("more", IconName::Ellipsis)
                                     .when(!self.overlays.header_menu_open, |b| {
@@ -1781,15 +1801,17 @@ impl TodoView {
             })
             .when(!self.is_read_only_view() && !kanban_view && self.preferences.detailed_input, |el| el.child(self.render_detailed_add(strings, cx)))
             .when(!self.is_read_only_view() && !kanban_view && !self.preferences.detailed_input, |el| el.child(
-                // As in the original: 20 px in from the column's edge, lined up with the rows,
-                // and outlined in the accent while focused.
+                // Lined up with the task rows on both edges (`LIST_COLUMN_INSET`) and on the
+                // leading icon / text axes (`GUTTER` = 1 px border + `GUTTER - 1` left padding).
                 h_flex()
-                    .mx(px(20.))
+                    .when(cfg!(test), |el| el.debug_selector(|| "quick-add-box".to_owned()))
+                    .mx(px(LIST_COLUMN_INSET))
                     .mb_2()
                     .h(px(38.))
                     .flex_none()
-                    .gap_2()
-                    .px_3()
+                    .gap(px(ROW_ICON_GAP))
+                    .pl(px(GUTTER - 1.))
+                    .pr_3()
                     .rounded(px(6.))
                     .border_1()
                     .border_color(if add_focused { theme.colors().accent } else { gpui::transparent_black() })
@@ -1797,7 +1819,12 @@ impl TodoView {
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         window.focus(&input_focus, cx);
                     })
-                    .child(Icon::new(IconName::Plus))
+                    .child(
+                        div()
+                            .flex_none()
+                            .when(cfg!(test), |el| el.debug_selector(|| "quick-add-plus".to_owned()))
+                            .child(Icon::new(IconName::Plus)),
+                    )
                     .child(div().flex_1().min_w_0().debug_selector(|| "quick-add-input".to_owned()).child(self.quick_add.input.clone()))
                     .children(self.shown_add_due().map(|(date, time)| {
                         let (label, _) = task_rows::due_label(date, time, Self::today(), strings, cx);
@@ -1922,7 +1949,7 @@ impl TodoView {
             .when_some(self.error.clone().or_else(|| self.quick_add.attachment_error.clone()), |el, error| {
                 el.child(
                     div()
-                        .px_6()
+                        .px(px(LIST_COLUMN_INSET))
                         .py_2()
                         .border_t_1()
                         .border_color(theme.colors().border)

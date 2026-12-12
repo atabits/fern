@@ -1441,11 +1441,12 @@ impl TodoView {
         h_flex()
             .h(px(30.))
             .flex_none()
-            .px(px(24.))
+            .px(px(LIST_COLUMN_INSET))
             .gap_2()
             .child(
                 div()
                     .relative()
+                    .when(cfg!(test), |el| el.debug_selector(|| "closed-dates-btn".to_owned()))
                     .child(
                         filter_button(
                             "closed-dates",

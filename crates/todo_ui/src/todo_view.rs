@@ -32,8 +32,16 @@ const LIST_MIN_WIDTH: f32 = 360.;
 const ROW_HEIGHT: f32 = 40.;
 /// Below this width the window is narrow, for View Options' Task Detail Layout.
 const NARROW_WINDOW: f32 = 1200.;
-/// Space left of the checkbox for the subtask chevron.
-const GUTTER: f32 = 20.;
+/// Horizontal inset of the list pane's cards and rows (quick-add field, task rows, filter bar).
+const LIST_COLUMN_INSET: f32 = 20.;
+/// Header horizontal padding: `LIST_COLUMN_INSET - 4` so the 18 px icon inside a 26 px `IconButton`
+/// aligns flush with `LIST_COLUMN_INSET` on both left and right edges.
+const HEADER_INSET: f32 = LIST_COLUMN_INSET - 4.;
+/// Space left of the checkbox/note icon for the subtask chevron (also sets quick-add's leading
+/// icon inset so the `+` icon and row markers share one vertical axis).
+const GUTTER: f32 = 16.;
+/// Horizontal gap between a leading 16 px icon (quick-add `+`, task checkbox, note icon) and text.
+const ROW_ICON_GAP: f32 = 10.;
 const INDENT: f32 = 24.;
 /// Left padding before a root kanban card's checkbox (chevron sits inside this gutter).
 const KANBAN_GUTTER: f32 = 16.;

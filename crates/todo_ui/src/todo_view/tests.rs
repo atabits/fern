@@ -4714,3 +4714,150 @@ fn reload_inner_batches_view_kanban_timeline_and_section_color_settings(cx: &mut
         assert!(v.tags_collapsed);
     });
 }
+
+#[gpui::test]
+fn list_pane_header_quick_add_and_rows_share_vertical_alignment(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let notes_list = store
+        .add_list(&fern_core::ListDraft {
+            name: "Notes".into(),
+            color: Some("#d96236".into()),
+            kind: Kind::Note,
+            in_smart_lists: true,
+            ..Default::default()
+        })
+        .unwrap();
+    let note = store.add_task("Build budget").unwrap();
+    store.set_list(note.id, Some(notes_list.id)).unwrap();
+    store.set_kind(note.id, Kind::Note).unwrap();
+
+    let tasks_list = store.create_list("Work").unwrap();
+    let open_task = store.add_task("Ship layout fix").unwrap();
+    store.set_list(open_task.id, Some(tasks_list.id)).unwrap();
+    let done_task = store.add_task("Earlier item").unwrap();
+    store.set_list(done_task.id, Some(tasks_list.id)).unwrap();
+    store.set_completed(done_task.id, true).unwrap();
+
+    let inbox_task = store.add_task("Inbox item").unwrap();
+    let today_task = store.add_task("Today item").unwrap();
+    store.set_due(today_task.id, Some(Local::now().date_naive()), None).unwrap();
+
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(760.)));
+    cx.run_until_parked();
+
+    let assert_compact_alignment = |cx: &mut gpui::VisualTestContext, task_id: Id, label: &str| {
+        let pane = cx.debug_bounds("todo-list-pane").expect("list pane rendered");
+        let toggle = cx.debug_bounds("todo-header-toggle-sidebar").expect("toggle-sidebar rendered");
+        let more = cx.debug_bounds("todo-header-more").expect("header more button rendered");
+        let qa_box = cx.debug_bounds("quick-add-box").expect("quick-add box rendered");
+        let qa_plus = cx.debug_bounds("quick-add-plus").expect("quick-add plus rendered");
+        let qa_input = cx.debug_bounds("quick-add-input").expect("quick-add input rendered");
+        let row_sel: &'static str = format!("task-row-{task_id}").leak();
+        let content_sel: &'static str = format!("task-row-content-{task_id}").leak();
+        let marker_sel: &'static str = format!("task-marker-{task_id}").leak();
+        let title_sel: &'static str = format!("task-title-field-{task_id}").leak();
+        let row = cx.debug_bounds(row_sel).expect("task row rendered");
+        let row_content = cx.debug_bounds(content_sel).expect("task row content rendered");
+        let marker = cx.debug_bounds(marker_sel).expect("task marker rendered");
+        let title = cx.debug_bounds(title_sel).expect("task title field rendered");
+
+        // 1. Outer column edges (20 px left and right): quick-add box, task/note row highlight,
+        //    and the 18 px visual icon inside the 26 px header IconButtons (4 px internal padding).
+        let expected_left = pane.left() + px(LIST_COLUMN_INSET);
+        let expected_right = pane.right() - px(LIST_COLUMN_INSET);
+        assert_eq!(qa_box.left(), expected_left, "{label}: quick-add left edge");
+        assert_eq!(row.left(), expected_left, "{label}: row left edge must match quick-add");
+        assert_eq!(toggle.left() + px(4.), expected_left, "{label}: header sidebar icon aligns with column edge");
+        assert_eq!(qa_box.right(), expected_right, "{label}: quick-add right edge");
+        assert_eq!(row.right(), expected_right, "{label}: row right edge must match quick-add");
+        assert_eq!(more.right() - px(4.), expected_right, "{label}: header more icon aligns with column edge");
+
+        // 2. Leading icon & separator vertical axis (36 px): quick-add `+`, task/note marker, and hairline divider.
+        let expected_icon_left = expected_left + px(GUTTER);
+        assert_eq!(qa_plus.left(), expected_icon_left, "{label}: quick-add '+' icon axis");
+        assert_eq!(marker.left(), expected_icon_left, "{label}: row marker axis matches '+'");
+        assert_eq!(row_content.left(), expected_icon_left, "{label}: row divider starts under marker");
+
+        // 3. Text vertical axis (62 px): quick-add text and row title start on the same column.
+        assert_eq!(qa_input.left(), title.left(), "{label}: quick-add input and row title align");
+    };
+
+    // Note list with sidebar open.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.set_view(View::List(notes_list.id), cx);
+            v.select(note.id, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_compact_alignment(cx, note.id, "note list (sidebar visible)");
+
+    // Note list with sidebar hidden.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| v.toggle_lists(cx));
+    });
+    cx.run_until_parked();
+    assert_compact_alignment(cx, note.id, "note list (sidebar hidden)");
+
+    // Restore sidebar and verify a regular task list + its Completed section header.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.toggle_lists(cx);
+            v.set_view(View::List(tasks_list.id), cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_compact_alignment(cx, open_task.id, "task list");
+    let marker_sel: &'static str = format!("task-marker-{}", open_task.id).leak();
+    let marker = cx.debug_bounds(marker_sel).expect("task marker rendered");
+    let completed_hdr = cx.debug_bounds("section-title-Completed").expect("Completed section rendered");
+    assert_eq!(completed_hdr.left(), marker.left(), "section title aligns with task marker axis");
+
+    // Inbox and Today smart views.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| v.set_view(View::Inbox, cx));
+    });
+    cx.run_until_parked();
+    assert_compact_alignment(cx, inbox_task.id, "Inbox");
+
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| v.set_view(View::Today, cx));
+    });
+    cx.run_until_parked();
+    assert_compact_alignment(cx, today_task.id, "Today");
+
+    // Detailed quick-add mode keeps the same outer box edges and content axis.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.save_preferences(|p| p.detailed_input = true, cx);
+            v.set_view(View::List(notes_list.id), cx);
+        });
+    });
+    cx.run_until_parked();
+    let qa_box = cx.debug_bounds("quick-add-box").expect("detailed quick-add box rendered");
+    let qa_input = cx.debug_bounds("quick-add-input").expect("detailed quick-add input rendered");
+    let note_row_sel: &'static str = format!("task-row-{}", note.id).leak();
+    let note_marker_sel: &'static str = format!("task-marker-{}", note.id).leak();
+    let note_row = cx.debug_bounds(note_row_sel).expect("note row rendered");
+    let note_marker = cx.debug_bounds(note_marker_sel).expect("note marker rendered");
+    assert_eq!(qa_box.left(), note_row.left(), "detailed quick-add left matches row");
+    assert_eq!(qa_box.right(), note_row.right(), "detailed quick-add right matches row");
+    assert_eq!(qa_input.left(), note_marker.left(), "detailed quick-add input aligns with row marker axis");
+
+    // Completed view: closed filter buttons align with the column edge and task rows.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| v.set_view(View::Completed, cx));
+    });
+    cx.run_until_parked();
+    let pane = cx.debug_bounds("todo-list-pane").expect("list pane rendered");
+    let closed_dates = cx.debug_bounds("closed-dates-btn").expect("closed filter rendered");
+    let done_row_sel: &'static str = format!("task-row-{}", done_task.id).leak();
+    let done_row = cx.debug_bounds(done_row_sel).expect("completed row rendered");
+    assert_eq!(closed_dates.left(), pane.left() + px(LIST_COLUMN_INSET), "closed filter aligns with column edge");
+    assert_eq!(done_row.left(), closed_dates.left(), "completed row left matches filter bar");
+}

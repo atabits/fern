@@ -571,6 +571,11 @@ impl AppView {
         }
     }
 
+    pub(crate) fn reload_from_external(&mut self, cx: &mut Context<Self>) {
+        crate::sticky_note::data_changed(cx.entity_id(), cx);
+        self.reload_all(cx);
+    }
+
     fn sync_external_all(&self, cx: &mut Context<Self>) {
         for (_, widget) in self.builtin_sections() {
             widget.sync_section_external(cx);

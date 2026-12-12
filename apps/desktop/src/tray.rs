@@ -140,6 +140,8 @@ pub enum TrayAction {
     StartStopwatch,
     ToggleAlwaysOnTop,
     Activate,
+    #[cfg(windows)]
+    Reload,
     Quit,
 }
 
@@ -341,6 +343,14 @@ pub fn connect(
                         restore_main_window();
                         window.activate_window();
                     });
+                }
+                #[cfg(windows)]
+                TrayAction::Reload => {
+                    crate::handle_ipc_command(
+                        crate::single_instance::IpcCommand::Reload,
+                        main_window,
+                        cx,
+                    );
                 }
                 TrayAction::Quit => {
                     if cx.update(|cx| AppView::try_quit(main_window, cx)) {

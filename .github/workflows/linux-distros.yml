@@ -22,16 +22,24 @@ env:
     fern --help > /dev/null
     export XDG_DATA_HOME=/tmp/data XDG_RUNTIME_DIR=/tmp/run
     mkdir -p "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
-    xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash -c '
+    timeout 60 xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- bash -ec '
       export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-      openbox >/dev/null 2>&1 &
+      openbox </dev/null >/dev/null 2>&1 &
+      WM=$!
       sleep 1
-      fern >/tmp/out 2>/tmp/err &
+      fern </dev/null >/tmp/out 2>/tmp/err &
       P=$!
-      sleep 4
-      kill -0 $P
-      fern --quick-add
-      kill $P; wait $P 2>/dev/null || true
+      for _ in $(seq 1 20); do
+        kill -0 "$P" 2>/dev/null || { cat /tmp/out /tmp/err; exit 1; }
+        ls "$XDG_RUNTIME_DIR"/fern-*.sock >/dev/null 2>&1 && break
+        sleep 0.5
+      done
+      kill -0 "$P"
+      timeout 15 fern --quick-add || { cat /tmp/out /tmp/err; exit 1; }
+      kill "$P" "$WM" 2>/dev/null || true
+      sleep 1
+      kill -9 "$P" "$WM" 2>/dev/null || true
+      wait "$P" "$WM" 2>/dev/null || true
     '
 
 jobs:
@@ -62,6 +70,7 @@ jobs:
   verify-distros:
     needs: build-linux-packages
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -111,8 +120,11 @@ jobs:
             useradd -m builder
             mkdir -p /tmp/aur
             cp /repo/packaging/aur/PKGBUILD /tmp/aur/
-            ver=$(sed -n "s/^pkgver=//p" /tmp/aur/PKGBUILD)
-            sed -i "s|^source_x86_64=.*|source_x86_64=(\"fern-${ver}-linux-x86_64.tar.gz::file:///dist/fern-${ver}-linux-x86_64.tar.gz\")|" /tmp/aur/PKGBUILD
+            tarball=$(basename /dist/fern-*-linux-x86_64.tar.gz)
+            ver=${tarball#fern-}
+            ver=${ver%-linux-x86_64.tar.gz}
+            sed -i "s|^pkgver=.*|pkgver=${ver}|" /tmp/aur/PKGBUILD
+            sed -i "s|^source_x86_64=.*|source_x86_64=(\"${tarball}::file:///dist/${tarball}\")|" /tmp/aur/PKGBUILD
             chown -R builder:builder /tmp/aur
             su - builder -c "cd /tmp/aur && makepkg -f --skipchecksums --noconfirm"
             pacman -U --noconfirm /tmp/aur/*.pkg.tar.zst

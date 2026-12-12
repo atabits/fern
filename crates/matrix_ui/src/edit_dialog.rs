@@ -16,7 +16,7 @@ impl MatrixView {
     pub(crate) fn render_edit_modal(&self, quadrant: usize, rule: &QuadrantRule, cx: &mut Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
-        let color = Self::quadrant_color(quadrant);
+        let color = Self::quadrant_color(quadrant, &theme);
         let (numeral, _) = self.quadrant_title(quadrant, strings);
         let typed_name = self.name_input.read(cx).text().to_owned();
         let name_valid = QuadrantRule::validate_name(&typed_name);

@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use gpui::{
     Decorations, EventEmitter, MouseButton, TitlebarOptions, WindowButton, WindowButtonLayout,
-    WindowControlArea, WindowDecorations, rgb,
+    WindowControlArea, WindowDecorations,
 };
 use ui::prelude::*;
 
@@ -278,26 +278,31 @@ fn window_button(
     caption_appearance: Option<theme::Appearance>,
     cx: &App,
 ) -> impl IntoElement {
-    let colors = cx.theme().colors();
+    let theme = cx.theme();
+    let colors = theme.colors();
+    let status = theme.status();
     let area = match button {
         WindowButton::Minimize => WindowControlArea::Min,
         WindowButton::Maximize => WindowControlArea::Max,
         WindowButton::Close => WindowControlArea::Close,
     };
     let close = button == WindowButton::Close;
-    let close_red: Hsla = rgb(0xe81123).into();
+    let close_red = status.error;
+    let close_fg = status.on_error;
     let (resting, hover_fg, hover_bg, active_bg): (Hsla, Hsla, Hsla, Hsla) =
-        if caption_appearance == Some(theme::Appearance::Light) {
+        if caption_appearance == Some(theme::Appearance::Light) && theme.is_dark() {
+            let light = theme::Theme::light();
+            let light_colors = light.colors();
             (
-                if active { rgb(0x1f1f1f).into() } else { rgb(0x5c5c5c).into() },
-                if close { gpui::white() } else { rgb(0x111111).into() },
-                gpui::black().opacity(0.08),
-                gpui::black().opacity(0.14),
+                if active { light_colors.text } else { light_colors.icon_muted },
+                if close { close_fg } else { light_colors.text },
+                light_colors.ghost_element_hover,
+                light_colors.element_hover,
             )
         } else {
             (
                 if active { colors.text } else { colors.icon_muted },
-                if close { gpui::white() } else { colors.text },
+                if close { close_fg } else { colors.text },
                 colors.ghost_element_hover,
                 colors.element_hover,
             )

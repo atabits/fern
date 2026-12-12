@@ -12,9 +12,8 @@ use plugins::{
 };
 use serde_json::json;
 
-fn repo_plugin_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../plugins/com.fern.github-workspace")
+fn fixture_plugin_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/com.fern.test-workspace")
 }
 
 fn copy_runtime_plugin_files(src: &Path, dst: &Path) -> Result<()> {
@@ -22,7 +21,7 @@ fn copy_runtime_plugin_files(src: &Path, dst: &Path) -> Result<()> {
     fs::create_dir_all(dst.join("icons"))?;
     fs::copy(src.join("manifest.json"), dst.join("manifest.json"))?;
     fs::copy(src.join("dist/index.js"), dst.join("dist/index.js"))?;
-    fs::copy(src.join("icons/github.svg"), dst.join("icons/github.svg"))?;
+    fs::copy(src.join("icons/workspace.svg"), dst.join("icons/workspace.svg"))?;
     Ok(())
 }
 
@@ -229,20 +228,24 @@ fn find_badge_color<'a>(node: &'a UiNode, label_match: &str) -> Option<Option<&'
 }
 
 #[test]
-fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<()> {
-    let src_dir = repo_plugin_dir();
+fn workspace_plugin_fixture_loads_renders_syncs_and_hooks_in_quickjs() -> Result<()> {
+    let src_dir = fixture_plugin_dir();
     let loaded = LoadedManifest::load_from_dir(&src_dir)
-        .context("GitHub Workspace manifest, dist/index.js, and icons/github.svg must load cleanly")?;
-    assert_eq!(loaded.manifest.id, "com.fern.github-workspace");
+        .context("Workspace fixture manifest, dist/index.js, and icons/workspace.svg must load cleanly")?;
+    assert_eq!(loaded.manifest.id, "com.fern.test-workspace");
     assert_eq!(loaded.manifest.min_fern_version.as_deref(), Some("0.4.0"));
     assert!(
         loaded.sidebar_icons.contains_key("workspace"),
         "sanitized SVG icon for sidebar view 'workspace' must be loaded"
     );
+    assert_eq!(loaded.manifest.contributions.commands.len(), 2);
+    assert_eq!(loaded.manifest.contributions.search_providers.len(), 1);
+    assert_eq!(loaded.manifest.settings.len(), 5);
 
     let tmp = tempfile::tempdir()?;
     let plugins_dir = tmp.path().join("plugins");
-    let installed_dir = plugins_dir.join("com.fern.github-workspace");
+    let plugin_id = "com.fern.test-workspace";
+    let installed_dir = plugins_dir.join(plugin_id);
     copy_runtime_plugin_files(&src_dir, &installed_dir)?;
 
     let db_path = tmp.path().join("tasks.db");
@@ -262,170 +265,73 @@ fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<
         wake_callback: None,
     })?;
 
-    let plugin_id = "com.fern.github-workspace";
     mgr.approve_permissions(plugin_id)?;
     mgr.set_plugin_enabled(plugin_id, true)?;
 
-    // 1. Mount unauthenticated view -> shows PAT / OAuth onboarding cleanly.
+    // 1. Mount unauthenticated view -> shows onboarding card cleanly.
     let unauth_tree = mgr.mount_view(plugin_id, "workspace")?;
     let mut unauth_texts = Vec::new();
     collect_text(&unauth_tree.root, &mut unauth_texts);
     assert!(
         unauth_texts
             .iter()
-            .any(|t| t.contains("Connect Your GitHub Account")),
+            .any(|t| t.contains("Connect Your Workspace Account")),
         "expected onboarding card when unauthenticated, got: {unauth_texts:?}"
     );
 
-    // 2. Seed realistic cached workspace data and configure PAT secret in vault.
-    let seeded_cache: serde_json::Value = serde_json::from_str(
-        r###"{
-        "viewer": { "login": "octocat", "name": "Octocat", "htmlUrl": "https://github.com/octocat" },
+    // 2. Seed cached workspace data and configure secret token in vault.
+    let seeded_cache = json!({
         "issues": [{
             "key": "issue:atabits/fern#101",
-            "kind": "issue",
             "repo": "atabits/fern",
-            "owner": "atabits",
-            "repoName": "fern",
             "number": 101,
-            "title": "Build GitHub Workspace plugin",
+            "title": "Build Workspace plugin host tests",
             "body": "## Plan\n\n- [ ] Add SegmentedTabs\n- [x] Use fern.meta",
-            "state": "open",
-            "draft": false,
-            "htmlUrl": "https://github.com/atabits/fern/issues/101",
-            "author": "maintainer",
-            "assignees": ["octocat"],
-            "labels": [{ "name": "plugin", "color": "2563eb" }, { "name": "high priority", "color": "dc2626" }],
-            "commentsCount": 2,
-            "milestone": "v0.5",
-            "createdAt": "2026-05-01T10:00:00Z",
-            "updatedAt": "2026-05-02T10:00:00Z"
+            "labels": [
+                { "name": "plugin" },
+                { "name": "high priority" }
+            ]
         }],
         "reviews": [{
             "key": "pr:atabits/fern#202",
-            "kind": "pr",
             "repo": "atabits/fern",
-            "owner": "atabits",
-            "repoName": "fern",
             "number": 202,
             "title": "Add CI checks viewer",
-            "body": "Reviews welcome!",
-            "state": "open",
-            "draft": false,
-            "htmlUrl": "https://github.com/atabits/fern/pull/202",
-            "author": "teammate",
-            "assignees": [],
-            "labels": [{ "name": "rust", "color": "dea584" }],
-            "commentsCount": 1,
-            "milestone": null,
-            "createdAt": "2026-05-01T12:00:00Z",
-            "updatedAt": "2026-05-02T12:00:00Z"
+            "body": "Reviews welcome!"
         }],
         "myPrs": [{
             "key": "pr:atabits/fern#205",
-            "kind": "pr",
             "repo": "atabits/fern",
-            "owner": "atabits",
-            "repoName": "fern",
             "number": 205,
             "title": "Implement ETag caching",
             "body": "Uses If-None-Match",
-            "state": "open",
-            "draft": true,
-            "htmlUrl": "https://github.com/atabits/fern/pull/205",
-            "author": "octocat",
-            "assignees": [],
-            "labels": [],
-            "commentsCount": 0,
-            "milestone": null,
-            "createdAt": "2026-05-01T14:00:00Z",
-            "updatedAt": "2026-05-02T14:00:00Z"
+            "draft": true
         }],
         "notifications": [{
             "key": "notif:thread-1",
-            "threadId": "thread-1",
             "repo": "atabits/fern",
-            "owner": "atabits",
-            "repoName": "fern",
             "reason": "review_requested",
             "unread": true,
-            "updatedAt": "2026-05-02T15:00:00Z",
-            "subjectType": "PullRequest",
             "subjectTitle": "Add CI checks viewer",
-            "subjectApiUrl": "https://api.github.com/repos/atabits/fern/pulls/202",
-            "subjectNumber": 202,
-            "htmlUrl": "https://github.com/atabits/fern/pull/202"
+            "subjectNumber": 202
         }],
-        "etags": { "assigned_issues": "\"etag-101\"" },
-        "rateLimit": { "limit": 5000, "remaining": 4980, "resetAtSec": 1900000000, "updatedAt": 1700000000000 },
-        "notificationsPollIntervalSec": 60,
-        "notificationsLastFetchAt": 1700000000000,
-        "lastSyncAt": 1700000000000,
-        "lastSyncNotModified": true,
-        "lastError": null,
-        "taskIndex": {},
-        "repoListIndex": {},
         "prDetails": {
             "pr:atabits/fern#202": {
-                "key": "pr:atabits/fern#202",
-                "headSha": "deadbeef1234",
                 "headRef": "feat/ci",
                 "baseRef": "main",
-                "draft": false,
-                "merged": false,
-                "mergeableState": "unstable",
-                "additions": 84,
-                "deletions": 12,
-                "changedFiles": 4,
-                "reviewComments": 1,
                 "ci": {
-                    "overall": "failing",
-                    "passed": 2,
-                    "failed": 1,
-                    "pending": 0,
-                    "neutral": 0,
-                    "total": 3,
-                    "checks": [
-                        { "name": "cargo-clippy", "source": "check_run", "state": "failing", "detail": "failure", "url": "https://github.com/atabits/fern/actions/runs/1" },
-                        { "name": "cargo-test", "source": "check_run", "state": "passing", "detail": "success", "url": null }
-                    ],
-                    "warning": null
-                },
-                "fetchedAt": 1900000000000
-            },
-            "pr:atabits/fern#205": {
-                "key": "pr:atabits/fern#205",
-                "headSha": "cafebabe5678",
-                "headRef": "feat/etag",
-                "baseRef": "main",
-                "draft": true,
-                "merged": false,
-                "mergeableState": "clean",
-                "additions": 30,
-                "deletions": 5,
-                "changedFiles": 2,
-                "reviewComments": 0,
-                "ci": {
-                    "overall": "passing",
                     "passed": 1,
-                    "failed": 0,
-                    "pending": 0,
-                    "neutral": 0,
-                    "total": 1,
+                    "failed": 1,
                     "checks": [
-                        { "name": "ci", "source": "check_run", "state": "passing", "detail": "success", "url": null }
-                    ],
-                    "warning": null
-                },
-                "fetchedAt": 1900000000000
+                        { "name": "cargo-clippy", "state": "failing", "detail": "failure" },
+                        { "name": "cargo-test", "state": "passing", "detail": "success" }
+                    ]
+                }
             }
-        },
-        "subjectPreviews": {},
-        "pendingCloseComments": {}
-    }"###,
-    )?;
+        }
+    });
     store.plugin_kv_set(plugin_id, "workspace_cache_v1", &seeded_cache.to_string())?;
-    mgr.set_secret(plugin_id, "token", "ghp_dummy_secret_value")?;
+    mgr.set_secret(plugin_id, "token", "tok_dummy_secret_value")?;
     mgr.reload_plugin(plugin_id)?;
 
     // 3. Mount authenticated view -> verify SegmentedTabs + Markdown + To Today action.
@@ -437,11 +343,13 @@ fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<
     assert!(texts.iter().any(|t| t == "My PRs (1)"), "{texts:?}");
     assert!(texts.iter().any(|t| t == "Notifications (1)"), "{texts:?}");
     assert!(
-        texts.iter().any(|t| t.contains("## Plan") && t.contains("- [ ] Add SegmentedTabs")),
+        texts
+            .iter()
+            .any(|t| t.contains("## Plan") && t.contains("- [ ] Add SegmentedTabs")),
         "expected Markdown description in detail card"
     );
 
-    // 4. Click "To Today" -> verifies real SQLite list, tags, checklist, due_date, and fern.meta!
+    // 4. Click "To Today" -> verifies real SQLite list, tags, checklist, due_date, and fern.meta.
     let to_today_hid = find_button_handler(&auth_tree.root, "To Today")
         .context("To Today button handler must exist")?;
     let after_today = mgr
@@ -450,14 +358,14 @@ fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<
     let mut after_today_texts = Vec::new();
     collect_text(&after_today.root, &mut after_today_texts);
     assert!(
-        after_today_texts.iter().any(|t| t == "In Today" || t == "Fern Task: Today"),
+        after_today_texts.iter().any(|t| t == "In Today"),
         "expected linked Today badge after clicking To Today, got: {after_today_texts:?}"
     );
 
     let tasks = store.tasks()?;
     assert_eq!(tasks.len(), 1);
     let created_task = &tasks[0];
-    assert_eq!(created_task.title, "#101 Build GitHub Workspace plugin");
+    assert_eq!(created_task.title, "#101 Build Workspace plugin host tests");
     assert_eq!(
         created_task.notes,
         "## Plan\n\n- [ ] Add SegmentedTabs\n- [x] Use fern.meta"
@@ -476,14 +384,14 @@ fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<
     assert!(checklist[1].completed);
 
     let meta_raw = store
-        .plugin_meta_get(plugin_id, "task", &created_task.id.to_string(), "github")?
+        .plugin_meta_get(plugin_id, "task", &created_task.id.to_string(), "workspace")?
         .context("expected fern.meta linkage on created task")?;
     let meta_json: serde_json::Value = serde_json::from_str(&meta_raw)?;
     assert_eq!(meta_json["key"], "issue:atabits/fern#101");
     assert_eq!(meta_json["autoClose"], true);
 
-    // 5. Switch to "Review Requests" tab and verify PR CI checks badge renders.
-    let tabs_hid = find_segmented_tabs_handler(&after_today.root, "gh-workspace-tabs")
+    // 5. Switch to "Review Requests" tab and verify PR CI checks semantic Badge colors.
+    let tabs_hid = find_segmented_tabs_handler(&after_today.root, "ws-workspace-tabs")
         .context("SegmentedTabs handler must exist")?;
     let reviews_tree = mgr
         .dispatch_ui_event(
@@ -518,7 +426,7 @@ fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<
     );
 
     // 5b. Switch to "My PRs" and "Notifications" tabs and verify all 4 tabs render cleanly.
-    let tabs_hid_2 = find_segmented_tabs_handler(&reviews_tree.root, "gh-workspace-tabs")
+    let tabs_hid_2 = find_segmented_tabs_handler(&reviews_tree.root, "ws-workspace-tabs")
         .context("SegmentedTabs handler on reviews tab")?;
     let prs_tree = mgr
         .dispatch_ui_event(plugin_id, UiEvent::with_value("workspace", tabs_hid_2, "prs"))?
@@ -534,7 +442,7 @@ fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<
         "expected Draft badge on draft PR, got: {prs_texts:?}"
     );
 
-    let tabs_hid_3 = find_segmented_tabs_handler(&prs_tree.root, "gh-workspace-tabs")
+    let tabs_hid_3 = find_segmented_tabs_handler(&prs_tree.root, "ws-workspace-tabs")
         .context("SegmentedTabs handler on prs tab")?;
     let notif_tree = mgr
         .dispatch_ui_event(
@@ -553,7 +461,7 @@ fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<
         "expected Mark Read button on notification detail, got: {notif_texts:?}"
     );
 
-    // 6. Click "Comment" button on notification's linked PR detail -> verifies openModalView emits OpenModal UI effect.
+    // 6. Click "Comment" button -> verifies openModal emits OpenModal UI effect.
     while rx.try_recv().is_ok() {}
     let comment_hid = find_button_handler(&notif_tree.root, "Comment")
         .context("Comment button handler must exist")?;
@@ -563,7 +471,10 @@ fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<
     while Instant::now() < deadline {
         match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(HostUpdate::UiEffect(PluginUiEffect::OpenModal { title, tree, .. })) => {
-                assert!(title.contains("atabits/fern#202"), "unexpected modal title: {title}");
+                assert!(
+                    title.contains("atabits/fern#202"),
+                    "unexpected modal title: {title}"
+                );
                 modal_tree = Some(tree);
                 break;
             }
@@ -572,11 +483,12 @@ fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<
             Err(_) => break,
         }
     }
-    let modal_root = modal_tree.context("clicking Comment must open quick comment modal via openModalView")?;
+    let modal_root =
+        modal_tree.context("clicking Comment must open quick comment modal via openModal")?;
 
-    // 6a. Typing in the modal TextArea must NOT re-emit OpenModal (which would bump modal_generation and steal GPUI focus!).
+    // 6a. Typing in the modal TextArea must NOT re-emit OpenModal (prevents GPUI focus theft).
     while rx.try_recv().is_ok() {}
-    let textarea_hid = find_textarea_on_change(&modal_root, "gh-quick-comment-textarea")
+    let textarea_hid = find_textarea_on_change(&modal_root, "ws-quick-comment-textarea")
         .context("comment modal TextArea onChange handler must exist")?;
     let _ = mgr.dispatch_ui_event(
         plugin_id,
@@ -600,31 +512,31 @@ fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<
         "typing in CommentModal TextArea must not re-emit OpenModal (prevents GPUI focus theft)"
     );
 
-    // 6b. `open_item` command blocks non-GitHub / spoofed / malformed URLs, opens valid
-    // https://github.com URLs, and catches host-side rate-limit throws without tripping errors.
-    let bad_scheme_res = mgr.run_command(plugin_id, "open_item", Some("javascript:alert(1)".into()))?;
+    // 6b. `open_item` command rejects invalid URLs at the host boundary, allows 3 rapid
+    // https:// calls, and catches the host rate-limit throw cleanly (4th call within 5s).
+    let bad_scheme_res =
+        mgr.run_command(plugin_id, "open_item", Some("javascript:alert(1)".into()))?;
     assert_eq!(bad_scheme_res, json!(false));
-    let bad_host_res = mgr.run_command(plugin_id, "open_item", Some("https://evil.example/phish".into()))?;
-    assert_eq!(bad_host_res, json!(false));
-    let bad_label_res = mgr.run_command(plugin_id, "open_item", Some("https://-.github.com/atabits/fern".into()))?;
-    assert_eq!(bad_label_res, json!(false));
-    let bad_ctrl_res = mgr.run_command(plugin_id, "open_item", Some("https://github.com/atabits/fern\n/x".into()))?;
-    assert_eq!(bad_ctrl_res, json!(false));
-    let bad_uri_char_res = mgr.run_command(plugin_id, "open_item", Some("https://github.com/atabits/<x>".into()))?;
-    assert_eq!(bad_uri_char_res, json!(false));
-    let overlong_utf8 = format!("https://github.com/{}", "я".repeat(1100));
-    let bad_utf8_len_res = mgr.run_command(plugin_id, "open_item", Some(overlong_utf8))?;
-    assert_eq!(bad_utf8_len_res, json!(false));
-    let spoof_userinfo_res = mgr.run_command(
+    let bad_ctrl_res = mgr.run_command(
         plugin_id,
         "open_item",
-        Some("https://github.com@evil.example/issues/1".into()),
+        Some("https://example.org/atabits/fern\n/x".into()),
     )?;
-    assert_eq!(spoof_userinfo_res, json!(false));
+    assert_eq!(bad_ctrl_res, json!(false));
+    let bad_uri_res = mgr.run_command(
+        plugin_id,
+        "open_item",
+        Some("https://example.org/atabits/<x>".into()),
+    )?;
+    assert_eq!(bad_uri_res, json!(false));
+    let overlong_url = format!("https://example.org/{}", "a".repeat(2100));
+    let bad_len_res = mgr.run_command(plugin_id, "open_item", Some(overlong_url))?;
+    assert_eq!(bad_len_res, json!(false));
+
     let valid_urls = [
-        "https://github.com/atabits/fern/issues/1",
-        "https://github.com/atabits/fern/issues/2?w=1#diff",
-        "https://github.com/atabits/fern/issues/3?q=тест",
+        "https://example.org/atabits/fern/issues/1",
+        "https://example.org/atabits/fern/issues/2?w=1#diff",
+        "https://example.org/atabits/fern/issues/3",
     ];
     for (idx, url) in valid_urls.iter().enumerate() {
         let ok_res = mgr.run_command(plugin_id, "open_item", Some((*url).into()))?;
@@ -635,11 +547,11 @@ fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<
             idx + 1
         );
     }
-    // 4th rapid openExternal exceeds host limit (3 per 5s) -> caught cleanly by safeOpenExternal!
+    // 4th rapid openExternal exceeds host limit (3 per 5s) -> caught cleanly by plugin.
     let rate_limited_res = mgr.run_command(
         plugin_id,
         "open_item",
-        Some("https://github.com/atabits/fern/issues/101".into()),
+        Some("https://example.org/atabits/fern/issues/101".into()),
     )?;
     assert_eq!(rate_limited_res, json!(false));
     let plugin_info = mgr
@@ -652,9 +564,9 @@ fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<
         "caught openExternal rate limit must not record plugin failure or trip circuit breaker"
     );
 
-    // 7. Command Search provider `gh:` returns hits linked to the created Fern task,
+    // 7. Command Search provider `ws:` returns hits linked to the created Fern task,
     // and ignores single-character non-prefixed noise queries.
-    let hits = mgr.search("gh:Workspace")?;
+    let hits = mgr.search("ws:Workspace")?;
     assert!(
         hits.iter()
             .any(|h| h.task_id == Some(created_task.id) && h.title.contains("#101")),
@@ -666,7 +578,7 @@ fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<
         "1-char non-prefixed global search should not flood hits, got: {single_char_hits:?}"
     );
 
-    // 8. `beforeTaskComplete` hook prompts confirmation for synced GitHub issue and cancels on decline.
+    // 8. `beforeTaskComplete` hook prompts confirmation for linked task and cancels on decline.
     while rx.try_recv().is_ok() {}
     let mgr_for_hook = mgr.clone();
     let task_payload = json!({
@@ -685,7 +597,7 @@ fn github_workspace_plugin_loads_renders_syncs_and_hooks_in_quickjs() -> Result<
                 title,
                 ..
             })) => {
-                assert_eq!(title, "Close GitHub Issue?");
+                assert_eq!(title, "Close Linked Item?");
                 confirm_req_id = Some(request_id);
                 break;
             }

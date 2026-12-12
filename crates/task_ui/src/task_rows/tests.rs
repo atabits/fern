@@ -267,12 +267,13 @@ fn ungrouped_lists_have_no_headers() {
 
 #[test]
 fn child_in_other_section_goes_top_level() {
-    let parent = task("parent");
-    let mut child = task("finished child");
-    child.parent_id = Some(parent.id);
-    child.completed_at = Some(1);
-    let rows = build_rows(&[parent, child], &HashSet::new(), &HashSet::new(), true);
-    assert_eq!(shape(&rows), ["# Tasks 1", "parent", "# Completed 1", "finished child"]);
+    // Open child whose root parent is completed stays top-level in Tasks (never hidden in Completed).
+    let mut completed_parent = task("completed parent");
+    completed_parent.completed_at = Some(1);
+    let mut open_child = task("open child");
+    open_child.parent_id = Some(completed_parent.id);
+    let rows = build_rows(&[completed_parent, open_child], &HashSet::new(), &HashSet::new(), true);
+    assert_eq!(shape(&rows), ["# Tasks 1", "open child", "# Completed 1", "completed parent"]);
 }
 
 #[test]
@@ -785,4 +786,250 @@ fn multi_day_range_labels_tones_and_grouping_not_overdue_while_in_range() {
 
     let next7 = next_days_rows_with(&[in_range, ended], today, chrono::Weekday::Mon, false, &EN);
     assert_eq!(shape(&next7), ["## Overdue 1", "Ended range", "## Thursday, Today 1", "In range"]);
+}
+
+#[test]
+fn completed_subtasks_stay_under_open_parent_with_open_only_counts_in_tree_views() {
+    // 1. build_rows: completed subtasks stay nested under an open parent, standalone completed
+    //    tasks stay in Completed, and open group header counts ONLY open tasks.
+    let parent = task("Parent");
+    let mut done_child = task("Done child");
+    done_child.parent_id = Some(parent.id);
+    done_child.completed_at = Some(10);
+    let mut done_grandchild = task("Done grandchild");
+    done_grandchild.parent_id = Some(done_child.id);
+    done_grandchild.completed_at = Some(11);
+    let mut open_child = task("Open child");
+    open_child.parent_id = Some(parent.id);
+    let mut standalone_done = task("Standalone done");
+    standalone_done.completed_at = Some(12);
+
+    let rows = build_rows(
+        &[parent.clone(), done_child.clone(), done_grandchild, open_child, standalone_done],
+        &HashSet::new(),
+        &HashSet::new(),
+        true,
+    );
+    assert_eq!(
+        shape(&rows),
+        [
+            "# Tasks 2",
+            "Parent",
+            "  Done child",
+            "    Done grandchild",
+            "  Open child",
+            "# Completed 1",
+            "Standalone done",
+        ]
+    );
+
+    // Without any standalone completed task or note, no redundant section headers appear.
+    let single_group = build_rows(&[parent, done_child], &HashSet::new(), &HashSet::new(), true);
+    assert_eq!(shape(&single_group), ["Parent", "  Done child"]);
+
+    // 2. section_rows_in: completed subtasks stay inside their open ancestor's section even if
+    //    their own section_id was unset, and section counts count only open tasks.
+    let list_id = Uuid::now_v7();
+    let sec_a = ListSection { id: Uuid::now_v7(), list_id: Some(list_id), name: "Backlog".into() };
+    let mut s_parent = task("Section parent");
+    s_parent.list_id = Some(list_id);
+    s_parent.section_id = Some(sec_a.id);
+    let mut s_done_child = task("Section done child");
+    s_done_child.list_id = Some(list_id);
+    s_done_child.parent_id = Some(s_parent.id);
+    s_done_child.completed_at = Some(20);
+    let mut s_done_root = task("Section done root");
+    s_done_root.list_id = Some(list_id);
+    s_done_root.section_id = Some(sec_a.id);
+    s_done_root.completed_at = Some(21);
+
+    let sec_rows = section_rows_in(
+        Some(list_id),
+        &[s_parent, s_done_child, s_done_root],
+        &[sec_a],
+        &HashSet::new(),
+        &EN,
+    );
+    assert_eq!(
+        shape(&sec_rows),
+        [
+            "## Backlog 1",
+            "Section parent",
+            "  Section done child",
+            "## Completed 1",
+            "Section done root",
+        ]
+    );
+
+    // 3. project_rows (inline subproject without sections): completed subtasks stay under their
+    //    open parent, and Subproject.task_count reflects only open tasks.
+    let root_id = Uuid::now_v7();
+    let sub_id = Uuid::now_v7();
+    let mk_list = |id: Id, name: &str, parent_id: Option<Id>| fern_core::List {
+        id,
+        name: name.to_owned(),
+        color: None,
+        open_count: 0,
+        icon: None,
+        folder: None,
+        parent_id,
+        kind: Kind::Task,
+        in_smart_lists: true,
+        archived: false,
+        notes: String::new(),
+        deadline: None,
+        completed_at: None,
+    };
+    let lists = vec![mk_list(root_id, "Root", None), mk_list(sub_id, "Sub", Some(root_id))];
+    let mut sub_parent = task("Sub parent");
+    sub_parent.list_id = Some(sub_id);
+    let mut sub_done_child = task("Sub done child");
+    sub_done_child.list_id = Some(sub_id);
+    sub_done_child.parent_id = Some(sub_parent.id);
+    sub_done_child.completed_at = Some(30);
+    let mut sub_done_root = task("Sub done root");
+    sub_done_root.list_id = Some(sub_id);
+    sub_done_root.completed_at = Some(31);
+
+    let proj_rows = project_rows(
+        root_id,
+        &[sub_parent, sub_done_child, sub_done_root],
+        &lists,
+        &HashMap::new(),
+        &HashMap::new(),
+        true,
+        &HashSet::new(),
+        &HashSet::new(),
+        &HashSet::new(),
+        &EN,
+    );
+    assert_eq!(
+        shape(&proj_rows),
+        [
+            "@(1) Sub 1",
+            "Sub parent",
+            "  Sub done child",
+            "## Completed 1",
+            "Sub done root",
+        ]
+    );
+}
+
+#[test]
+fn mixed_synced_subtrees_preserve_open_descendants_and_flat_views_stay_unchanged() {
+    let today = d(2026, 12, 12);
+
+    // Mixed synced subtree: open -> closed -> open stays intact under the open root,
+    // with open count = 2 (open_root + open_grandchild).
+    let mut open_root = task("Open root");
+    open_root.due_date = Some(today);
+    let mut closed_mid = task("Closed mid");
+    closed_mid.parent_id = Some(open_root.id);
+    closed_mid.completed_at = Some(10);
+    closed_mid.due_date = Some(today);
+    let mut open_grandchild = task("Open grandchild");
+    open_grandchild.parent_id = Some(closed_mid.id);
+    open_grandchild.due_date = Some(today);
+
+    // Closed root -> open child: open child must NOT be buried inside Completed.
+    let mut closed_root = task("Closed root");
+    closed_root.completed_at = Some(20);
+    let mut open_under_closed_root = task("Open under closed root");
+    open_under_closed_root.parent_id = Some(closed_root.id);
+
+    let rows = build_rows(
+        &[
+            open_root.clone(),
+            closed_mid.clone(),
+            open_grandchild.clone(),
+            closed_root,
+            open_under_closed_root,
+        ],
+        &HashSet::new(),
+        &HashSet::new(),
+        true,
+    );
+    assert_eq!(
+        shape(&rows),
+        [
+            "# Tasks 3",
+            "Open root",
+            "  Closed mid",
+            "    Open grandchild",
+            "Open under closed root",
+            "# Completed 1",
+            "Closed root",
+        ]
+    );
+
+    // Flat views (Next 7 Days and grouped_rows_with) keep completed subtasks in Completed.
+    let flat_input = vec![open_root, closed_mid, open_grandchild];
+    let next7 = next_days_rows_with(&flat_input, today, chrono::Weekday::Mon, false, &EN);
+    assert_eq!(
+        shape(&next7),
+        [
+            "## Saturday, Today 2",
+            "Open root",
+            "Open grandchild",
+            "# Completed 1",
+            "Closed mid",
+        ]
+    );
+    let grouped = grouped_rows_with(&flat_input, GroupBy::Date, today, false, false, &EN);
+    assert_eq!(
+        shape(&grouped),
+        [
+            "## Today 2",
+            "Open root",
+            "Open grandchild",
+            "## Completed 1",
+            "Closed mid",
+        ]
+    );
+}
+
+#[test]
+fn plan_task_drop_forbids_nesting_open_task_under_completed_subtask() {
+    let parent = task("Parent");
+    let mut done_child = task("Done child");
+    done_child.parent_id = Some(parent.id);
+    done_child.completed_at = Some(10);
+    let mut done_grandchild = task("Done grandchild");
+    done_grandchild.parent_id = Some(done_child.id);
+    done_grandchild.completed_at = Some(11);
+    let mut open_child = task("Open child");
+    open_child.parent_id = Some(parent.id);
+    let solo_open = task("Solo open");
+
+    let rows = build_rows(
+        &[
+            parent.clone(),
+            done_child.clone(),
+            done_grandchild.clone(),
+            open_child.clone(),
+            solo_open.clone(),
+        ],
+        &HashSet::new(),
+        &HashSet::new(),
+        true,
+    );
+
+    // Dragging an open task right after `done_grandchild` (depth 2) with strong rightward dx
+    // must NOT nest under `done_grandchild` or `done_child`; it clamps to depth 1 under `parent`.
+    let plan = plan_task_drop(&rows, solo_open.id, done_grandchild.id, true, 80.0, 200.0, 24.0, 20.0, true)
+        .expect("drop after done_grandchild should clamp to open ancestor");
+    assert_eq!(plan.target_level, 1);
+    assert_eq!(plan.new_parent, Some(parent.id));
+
+    // Dragging an open task between `done_child` and `done_grandchild` has min_level=2 > max_level=1 -> rejected.
+    assert!(
+        plan_task_drop(&rows, solo_open.id, done_child.id, true, 40.0, 120.0, 24.0, 20.0, true).is_none(),
+        "must not insert an open task inside a completed subtask's children"
+    );
+
+    // Dragging a completed subtask to reorder after `open_child` under `parent` remains allowed.
+    let reorder_done = plan_task_drop(&rows, done_child.id, open_child.id, true, 0.0, 44.0, 24.0, 20.0, true)
+        .expect("reordering completed subtask under open parent should succeed");
+    assert_eq!(reorder_done.target_level, 1);
+    assert_eq!(reorder_done.new_parent, Some(parent.id));
 }

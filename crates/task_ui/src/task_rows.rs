@@ -91,10 +91,54 @@ pub enum Row {
     Task { task: Task, depth: usize, has_children: bool, collapsed: bool },
 }
 
+/// Walks up `tasks[start_idx]`'s `parent_id` chain within `tasks` (cycle-safe) and returns
+/// the index of its nearest open (`!is_completed()`) ancestor, if any.
+fn nearest_open_ancestor(tasks: &[Task], by_id: &HashMap<Id, usize>, start_idx: usize) -> Option<usize> {
+    let mut cur = tasks[start_idx].parent_id;
+    let mut seen = HashSet::from([tasks[start_idx].id]);
+    while let Some(pid) = cur {
+        if !seen.insert(pid) {
+            break;
+        }
+        let &parent_idx = by_id.get(&pid)?;
+        let parent = &tasks[parent_idx];
+        if !parent.is_completed() {
+            return Some(parent_idx);
+        }
+        cur = parent.parent_id;
+    }
+    None
+}
+
+/// Splits `tasks` into `(open_tasks, open_notes, completed)` while keeping completed subtasks
+/// nested under any open ancestor present in `tasks` (including mixed `open -> closed -> open`
+/// synced subtrees). Completed tasks with no open ancestor go into `completed`.
+fn partition_by_section(tasks: &[Task]) -> (Vec<Task>, Vec<Task>, Vec<Task>) {
+    let by_id: HashMap<Id, usize> = tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+    let mut open_tasks = Vec::new();
+    let mut open_notes = Vec::new();
+    let mut done = Vec::new();
+    for (idx, task) in tasks.iter().enumerate() {
+        let section = if !task.is_completed() {
+            Section::of(task)
+        } else if let Some(anc_idx) = nearest_open_ancestor(tasks, &by_id, idx) {
+            Section::of(&tasks[anc_idx])
+        } else {
+            Section::Completed
+        };
+        match section {
+            Section::Tasks => open_tasks.push(task.clone()),
+            Section::Notes => open_notes.push(task.clone()),
+            Section::Completed => done.push(task.clone()),
+        }
+    }
+    (open_tasks, open_notes, done)
+}
+
 /// Rows for the list. Group headers appear only when `grouped` is set and more than one group is
 /// non-empty; ungrouped lists (the trash) keep their order and only nest subtasks.
-/// A subtask nests under its parent when the parent is in the same group; otherwise it is
-/// shown at the top level.
+/// Completed subtasks stay nested under their open ancestor when that ancestor is in `tasks`;
+/// open group counts reflect only open tasks so headers match sidebar badges.
 pub fn build_rows(
     tasks: &[Task],
     collapsed_tasks: &HashSet<Id>,
@@ -118,17 +162,26 @@ pub fn build_rows(
         return rows;
     }
 
-    let groups: Vec<(Section, Vec<Task>)> = [Section::Tasks, Section::Notes, Section::Completed]
-        .iter()
-        .map(|&section| (section, tasks.iter().filter(|t| Section::of(t) == section).cloned().collect::<Vec<_>>()))
-        .filter(|(_, tasks)| !tasks.is_empty())
-        .collect();
+    let (open_tasks, open_notes, done) = partition_by_section(tasks);
+    let groups: Vec<(Section, Vec<Task>)> = [
+        (Section::Tasks, open_tasks),
+        (Section::Notes, open_notes),
+        (Section::Completed, done),
+    ]
+    .into_iter()
+    .filter(|(_, tasks)| !tasks.is_empty())
+    .collect();
     let with_headers = groups.len() > 1;
 
     for (section, group_tasks) in groups {
         let collapsed = with_headers && collapsed_sections.contains(&section);
         if with_headers {
-            rows.push(Row::Section { section, count: group_tasks.len(), collapsed });
+            let count = if section == Section::Completed {
+                group_tasks.len()
+            } else {
+                group_tasks.iter().filter(|t| !t.is_completed()).count()
+            };
+            rows.push(Row::Section { section, count, collapsed });
         }
         if collapsed {
             continue;
@@ -503,23 +556,36 @@ pub fn section_rows_in(
     collapsed_tasks: &HashSet<Id>,
     strings: &Strings,
 ) -> Vec<Row> {
-    let (open, done): (Vec<Task>, Vec<Task>) = tasks.iter().cloned().partition(|t| !t.is_completed());
+    let by_id: HashMap<Id, usize> = tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
     let mut rows = Vec::new();
     let group = |label: String, drop: DropTarget, tasks: Vec<Task>, always: bool, rows: &mut Vec<Row>| {
+        let count = if drop == DropTarget::Complete {
+            tasks.len()
+        } else {
+            tasks.iter().filter(|t| !t.is_completed()).count()
+        };
         let drop = Some(drop);
         if tasks.is_empty() && !always {
             return;
         }
-        rows.push(Row::Day { label, count: tasks.len(), drop });
+        rows.push(Row::Day { label, count, drop });
         rows.extend(build_rows(&tasks, collapsed_tasks, &HashSet::new(), false));
     };
     let known: HashSet<Id> = sections.iter().map(|s| s.id).collect();
     let mut unsectioned: Vec<Task> = Vec::new();
     let mut by_section: HashMap<Id, Vec<Task>> = HashMap::with_capacity(sections.len());
-    for task in open {
-        match task.section_id.filter(|s| known.contains(s)) {
-            Some(sec_id) => by_section.entry(sec_id).or_default().push(task),
-            None => unsectioned.push(task),
+    let mut done: Vec<Task> = Vec::new();
+    for (idx, task) in tasks.iter().enumerate() {
+        let anchor_section = if !task.is_completed() {
+            Some(task.section_id.filter(|s| known.contains(s)))
+        } else {
+            nearest_open_ancestor(tasks, &by_id, idx)
+                .map(|anc_idx| tasks[anc_idx].section_id.filter(|s| known.contains(s)))
+        };
+        match anchor_section {
+            Some(Some(sec_id)) => by_section.entry(sec_id).or_default().push(task.clone()),
+            Some(None) => unsectioned.push(task.clone()),
+            None => done.push(task.clone()),
         }
     }
     group(
@@ -591,7 +657,7 @@ pub fn project_rows(
                 list: sub.clone(),
                 depth,
                 progress,
-                task_count: sub_tasks.len(),
+                task_count: sub_tasks.iter().filter(|t| !t.is_completed()).count(),
                 collapsed,
             });
             if collapsed {
@@ -603,16 +669,7 @@ pub fn project_rows(
             } else {
                 // Inside an inline subproject without custom sections, render open tasks directly
                 // under the subproject header (SingularityApp style — no redundant "Tasks" sub-header).
-                let mut open_tasks = Vec::new();
-                let mut open_notes = Vec::new();
-                let mut done = Vec::new();
-                for task in sub_tasks {
-                    match Section::of(&task) {
-                        Section::Tasks => open_tasks.push(task),
-                        Section::Notes => open_notes.push(task),
-                        Section::Completed => done.push(task),
-                    }
-                }
+                let (open_tasks, open_notes, done) = partition_by_section(&sub_tasks);
                 if !open_tasks.is_empty() {
                     rows.extend(build_rows(&open_tasks, collapsed_tasks, &HashSet::new(), false));
                 }
@@ -620,7 +677,7 @@ pub fn project_rows(
                     if !open_tasks.is_empty() || !done.is_empty() {
                         rows.push(Row::Day {
                             label: strings.group_notes.to_owned(),
-                            count: open_notes.len(),
+                            count: open_notes.iter().filter(|t| !t.is_completed()).count(),
                             drop: Some(DropTarget::Kind(Kind::Note)),
                         });
                     }
@@ -1448,6 +1505,29 @@ pub fn plan_task_drop(
         let (prev_task, prev_depth, _) = row_task(&rows[p])?;
         if prev_task.kind == Kind::Note {
             0
+        } else if !dragged_task.is_completed() && prev_task.is_completed() {
+            // Never nest an open task under a completed subtask; clamp to the deepest open
+            // non-note ancestor so it can still drop as a sibling under that ancestor or at root.
+            let mut ancestor_level = 0;
+            let mut want_depth = prev_depth;
+            for i in (group_start..p).rev() {
+                if in_dragged(i) {
+                    continue;
+                }
+                if let Some((t, d, _)) = row_task(&rows[i])
+                    && d < want_depth
+                {
+                    want_depth = d;
+                    if t.kind != Kind::Note && !t.is_completed() {
+                        ancestor_level = d + 1;
+                        break;
+                    }
+                    if d == 0 {
+                        break;
+                    }
+                }
+            }
+            ancestor_level
         } else {
             prev_depth + 1
         }
@@ -1496,7 +1576,9 @@ pub fn plan_task_drop(
             .filter(|&i| !in_dragged(i))
             .find(|&i| row_task(&rows[i]).is_some_and(|(_, d, _)| d == target_level - 1))?;
         let (parent_task, _, _) = row_task(&rows[parent_idx])?;
-        if parent_task.kind == Kind::Note {
+        if parent_task.kind == Kind::Note
+            || (!dragged_task.is_completed() && parent_task.is_completed())
+        {
             return None;
         }
         Some(parent_task.id)

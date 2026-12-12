@@ -673,7 +673,7 @@ impl TodoView {
                     advanced_repeat = self.complete_task_from_drop(&dragged_task, cx)?;
                 }
                 Some(KanbanSub::Pinned) => {
-                    if dragged_task.is_completed() {
+                    if dragged_task.is_completed() && plan.new_parent.is_none() {
                         self.store.set_completed(dragged, false)?;
                     }
                     if plan.new_parent.is_none() && dragged_task.pinned_at.is_none() {
@@ -681,7 +681,7 @@ impl TodoView {
                     }
                 }
                 Some(KanbanSub::Unpinned) => {
-                    if dragged_task.is_completed() {
+                    if dragged_task.is_completed() && plan.new_parent.is_none() {
                         self.store.set_completed(dragged, false)?;
                     }
                     if plan.new_parent.is_none() && dragged_task.pinned_at.is_some() {

@@ -4433,3 +4433,164 @@ fn workflow_kanban_list_badge_wraps_cleanly_without_truncating_or_overflowing(cx
         "crowded badge should display the same full list name width as sparse badge: sparse={sparse_badge:?}, crowded={crowded_badge:?}"
     );
 }
+
+#[gpui::test]
+fn completed_subtasks_hide_completed_and_dnd_preserve_status(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let list = store.create_list("Project").unwrap();
+    let sec_a = store.add_list_section(Some(list.id), "Section A").unwrap();
+    let sec_b = store.add_list_section(Some(list.id), "Section B").unwrap();
+
+    // Parent A in Section A with:
+    // - done_sub (completed subtask)
+    // - open_grandchild (mixed synced tree: open -> closed -> open)
+    // - open_sub (open sibling)
+    let parent_a = store.add_task("Parent A").unwrap();
+    store.set_list(parent_a.id, Some(list.id)).unwrap();
+    store.set_section(parent_a.id, Some(sec_a.id)).unwrap();
+
+    let done_sub = store.add_task("Done sub").unwrap();
+    store.set_list(done_sub.id, Some(list.id)).unwrap();
+    store.set_section(done_sub.id, Some(sec_a.id)).unwrap();
+    store.link_parent(done_sub.id, parent_a.id).unwrap();
+    store.set_completed(done_sub.id, true).unwrap();
+    let original_done_at = store.task(done_sub.id).unwrap().unwrap().completed_at.expect("completed");
+
+    // Set `parent_id` directly (as E2EE sync can produce) to simulate a synced `open -> closed -> open` subtree.
+    let open_grandchild = store.add_task("Open grandchild").unwrap();
+    store.set_list(open_grandchild.id, Some(list.id)).unwrap();
+    store.set_section(open_grandchild.id, Some(sec_a.id)).unwrap();
+    store.set_parent(open_grandchild.id, Some(done_sub.id)).unwrap();
+
+    let open_sub = store.add_task("Open sub").unwrap();
+    store.set_list(open_sub.id, Some(list.id)).unwrap();
+    store.set_section(open_sub.id, Some(sec_a.id)).unwrap();
+    store.link_parent(open_sub.id, parent_a.id).unwrap();
+
+    let parent_b = store.add_task("Parent B").unwrap();
+    store.set_list(parent_b.id, Some(list.id)).unwrap();
+    store.set_section(parent_b.id, Some(sec_b.id)).unwrap();
+
+    let done_root = store.add_task("Done root").unwrap();
+    store.set_list(done_root.id, Some(list.id)).unwrap();
+    store.set_section(done_root.id, Some(sec_a.id)).unwrap();
+    store.set_completed(done_root.id, true).unwrap();
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::List(list.id), cx);
+        view
+    });
+    cx.run_until_parked();
+
+    // 1. Default view (show_completed = true): `done_sub` stays under `parent_a` in Section A,
+    //    `open_grandchild` stays under `done_sub`, Section A count = 3 open tasks (not 4).
+    cx.update(|_, cx| {
+        view.read_with(cx, |v, cx| {
+            let rows = v.rows(i18n::t(cx), cx);
+            let sec_a_row = rows.iter().find_map(|r| match r {
+                Row::Day { label, count, .. } if label == "Section A" => Some(*count),
+                _ => None,
+            });
+            assert_eq!(sec_a_row, Some(3), "Section A count must count only open tasks");
+            let task_depths: Vec<(Id, usize)> = rows
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Task { task, depth, .. } => Some((task.id, *depth)),
+                    _ => None,
+                })
+                .collect();
+            assert!(task_depths.contains(&(parent_a.id, 0)));
+            assert!(task_depths.contains(&(done_sub.id, 1)));
+            assert!(task_depths.contains(&(open_grandchild.id, 2)));
+        });
+    });
+
+    // 2. Hide Completed (show_completed = false): hides `done_sub` and `done_root`, while
+    //    keeping `open_grandchild` visible (never lost when its closed parent is hidden).
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.toggle_view_flag("show_completed", true, cx);
+            assert!(!v.view_flag("show_completed", true));
+            let rows = v.rows(i18n::t(cx), cx);
+            let visible_ids: Vec<Id> = rows
+                .iter()
+                .filter_map(|r| match r {
+                    Row::Task { task, .. } => Some(task.id),
+                    _ => None,
+                })
+                .collect();
+            assert!(!visible_ids.contains(&done_sub.id), "Hide Completed must hide completed subtasks");
+            assert!(!visible_ids.contains(&done_root.id), "Hide Completed must hide standalone completed tasks");
+            assert!(visible_ids.contains(&parent_a.id));
+            assert!(
+                visible_ids.contains(&open_grandchild.id),
+                "Hide Completed must not lose open descendants under a hidden completed parent"
+            );
+            v.toggle_view_flag("show_completed", true, cx);
+            assert!(v.view_flag("show_completed", true));
+        });
+    });
+
+    // 3. apply_task_drop: moving/reordering `done_sub` under `parent_b` in Section B must
+    //    preserve its completion status and timestamp (not unconditionally reopen it).
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.apply_task_drop(
+                done_sub.id,
+                task_rows::TaskDropPlan {
+                    target_id: parent_b.id,
+                    after: true,
+                    target_level: 1,
+                    new_parent: Some(parent_b.id),
+                    order_target: Some((parent_b.id, true)),
+                    expand_parent: None,
+                    group_drop: Some(DropTarget::Section {
+                        list: Some(list.id),
+                        section: Some(sec_b.id),
+                    }),
+                },
+                cx,
+            );
+        });
+    });
+    let moved_done_sub = store.task(done_sub.id).unwrap().unwrap();
+    assert_eq!(moved_done_sub.parent_id, Some(parent_b.id));
+    assert_eq!(moved_done_sub.section_id, Some(sec_b.id));
+    assert_eq!(
+        moved_done_sub.completed_at,
+        Some(original_done_at),
+        "dropping a completed subtask under an open parent must preserve its completed state"
+    );
+
+    // 4. apply_task_drop: dropping a completed root task at top level (`new_parent: None`)
+    //    in an open section still reopens it as expected.
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.apply_task_drop(
+                done_root.id,
+                task_rows::TaskDropPlan {
+                    target_id: parent_b.id,
+                    after: true,
+                    target_level: 0,
+                    new_parent: None,
+                    order_target: Some((parent_b.id, true)),
+                    expand_parent: None,
+                    group_drop: Some(DropTarget::Section {
+                        list: Some(list.id),
+                        section: Some(sec_b.id),
+                    }),
+                },
+                cx,
+            );
+        });
+    });
+    let reopened_root = store.task(done_root.id).unwrap().unwrap();
+    assert!(!reopened_root.is_completed(), "dropping a completed root at top level in an open section must reopen it");
+    assert_eq!(reopened_root.section_id, Some(sec_b.id));
+}

@@ -782,10 +782,11 @@ impl TodoView {
             } else {
                 None
             };
+            let preserve_completed = plan.new_parent.is_some();
             if let Some(group_drop) = plan.group_drop {
                 match group_drop {
                     DropTarget::Section { list, section } => {
-                        if dragged_task.is_completed() {
+                        if dragged_task.is_completed() && !preserve_completed {
                             self.store.set_completed(dragged, false)?;
                         }
                         if dragged_task.list_id != list {
@@ -796,18 +797,18 @@ impl TodoView {
                         }
                     }
                     DropTarget::Todo => {
-                        if dragged_task.is_completed() {
+                        if dragged_task.is_completed() && !preserve_completed {
                             self.store.set_completed(dragged, false)?;
                         }
-                        if dragged_task.is_in_progress() {
+                        if !preserve_completed && dragged_task.is_in_progress() {
                             self.store.set_in_progress(dragged, false)?;
                         }
                     }
                     DropTarget::InProgress => {
-                        if dragged_task.is_completed() {
+                        if dragged_task.is_completed() && !preserve_completed {
                             self.store.set_completed(dragged, false)?;
                         }
-                        if !dragged_task.is_in_progress() {
+                        if !preserve_completed && !dragged_task.is_in_progress() {
                             self.store.set_in_progress(dragged, true)?;
                         }
                     }
@@ -815,7 +816,7 @@ impl TodoView {
                         advanced_repeat = self.complete_task_from_drop(&dragged_task, cx)?;
                     }
                     DropTarget::Kind(kind) => {
-                        if dragged_task.is_completed() {
+                        if dragged_task.is_completed() && !preserve_completed {
                             self.store.set_completed(dragged, false)?;
                         }
                         if dragged_task.kind != kind {
@@ -823,7 +824,7 @@ impl TodoView {
                         }
                     }
                     other => {
-                        if dragged_task.is_completed() {
+                        if dragged_task.is_completed() && !preserve_completed {
                             self.store.set_completed(dragged, false)?;
                         }
                         self.apply_column_value(dragged, other)?;
@@ -831,6 +832,7 @@ impl TodoView {
                 }
             } else if let Some(target_task) = &target_task
                 && dragged_task.is_completed()
+                && !preserve_completed
                 && !target_task.is_completed()
             {
                 self.store.set_completed(dragged, false)?;

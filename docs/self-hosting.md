@@ -55,11 +55,11 @@ Even with E2EE enabled, `fern-server` must inspect minimal structural metadata t
 
 - `GET /health` *(unauthenticated)* — Returns HTTP `200` with:
   ```json
-  { "status": "ok", "version": "0.2.0", "protocol": 2, "min_protocol": 1 }
+  { "status": "ok", "version": "0.4.2", "protocol": 3, "min_protocol": 1 }
   ```
 - `POST /sync` *(Bearer auth)* — Exchanges row changes and returns `"protocol"` and `"min_protocol"`. Clients speaking an unsupported protocol version receive HTTP `426 Upgrade Required` with:
   ```json
-  { "error": "incompatible_protocol", "server_protocol": 2, "min_protocol": 1, "client_protocol": 99 }
+  { "error": "incompatible_protocol", "server_protocol": 3, "min_protocol": 1, "client_protocol": 99 }
   ```
 - `PUT /files/<key>`, `GET /files/<key>`, `DELETE /files/<key>` *(Bearer auth)* — Stores, fetches, or deletes individual attachment and countdown-cover blobs.
 - `POST /gc` *(Bearer auth)* — Triggers an immediate `.files` garbage-collection pass with optional JSON body `{"min_age_secs": 3600}` (defaults to the server's `--gc-grace-hours` setting).

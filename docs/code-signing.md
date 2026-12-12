@@ -70,6 +70,9 @@ This policy applies to signed Windows releases.
 
 Only binaries built by this repository's GitHub Actions from its own source are signed.
 
-**Privacy.** Fern does not send any data anywhere. It collects no telemetry and needs no
-account. Data leaves the computer only if you set up sync, and then it goes only to the
-server you choose.
+**Privacy.** Fern collects no telemetry, analytics, or crash reports, and requires no account.
+By default, all data stays in a local SQLite database on your computer. Network connections
+occur only for:
+- Optional automatic update checks against GitHub Releases (can be disabled in Settings → About).
+- Browsing or installing community extensions from the plugin registry when you open Settings → Plugins → Browse.
+- User-configured synchronization (optional Fern Cloud or your own `fern-server`), iCal/CalDAV feeds, or explicit network permissions you approve for installed plugins.

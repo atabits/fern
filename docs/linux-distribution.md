@@ -28,6 +28,7 @@ Fern compiles natively against Wayland and X11 using **GPUI** (`wgpu`/Vulkan + O
     - `fern --quick-add` — open Quick Add anywhere
     - `fern --toggle` — show/hide the main window
     - `fern --focus-mini` — toggle the floating Focus Mini timer
+    - `fern --new-note` — create and open a focused blank Sticky Note
   - Bind those commands in **GNOME Settings → Keyboard → Custom Shortcuts**, **KDE System Settings → Shortcuts → Add Command**, or `~/.config/hypr/hyprland.conf` (`bind = SUPER ALT, T, exec, fern --quick-add`).
 - **System Tray & Notifications:**
   - Uses `org.kde.StatusNotifierWatcher` (`ksni`) for native panel icons and `org.freedesktop.Notifications` with `desktop-entry=fern-tasks` (or `$FLATPAK_ID` in Flatpak). On GNOME Shell, enable the standard *AppIndicator and KStatusNotifierItem Support* extension if you want minimize-to-tray.
@@ -42,7 +43,7 @@ Fern compiles natively against Wayland and X11 using **GPUI** (`wgpu`/Vulkan + O
 ### AUR (`fern-tasks-bin`)
 1. Generate an ED25519 SSH key registered on `aur.archlinux.org` for package `fern-tasks-bin`.
 2. Add the private key as repository secret `AUR_SSH_PRIVATE_KEY` in GitHub Settings.
-3. Running `.github/workflows/release.yml` with `release: true` automatically updates `packaging/aur/{PKGBUILD,.SRCINFO}` via `script/update-aur` and pushes to `ssh://aur@aur.archlinux.org/fern-tasks-bin.git`.
+3. Publishing a GitHub Release triggers the `publish-aur` job in `.github/workflows/release.yml`, which downloads the published Linux tarballs, updates `packaging/aur/{PKGBUILD,.SRCINFO}` via `script/update-aur`, and pushes to `ssh://aur@aur.archlinux.org/fern-tasks-bin.git`.
 
 ### Flathub (`io.github.atabits.fern`)
 1. Run `bash packaging/flatpak/generate-cargo-sources.sh` to create offline `packaging/flatpak/cargo-sources.json` from `Cargo.lock`.

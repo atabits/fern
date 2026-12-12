@@ -17,11 +17,11 @@
       No account, no subscription, and no cloud are required: your data lives in SQLite on your machine with daily automatic backups.
     </p>
     <ul>
-      <li>Task lists, Kanban boards, timelines, nested subtasks, and natural-language Quick Add (English, Russian, Simplified Chinese)</li>
+      <li>Task lists, Kanban boards, timelines, nested subtasks, and natural-language Quick Add across 13 languages</li>
       <li>Horizons panoramic planning across Today, Week, Month, Quarter, Year, Decade, and Life</li>
       <li>Day, week, month, multi-day, year, and agenda calendars with two-way CalDAV synchronization</li>
       <li>Eisenhower Matrix, Habit Tracker, Pomodoro &amp; Stopwatch with Focus Mini window, Sticky Notes, and Life Clock</li>
-      <li>Sandboxed QuickJS-NG plugins, live-reloaded custom JSONC themes, and optional self-hosted E2EE sync server</li>
+      <li>Sandboxed QuickJS-NG plugins, 17 built-in themes plus live-reloaded custom JSONC themes, and optional E2EE sync (Fern Cloud or self-hosted fern-server)</li>
     </ul>
   </description>
   <url type="homepage">https://fern.atabits.com</url>

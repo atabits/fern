@@ -13,8 +13,8 @@
 
 ### Tasks, horizons, calendar, habits, focus, and plugins — in one fast native app.
 
-A free, open-source, local-first take on TickTick written in Rust and GPU-rendered with GPUI.  
-**No account. No subscription. No cloud required.** Your data stays in SQLite on your machine.
+A free, open-source, local-first productivity app written in Rust and GPU-rendered with GPUI.  
+**No account. No subscription. No cloud required.** Your data lives in SQLite on your machine, with optional zero-knowledge sync across desktop and web.
 
 **[🌐 Try the Live Web Preview → fern.atabits.com](https://fern.atabits.com)** &nbsp;·&nbsp; **[⬇️ Download Desktop](https://github.com/atabits/fern/releases/latest)** &nbsp;·&nbsp; **[🧩 Plugin SDK](docs/plugins/README.md)** &nbsp;·&nbsp; **[🔐 Self-Hosted E2EE Sync](docs/self-hosting.md)**
 
@@ -35,7 +35,7 @@ A free, open-source, local-first take on TickTick written in Rust and GPU-render
 - **⚡️ Native GPU speed — desktop & browser.** Built in Rust with [GPUI](https://github.com/zed-industries/zed) (no Electron, no bundled browser). Launches fast, renders at native refresh rates, and even runs in the browser as a WebAssembly preview.
 - **🔭 Plan from today to your whole life.** Combine everyday lists, Kanban boards, timelines, and nested subtasks with **Horizons** (Week → Month → Quarter → Year → Decade → Life), an optional calm **Things View (Beta)**, an **Eisenhower Matrix**, **Sticky Notes**, and **Life Clock**.
 - **📅 Calendar, two-way CalDAV, habits & deep focus.** Manage day/week/month/year/agenda views with two-way CalDAV sync and a secondary time zone, track streaks and decimal habits, and stay in flow with Pomodoro/Stopwatch timers, **Focus Mini**, synthesized chimes, and **Ticking** ambient focus sound.
-- **⌨️ Keyboard-first & smart by default.** Natural-language Quick Add across 13 languages, multi-line Batch Add, Batch Edit, global Undo/Redo, rich Markdown with 11 formatting shortcuts, and interactive keymap customization.
+- **⌨️ Keyboard-first & smart by default.** Natural-language Quick Add across 13 languages (with EN/RU/ZH horizon phrases), multi-line Batch Add, Batch Edit, global Undo/Redo, rich Markdown with 11 formatting shortcuts, and interactive keymap customization.
 - **🧩 Extensible without Electron bloat.** Sandboxed **QuickJS-NG (ES2022)** plugins and Script Runner render **native GPUI views** with deny-by-default permissions, plus live-reloaded custom **JSONC themes**.
 - **🔐 Local-first with optional E2EE sync.** Works completely offline out of the box with daily backups and portable mode. Sync across devices on your own `fern-server` with optional client-side **ChaCha20-Poly1305** end-to-end encryption.
 - **🌍 Speaks your language & free forever.** English, Russian, Simplified & Traditional Chinese, German, Spanish, French, Brazilian Portuguese, Japanese, Korean, Polish, Italian, and Turkish — licensed under AGPL-3.0 with no ads, no paywalls, and no tracking.
@@ -91,7 +91,7 @@ Every [GitHub Release](https://github.com/atabits/fern/releases/latest) includes
 > **Note on unsigned builds & Linux tips:** Desktop builds are not code-signed yet (see [docs/code-signing.md](docs/code-signing.md)).
 > - **macOS:** open **System Settings → Privacy & Security → Open Anyway**, or run `xattr -d com.apple.quarantine /Applications/Fern.app`.
 > - **Windows:** in SmartScreen, click **More info → Run anyway**.
-> - **Linux & Wayland:** see [docs/linux-distribution.md](docs/linux-distribution.md). On Wayland compositors (GNOME, KDE, Hyprland, Sway), bind global shortcuts directly to `fern --quick-add`, `fern --toggle`, or `fern --focus-mini` (forwarded over the single-instance Unix socket).
+> - **Linux & Wayland:** see [docs/linux-distribution.md](docs/linux-distribution.md). On Wayland compositors (GNOME, KDE, Hyprland, Sway), bind global shortcuts directly to `fern --quick-add`, `fern --toggle`, `fern --focus-mini`, or `fern --new-note` (forwarded over the single-instance Unix socket).
 
 ### 3. Build from Source
 
@@ -123,7 +123,7 @@ Type naturally in any add bar or in the global **Quick Add** window — Fern hig
 | **Priority** | `!1`–`!3`, `!!!`, `!!`, `!h` / `!m` / `!l`, `!p1`–`!p3` | Priority level |
 | **Tags & Lists** | `#work`, `#design`, `^Launch`, `~Personal` | Tags and target list |
 
-- **Example:** `Prepare v0.3 release friday 2pm every week #launch !1 ^Work`
+- **Example:** `Prepare release notes friday 2pm every week #launch !1 ^Work`
 - **Batch Add:** Paste multiple lines into Quick Add to create all tasks at once via a confirmation dialog.
 - **Advanced Recurrence:** Date pickers also support **Ebbinghaus forgetting-curve** intervals, **lunar calendar** dates, specific dates, and **Complete & End Repeat**.
 
@@ -133,7 +133,7 @@ Type naturally in any add bar or in the global **Quick Add** window — Fern hig
 
 Enable or hide any section from **Settings → Features** and reorder the navigation rail or lists sidebar by dragging:
 
-- **Tasks (List, Kanban & Timeline):** Switch view mode per list, organize with custom sections and folders, drag-and-drop **multi-level nested subtasks**, select multiple items for **Batch Edit** (reschedule, move, merge, duplicate, convert to note/task), or click any due-date pill to toggle **Countdown Mode** (`in 3 days`).
+- **Tasks (List, Kanban & Timeline):** Switch view mode per list, organize with custom sections, folders, and Kanban subprojects, drag-and-drop **multi-level nested subtasks** (completed subtasks stay neatly under open parents), edit completion timestamps, select multiple items for **Batch Edit** (reschedule, move, merge, duplicate, convert to note/task), or click any due-date pill to toggle **Countdown Mode** (`in 3 days`).
 - **Horizons (`Tasks → Horizons`):** Plan across **Inbox, Today, Week, Month, Quarter, Year, Decade, and Life**. Unfinished past-period goals surface in a rollover card for one-click promotion, and Week/Month/Year goals appear as draggable banners at the top of Calendar views.
 - **Things View (Beta):** Toggle in **Settings → Features → Things View** for a calm workspace with **Today**, **This Evening**, **Upcoming**, **Anytime**, **Someday**, **Logbook**, **Areas & Projects** with progress donuts, inline expandable cards, and separate **When** & **Deadline** pickers.
 - **Calendar & Two-Way CalDAV:** Switch between Day, Week, Multi-Day, Month, Year heatmap, and Agenda views (`D`/`W`/`M`/`Y`/`A`). Subscribe to iCal (`webcal://`) feeds or connect **two-way CalDAV** calendars in **Settings → Integrations**, and optionally display a **secondary time zone**.
@@ -144,7 +144,7 @@ Enable or hide any section from **Settings → Features** and reorder the naviga
 ### 🎧 Focus, Markdown, Summary & Sticky Notes
 
 - **Focus & Focus Mini:** Run Pomodoro or Stopwatch sessions linked to tasks or custom timers, set a **Daily Focus Goal**, toggle synthesized completion chimes and **Ticking** ambient sound, or pop out the always-on-top **Focus Mini** window.
-- **Rich Markdown & Attachments:** Task descriptions render formatted Markdown with **interactive clickable checkboxes**, auto-continuing lists/quotes on `Enter`, `Tab`/`Shift+Tab` indenting, live word count, comments, and drag-and-drop file/folder attachments (folders are archived as ZIPs).
+- **Rich Markdown & Attachments:** Task descriptions render formatted Markdown with **interactive clickable checkboxes**, clickable links in titles, inline image attachment previews, clipboard image/file paste, auto-continuing lists/quotes on `Enter`, `Tab`/`Shift+Tab` indenting, live word count, editable comments, and drag-and-drop file/folder attachments (folders are archived as ZIPs).
 - **Summary Reports (`Tasks → Summary`):** Generate custom recaps filtered by date range, lists, tags, priority, status, and habits; save reusable templates; edit inline; and export via **Copy as Markdown / Plain Text**, **PDF**, or **PNG**.
 - **Desktop Sticky Notes:** Pin floating, color-coded, collapsible sticky notes anywhere on your desktop and configure defaults in **Settings → Sticky Notes**.
 
@@ -167,7 +167,7 @@ Shortcuts use `Ctrl` on Linux/Windows and `Cmd` on macOS. Customize any binding 
 | `Ctrl+B` / `I` / `U` / `K` | Markdown formatting (11 shortcuts supported in notes & summary) |
 | `Ctrl+,` / `Ctrl+/` | Open Settings / Shortcuts reference |
 
-- **System Tray & Global Hotkeys:** Native tray menu (with live Focus timer status and Close-to-Tray) plus configurable system-wide hotkeys for **Quick Add**, **Show/Hide App**, **Focus Mini**, and **Pin Window on Top** across Windows, macOS, and Linux.
+- **System Tray, Global Hotkeys & Native Polish:** Native tray menu (live Focus timer status, Close-to-Tray, macOS Dock/menu-bar task count badges, and Hide Dock icon), modal Search and click-through-safe overlays, customizable multiple default reminders, and system-wide hotkeys for **Quick Add**, **New Blank Note**, **Show/Hide App**, **Focus Mini**, and **Pin Window on Top** across Windows, macOS, and Linux.
 
 ---
 
@@ -225,8 +225,8 @@ Fern **0.4** is actively developed and ready for daily desktop use, with a few c
 
 - **Unsigned desktop builds:** Windows SmartScreen and macOS Gatekeeper warn on first launch (see [Download](#2-download-desktop-recommended-for-daily-use) and [docs/code-signing.md](docs/code-signing.md)).
 - **Beta features:** **Things View** and the **Plugins Ecosystem** are marked Beta — APIs and visual details may still evolve.
-- **No native mobile app yet:** Use the **[Web Preview](https://fern.atabits.com)** from a browser today; a native Android client sharing `crates/core` via UniFFI is planned.
-- **Optional zero-knowledge sync:** Fern works 100% offline out of the box, or syncs across Desktop and Web via zero-knowledge **Fern Cloud** or your own self-hosted `fern-server`.
+- **Desktop & Web first:** No native mobile app yet — use the **[Web App](https://fern.atabits.com/app/)** from any mobile or desktop browser today, with optional zero-knowledge sync via **Fern Cloud** or your own self-hosted `fern-server`.
+- **Optional zero-knowledge sync:** Fern works 100% offline out of the box; sync is always optional and end-to-end encrypted on your device before upload.
 - **Automatic updates:** Desktop builds check GitHub Releases in the background and install on **Restart to Update** (configurable in **Settings → About**; `.deb` packages update through your system package manager).
 - **TickTick parity:** [docs/parity.md](docs/parity.md) tracks detailed parity status. Team/collaborative features (shared lists, assignees) are intentionally out of scope.
 
@@ -247,11 +247,12 @@ crates/
   plugins/         Sandboxed QuickJS-NG runtime, manifest & capability enforcement
   plugin_ui/       Native GPUI renderer for plugin UiNode trees & Settings -> Plugins
   *_ui/            Independent parallel feature crates:
-                     todo_ui, things_ui, horizons_ui, calendar_ui, focus_ui,
-                     habit_ui, matrix_ui, countdown_ui, life_clock_ui, sticky_ui, summary_ui
+                     todo_ui, things_ui, horizons_ui, calendar_ui, focus_ui, habit_ui,
+                     matrix_ui, countdown_ui, life_clock_ui, sticky_ui, summary_ui, settings_ui
 apps/
-  desktop/         Thin native desktop shell (windows, tray, hotkeys, reminders, settings, updater)
-  server/          fern-server — self-hosted HTTP sync server (Protocol v2)
+  desktop/         Thin native desktop shell (windows, tray, hotkeys, reminders, updater)
+  cli/             fern-cli — lightweight CLI for tasks, search, JSON output, and IPC reload
+  server/          fern-server — self-hosted HTTP sync server (Protocol v3)
 docs/              Architecture, self-hosting guide, plugin SDK guide, and parity notes
 ```
 
@@ -295,7 +296,7 @@ Third-party components:
 - 🌐 Web Preview: [fern.atabits.com](https://fern.atabits.com)
 - 📧 Email: [endlessspring.of@gmail.com](mailto:endlessspring.of@gmail.com)
 - 🐙 GitHub: [@atabits](https://github.com/atabits)
-- 🐞 Bugs, ideas & discussions: [Issues](https://github.com/atabits/fern/issues)
+- 🐞 Bug reports & feature requests: [Issues](https://github.com/atabits/fern/issues) · 💬 [Discussions](https://github.com/atabits/fern/discussions)
 
 ---
 

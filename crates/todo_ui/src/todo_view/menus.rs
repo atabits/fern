@@ -827,20 +827,26 @@ impl TodoView {
                 if tree.has_active_children(desc_id) {
                     sidebar_changed |= self.collapsed_folders.insert(desc_id);
                 }
-                self.collapsed_days.insert(task_rows::CollapseKey::Subproject(desc_id));
             }
         } else {
             sidebar_changed |= self.collapsed_folders.remove(&id);
             for &desc_id in &active_desc {
                 sidebar_changed |= self.collapsed_folders.remove(&desc_id);
-                self.collapsed_days.remove(&task_rows::CollapseKey::Subproject(desc_id));
             }
         }
         if sidebar_changed {
             self.persist_collapsed_sidebar_sets();
         }
-        self.invalidate_rows();
-        cx.notify();
+        self.update_group_visibility(cx, |this| {
+            for desc_id in active_desc {
+                let key = task_rows::CollapseKey::Subproject(desc_id);
+                if collapsed {
+                    this.collapsed_days.insert(key);
+                } else {
+                    this.collapsed_days.remove(&key);
+                }
+            }
+        });
     }
 
     /// The menu of a list (Edit, Add Subproject, Expand/Collapse All Subprojects, Nest/Move Up,

@@ -640,28 +640,59 @@ impl TodoView {
         self.open_list_dialog(None, parent, window, cx);
     }
 
-    pub(super) fn toggle_task_collapsed(&mut self, id: Id, cx: &mut Context<Self>) {
-        if !self.collapsed_tasks.remove(&id) {
-            self.collapsed_tasks.insert(id);
-        }
+    /// Only changes to visible rows should move the selection. In particular, keep a subtask
+    /// opened directly from the detail panel even if it wasn't in this list to begin with.
+    pub(super) fn update_group_visibility(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Self)) {
+        let before = (self.uses_list_detail_panel() && !self.is_multi_selecting())
+            .then(|| self.visible_task_ids(i18n::t(cx), cx));
+        change(self);
         self.invalidate_rows();
         cx.notify();
+
+        let Some(before) = before else { return };
+        let after = self.visible_task_ids(i18n::t(cx), cx);
+        let next = match self.selected {
+            Some(id) if before.contains(&id) && !after.contains(&id) => {
+                Self::visible_neighbor(id, &before, &after)
+            }
+            None if after.len() > before.len() => {
+                // Pick the first task revealed by this header, even when other groups are open.
+                let previous: HashSet<_> = before.into_iter().collect();
+                after.into_iter().find(|id| !previous.contains(id))
+            }
+            _ => return,
+        };
+        if let Some(id) = next {
+            self.select(id, cx);
+        } else {
+            self.selected = None;
+            self.selection_anchor = None;
+            self.detail.update(cx, |detail, cx| detail.show(None, cx));
+        }
+    }
+
+    pub(super) fn toggle_task_collapsed(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.update_group_visibility(cx, |this| {
+            if !this.collapsed_tasks.remove(&id) {
+                this.collapsed_tasks.insert(id);
+            }
+        });
     }
 
     pub(super) fn toggle_group(&mut self, key: task_rows::CollapseKey, cx: &mut Context<Self>) {
-        if !self.collapsed_days.remove(&key) {
-            self.collapsed_days.insert(key);
-        }
-        self.invalidate_rows();
-        cx.notify();
+        self.update_group_visibility(cx, |this| {
+            if !this.collapsed_days.remove(&key) {
+                this.collapsed_days.insert(key);
+            }
+        });
     }
 
     pub(super) fn toggle_section(&mut self, section: Section, cx: &mut Context<Self>) {
-        if !self.collapsed_sections.remove(&section) {
-            self.collapsed_sections.insert(section);
-        }
-        self.invalidate_rows();
-        cx.notify();
+        self.update_group_visibility(cx, |this| {
+            if !this.collapsed_sections.remove(&section) {
+                this.collapsed_sections.insert(section);
+            }
+        });
     }
 
     pub fn toggle_lists(&mut self, cx: &mut Context<Self>) {
@@ -781,11 +812,7 @@ impl TodoView {
             let timer = cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(crate::completion_mark::SETTLE_DURATION).await;
                 this.update(cx, |this, cx| {
-                    let prev_visible = if this.selected == Some(id)
-                        && !matches!(this.view, View::Summary)
-                        && !this.uses_board_layout()
-                        && !this.uses_popup_details()
-                    {
+                    let prev_visible = if this.selected == Some(id) && this.uses_list_detail_panel() {
                         this.visible_task_ids(i18n::t(cx), cx)
                     } else {
                         Vec::new()
@@ -956,15 +983,15 @@ impl TodoView {
             return;
         }
         let any_expanded = parents.iter().any(|id| !self.collapsed_tasks.contains(id));
-        if any_expanded {
-            self.collapsed_tasks.extend(parents);
-        } else {
-            for id in parents {
-                self.collapsed_tasks.remove(&id);
+        self.update_group_visibility(cx, |this| {
+            if any_expanded {
+                this.collapsed_tasks.extend(parents);
+            } else {
+                for id in parents {
+                    this.collapsed_tasks.remove(&id);
+                }
             }
-        }
-        self.invalidate_rows();
-        cx.notify();
+        });
     }
 
     pub(super) fn supports_board_layouts(&self) -> bool {
@@ -1008,19 +1035,19 @@ impl TodoView {
         }
         let any_expanded = sections.iter().any(|s| !self.collapsed_sections.contains(s))
             || groups.iter().any(|g| !self.collapsed_days.contains(g));
-        if any_expanded {
-            self.collapsed_sections.extend(sections);
-            self.collapsed_days.extend(groups);
-        } else {
-            for s in sections {
-                self.collapsed_sections.remove(&s);
+        self.update_group_visibility(cx, |this| {
+            if any_expanded {
+                this.collapsed_sections.extend(sections);
+                this.collapsed_days.extend(groups);
+            } else {
+                for s in sections {
+                    this.collapsed_sections.remove(&s);
+                }
+                for g in groups {
+                    this.collapsed_days.remove(&g);
+                }
             }
-            for g in groups {
-                self.collapsed_days.remove(&g);
-            }
-        }
-        self.invalidate_rows();
-        cx.notify();
+        });
     }
 
     fn open_selected_as_sticky(&mut self, _: &OpenAsSticky, window: &mut Window, cx: &mut Context<Self>) {

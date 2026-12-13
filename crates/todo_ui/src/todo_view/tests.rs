@@ -719,6 +719,157 @@ fn switching_views_selects_the_first_visible_row_and_syncs_details(cx: &mut Test
     assert!(cx.debug_bounds("detail-popup").is_none());
 }
 
+fn assert_list_selection(view: &Entity<TodoView>, expected: Option<Id>, cx: &mut gpui::VisualTestContext) {
+    cx.update(|_, cx| {
+        let view = view.read(cx);
+        assert_eq!(view.selected, expected);
+        assert_eq!(view.selection_anchor, expected);
+        assert_eq!(view.detail.read(cx).task_id(), expected);
+        if let Some(id) = expected {
+            assert!(view.visible_task_ids(i18n::t(cx), cx).contains(&id));
+        }
+    });
+    assert_eq!(cx.debug_bounds("task-detail-header").is_some(), expected.is_some());
+}
+
+#[gpui::test]
+fn folding_completed_dates_moves_only_a_hidden_selection(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = store.add_task("Today").unwrap();
+    let first = store.add_task("Yesterday afternoon").unwrap();
+    let second = store.add_task("Yesterday morning").unwrap();
+    let noon = TodoView::today().and_hms_opt(12, 0, 0).unwrap();
+    for (task, hours) in [(&today, 0), (&first, 22), (&second, 26)] {
+        store.set_completed(task.id, true).unwrap();
+        let at = Local.from_local_datetime(&(noon - Duration::hours(hours))).earliest().unwrap();
+        store.set_completed_at(task.id, at.timestamp_millis()).unwrap();
+    }
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store, window, cx));
+    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.select_view(View::Completed, window, cx)));
+    cx.run_until_parked();
+
+    let click_day = |index: usize, cx: &mut gpui::VisualTestContext| {
+        let point = cx.update(|_, cx| {
+            let v = view.read(cx);
+            assert!(matches!(v.list_entries[index], ListEntry::Row(Row::Day { .. })));
+            v.list_entry_bounds.borrow()[&index].center()
+        });
+        cx.simulate_click(point, Modifiers::default());
+        cx.run_until_parked();
+    };
+    click_day(0, cx); // Hide today and advance to yesterday's newest task.
+    assert_list_selection(&view, Some(first.id), cx);
+    cx.simulate_keystrokes("down");
+    cx.run_until_parked();
+    assert_list_selection(&view, Some(second.id), cx);
+    click_day(0, cx); // Expanding another day keeps the user's selection.
+    assert_list_selection(&view, Some(second.id), cx);
+    click_day(2, cx); // No following day, so fall back to the preceding task.
+    assert_list_selection(&view, Some(today.id), cx);
+    click_day(0, cx);
+    assert_list_selection(&view, None, cx);
+    click_day(1, cx);
+    assert_list_selection(&view, Some(first.id), cx);
+}
+
+#[gpui::test]
+fn folding_inbox_sections_selects_newly_visible_tasks_and_keeps_edits(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let open = store.add_task("Open").unwrap();
+    let done = store.add_task("Done").unwrap();
+    store.set_completed(done.id, true).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+    cx.run_until_parked();
+    let click = |selector: &'static str, cx: &mut gpui::VisualTestContext| {
+        let point = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_click(point, Modifiers::default());
+        cx.run_until_parked();
+    };
+    // The open task is already visible. Expanding Completed must select the newly revealed row.
+    assert_list_selection(&view, None, cx);
+    click("section-title-Completed", cx);
+    assert_list_selection(&view, Some(done.id), cx);
+    click("section-title-Completed", cx);
+    assert_list_selection(&view, Some(open.id), cx);
+    click("task-detail-title", cx);
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("!");
+    click("section-title-Completed", cx);
+    assert_list_selection(&view, Some(open.id), cx);
+    click("section-title-Tasks", cx);
+    assert_list_selection(&view, Some(done.id), cx);
+    assert_eq!(store.task(open.id).unwrap().unwrap().title, "Open!");
+    assert_eq!(store.task(done.id).unwrap().unwrap().title, "Done");
+    cx.update(|window, cx| assert!(view.read(cx).list_focus.is_focused(window)));
+
+    // The keyboard command uses the same visibility rules as clicking a single header.
+    for expected in [None, Some(open.id)] {
+        cx.update(|window, cx| window.dispatch_action(Box::new(crate::actions::ToggleAllGroups), cx));
+        cx.run_until_parked();
+        assert_list_selection(&view, expected, cx);
+    }
+}
+
+#[gpui::test]
+fn folding_groups_respects_batch_selection_and_popup_layout(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let parent = store.add_task("Parent").unwrap();
+    let child = store.add_subtask(parent.id, "Child").unwrap();
+    let done = store.add_task("Done").unwrap();
+    store.set_completed(done.id, true).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store, window, cx));
+    cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+    cx.update(|_, cx| view.update(cx, |v, cx| {
+        v.select(child.id, cx);
+        v.toggle_task_collapsed(parent.id, cx);
+    }));
+    cx.run_until_parked();
+    assert_list_selection(&view, Some(parent.id), cx);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.toggle_all_subtasks_now(cx);
+            window.focus(&v.list_focus, cx);
+        });
+        window.dispatch_action(Box::new(SelectAllTasks), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| view.update(cx, |v, cx| {
+        v.toggle_section(Section::Completed, cx);
+        assert_eq!(v.multi_selected, HashSet::from([parent.id, child.id]));
+        v.clear_multi_selection(cx);
+        v.save_preferences(|p| p.popup_details = true, cx);
+    }));
+    cx.simulate_resize(gpui::size(px(900.), px(800.)));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.select_view(View::All, window, cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| view.update(cx, |v, cx| {
+        assert!(v.uses_popup_details());
+        v.toggle_section(Section::Completed, cx);
+        v.toggle_section(Section::Completed, cx);
+        assert!(v.visible_task_ids(i18n::t(cx), cx).contains(&done.id));
+        assert!(v.selected.is_none());
+    }));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("detail-popup").is_none());
+}
+
 #[gpui::test]
 fn kanban_keeps_pinned_completed_and_subtasks_inside_their_own_columns(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());

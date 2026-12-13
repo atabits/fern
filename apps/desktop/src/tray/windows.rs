@@ -6,16 +6,15 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use gpui::Window;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Shell::{
     DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NIM_SETVERSION, NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, RemoveWindowSubclass,
     SetWindowSubclass, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu,
-    GetCursorPos, GetSystemMetrics, HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDI_APPLICATION,
-    IsIconic, IsWindowVisible, LR_DEFAULTCOLOR, LoadIconW, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
+    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics,
+    HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDI_APPLICATION, IMAGE_ICON, IsIconic, IsWindowVisible,
+    LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
     MF_STRING, MF_UNCHECKED, PostMessageW, RegisterWindowMessageW, SIZE_MINIMIZED, SM_CXSMICON,
     SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SetForegroundWindow, SetWindowPos, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
@@ -26,9 +25,6 @@ use windows::core::{PCWSTR, w};
 
 use super::{TrayAction, TrayLabels, TrayPrefs};
 use crate::i18n;
-
-static TRAY_MONO_DARK_PNG: &[u8] = include_bytes!("../../../../assets/icon/tray-monochrome-dark.png");
-static TRAY_MONO_LIGHT_PNG: &[u8] = include_bytes!("../../../../assets/icon/tray-monochrome-light.png");
 
 const SUBCLASS_ID: usize = 0xFE7B;
 const TRAY_INPUT: u32 = WM_APP + 1;
@@ -43,7 +39,6 @@ const CMD_QUIT: usize = 1004;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct IconSpec {
-    light_taskbar: bool,
     cx: i32,
     cy: i32,
 }
@@ -227,23 +222,6 @@ pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
     }));
 }
 
-fn system_uses_light_taskbar() -> bool {
-    let mut value: u32 = 0;
-    let mut size = std::mem::size_of::<u32>() as u32;
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
-            w!("SystemUsesLightTheme"),
-            RRF_RT_REG_DWORD,
-            None,
-            Some((&mut value as *mut u32).cast()),
-            Some(&mut size),
-        )
-    };
-    status.is_ok() && value != 0
-}
-
 fn destroy_owned_icon(slot: &mut Option<HICON>) {
     if let Some(hicon) = slot.take() {
         let _ = unsafe { DestroyIcon(hicon) };
@@ -252,29 +230,28 @@ fn destroy_owned_icon(slot: &mut Option<HICON>) {
 
 fn current_icon_spec() -> IconSpec {
     IconSpec {
-        light_taskbar: system_uses_light_taskbar(),
         cx: unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16),
         cy: unsafe { GetSystemMetrics(SM_CYSMICON) }.max(16),
     }
 }
 
 fn load_tray_icon_for_spec(spec: IconSpec) -> Option<(HICON, Option<HICON>)> {
-    let png = if spec.light_taskbar {
-        TRAY_MONO_DARK_PNG
-    } else {
-        TRAY_MONO_LIGHT_PNG
-    };
-    if let Ok(hicon) = unsafe {
-        CreateIconFromResourceEx(png, true, 0x0003_0000, spec.cx, spec.cy, LR_DEFAULTCOLOR)
-    } {
-        return Some((hicon, Some(hicon)));
+    // winresource::set_icon embeds Fern's multi-size application icon as resource 1.
+    let resource = PCWSTR(std::ptr::without_provenance(1));
+    if let Ok(module) = unsafe { GetModuleHandleW(PCWSTR::null()) } {
+        let instance = Some(HINSTANCE(module.0));
+        // LoadImageW without LR_SHARED returns an owned icon. LoadIconW fallbacks are shared.
+        if let Ok(handle) = unsafe {
+            LoadImageW(instance, resource, IMAGE_ICON, spec.cx, spec.cy, LR_DEFAULTCOLOR)
+        } {
+            let icon = HICON(handle.0);
+            return Some((icon, Some(icon)));
+        }
+        if let Ok(icon) = unsafe { LoadIconW(instance, resource) } {
+            return Some((icon, None));
+        }
     }
-    let icon = unsafe {
-        GetModuleHandleW(PCWSTR::null())
-            .and_then(|module| LoadIconW(Some(HINSTANCE(module.0)), PCWSTR(std::ptr::without_provenance(1))))
-            .or_else(|_| LoadIconW(None, IDI_APPLICATION))
-    };
-    icon.ok().map(|hicon| (hicon, None))
+    unsafe { LoadIconW(None, IDI_APPLICATION) }.ok().map(|icon| (icon, None))
 }
 
 fn refresh_icon(state: &mut State) {
@@ -566,14 +543,31 @@ unsafe extern "system" fn subclass_proc(
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
-#[cfg(test)]
-pub(super) fn load_tray_icon_for_test(light_taskbar: bool) -> Option<(HICON, Option<HICON>)> {
-    let mut spec = current_icon_spec();
-    spec.light_taskbar = light_taskbar;
-    load_tray_icon_for_spec(spec)
-}
+#[test]
+fn tray_loads_the_green_application_icon_at_small_and_scaled_sizes() {
+    use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, DeleteObject, GetPixel, SelectObject};
+    use windows::Win32::UI::WindowsAndMessaging::{GetIconInfo, ICONINFO};
 
-#[cfg(test)]
-pub(super) fn destroy_owned_icon_for_test(slot: &mut Option<HICON>) {
-    destroy_owned_icon(slot);
+    for size in [16, 20, 24, 32] {
+        let (icon, mut owned) = load_tray_icon_for_spec(IconSpec { cx: size, cy: size })
+            .expect("Fern's embedded icon must load");
+        assert!(!icon.is_invalid());
+        assert_eq!(owned, Some(icon), "unexpected shared fallback at {size}px");
+        // Sample the green background away from the white leaf and transparent corners.
+        let [red, green, blue, _] = unsafe {
+            let mut info = ICONINFO::default();
+            GetIconInfo(icon, &mut info).expect("tray icon bitmap");
+            let dc = CreateCompatibleDC(None);
+            let previous = SelectObject(dc, info.hbmColor.into());
+            let color = GetPixel(dc, size / 4, size / 4);
+            SelectObject(dc, previous);
+            let _ = DeleteDC(dc);
+            let _ = DeleteObject(info.hbmColor.into());
+            let _ = DeleteObject(info.hbmMask.into());
+            color.0.to_le_bytes()
+        };
+        destroy_owned_icon(&mut owned);
+        assert!(owned.is_none());
+        assert!(green > red && green > blue, "expected a green background at {size}px");
+    }
 }

@@ -665,6 +665,10 @@ impl TodoView {
         self.preferences.popup_details && self.narrow_viewport
     }
 
+    fn uses_list_detail_panel(&self) -> bool {
+        !matches!(self.view, View::Summary) && !self.uses_board_layout() && !self.uses_popup_details()
+    }
+
     fn sync_detail_inset(&mut self, cx: &mut Context<Self>) {
         let top_inset = !self.uses_popup_details();
         self.detail.update(cx, |detail, cx| detail.set_top_inset(top_inset, cx));
@@ -680,7 +684,7 @@ impl TodoView {
     }
 
     fn default_task_for_view(&self, cx: &App) -> Option<Task> {
-        if matches!(self.view, View::Summary) || self.uses_board_layout() || self.uses_popup_details() {
+        if !self.uses_list_detail_panel() {
             return None;
         }
         self.rows_rc(i18n::t(cx), cx).iter().find_map(|row| match row {
@@ -695,12 +699,18 @@ impl TodoView {
         prev_visible_ids: &[Id],
         cx: &App,
     ) -> Option<Task> {
-        if matches!(self.view, View::Summary) || self.uses_board_layout() || self.uses_popup_details() {
+        if !self.uses_list_detail_panel() {
             return None;
         }
         let current_visible = self.visible_task_ids(i18n::t(cx), cx);
+        let id = Self::visible_neighbor(left_id, prev_visible_ids, &current_visible)?;
+        self.tasks.iter().find(|t| t.id == id).cloned()
+    }
+
+    /// Prefer the next surviving row, then the previous one, in the original display order.
+    fn visible_neighbor(left_id: Id, prev_visible_ids: &[Id], current_visible: &[Id]) -> Option<Id> {
         let visible_set: HashSet<Id> = current_visible.iter().copied().collect();
-        let neighbor_id = prev_visible_ids
+        prev_visible_ids
             .iter()
             .position(|id| *id == left_id)
             .and_then(|index| {
@@ -710,8 +720,7 @@ impl TodoView {
                     .copied()
                     .find(|id| visible_set.contains(id))
             })
-            .or_else(|| current_visible.first().copied());
-        neighbor_id.and_then(|id| self.tasks.iter().find(|t| t.id == id).cloned())
+            .or_else(|| current_visible.first().copied())
     }
 
     fn sync_layout_selection(&mut self, cx: &mut Context<Self>) {
@@ -762,11 +771,7 @@ impl TodoView {
             && self.card.is_some_and(|id| {
                 self.tasks.iter().any(|t| t.id == id) || self.completing.contains_key(&id)
             });
-        let prev_visible_ids = if prev_selected_in_view
-            && !matches!(self.view, View::Summary)
-            && !self.uses_board_layout()
-            && !self.uses_popup_details()
-        {
+        let prev_visible_ids = if prev_selected_in_view && self.uses_list_detail_panel() {
             self.visible_task_ids(i18n::t(cx), cx)
         } else {
             Vec::new()

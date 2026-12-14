@@ -18,7 +18,7 @@ use crate::task_rows;
 use crate::text_input::{Cancelled, Changed, Mode, MultiLinePasted, Submitted, TextInput};
 
 const WIDTH: f32 = 560.;
-const HEIGHT: f32 = 138.;
+const HEIGHT: f32 = 118.;
 
 /// The open Quick Add window, which the shortcut brings back rather than opening another.
 struct OpenQuickAdd(AnyWindowHandle);
@@ -349,8 +349,8 @@ impl Render for QuickAddWindow {
             .on_action(|_: &DismissTransient, window, cx| {
                 window.defer(cx, close);
             })
-            .px_4()
-            .py_2()
+            .p_4()
+            .pt_2()
             .gap_1()
             .bg(theme.colors().elevated_surface_background)
             .border_1()
@@ -498,7 +498,7 @@ impl Render for QuickAddWindow {
             .child(
                 h_flex()
                     .flex_none()
-                    .h(px(30.))
+                    .mt_auto()
                     .gap_1p5()
                     .items_center()
                     .child(date_chip("qa-today", strings.today, today, cx))
@@ -981,6 +981,33 @@ mod tests {
     }
 
     #[gpui::test]
+    fn quick_add_window_matches_bottom_and_right_margins(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            theme::init(cx);
+            cx.set_global(i18n::CurrentLocale(i18n::Locale::Es));
+        });
+        let store = Rc::new(fern_core::Store::open_in_memory().unwrap());
+        let (_main, main_cx) = cx.add_window_view(|window, cx| AppView::new(store, false, window, cx));
+        let main = main_cx.window_handle().downcast::<AppView>().unwrap();
+        let (_qa, qa_cx) = cx.add_window_view(|window, cx| QuickAddWindow::new(main, window, cx));
+        qa_cx.simulate_resize(gpui::size(px(WIDTH), px(HEIGHT)));
+
+        for scale in [1., 1.25, 1.5, 1.75, 2.] {
+            qa_cx.update(|window, cx| {
+                window.set_scale_factor(scale);
+                window.draw(cx).clear(cx);
+            });
+            let add = qa_cx.debug_bounds("qa-submit").unwrap();
+            let bottom = px(HEIGHT) - add.bottom();
+            let right = px(WIDTH) - add.right();
+            assert!(
+                (bottom - right).abs() <= px(1. / scale),
+                "Add margins at {scale}x: bottom {bottom:?}, right {right:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
     fn quick_add_window_chip_clicks_preserve_input_focus_and_empty_submit_is_guarded(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -1048,6 +1075,11 @@ mod tests {
         assert!(
             badges_bounds.top() >= input_bounds.bottom(),
             "badges must sit in a dedicated row below input"
+        );
+        assert_eq!(
+            qa_cx.debug_bounds("qa-submit").unwrap().bottom(),
+            submit_bounds.bottom(),
+            "showing badges must not move the action row"
         );
 
         // Escape still dismisses cleanly after chip interactions.

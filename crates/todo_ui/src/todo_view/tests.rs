@@ -1462,6 +1462,101 @@ fn kanban_nested_tasks_drag_nest_outdent_reorder_and_cross_column(cx: &mut TestA
     assert_eq!(store.task(child.id).unwrap().unwrap().section_id, Some(sec2.id), "subtask moves with parent");
 }
 
+fn scrollable_task_list(
+    cx: &mut TestAppContext,
+    store: Rc<Store>,
+) -> (Entity<TodoView>, &mut gpui::VisualTestContext, Vec<Id>) {
+    let ids = (0..32).map(|i| store.add_task_at(&format!("Task {i}"), false).unwrap().id).collect();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store, window, cx));
+    cx.simulate_resize(gpui::size(px(1280.), px(520.)));
+    (view, cx, ids)
+}
+
+#[gpui::test]
+fn task_list_scroll_stays_at_the_bottom_after_context_menu_delete(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    // Inbox shows a Tasks count when there's a second section. All uses a list header.
+    let note = store.add_task("Note").unwrap();
+    store.set_kind(note.id, Kind::Note).unwrap();
+    store.set_setting("group:all", GroupBy::List.key()).unwrap();
+    let (view, cx, mut ids) = scrollable_task_list(cx, store.clone());
+    for target in [View::Inbox, View::All] {
+        let id = ids.pop().unwrap();
+        cx.update(|_, cx| view.update(cx, |v, cx| v.set_view(target.clone(), cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| view.update(cx, |v, cx| {
+            v.list_state.scroll_to_end();
+            cx.notify();
+        }));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| view.read(cx).list_state.is_scrolled_to_end()), Some(true));
+        let row = cx.debug_bounds(format!("task-row-{id}").leak()).unwrap();
+        cx.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(row.center(), MouseButton::Right, Modifiers::default());
+        cx.update(|window, cx| view.update(cx, |v, cx| {
+            v.context_action(task_menu::MenuAction::Delete, window, cx);
+        }));
+        cx.run_until_parked();
+        assert!(store.task(id).unwrap().unwrap().is_deleted());
+        assert_eq!(cx.update(|_, cx| view.read(cx).list_state.is_scrolled_to_end()), Some(true), "{target:?}");
+    }
+}
+
+#[gpui::test]
+fn task_list_scroll_keeps_a_partial_row_across_batch_delete(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let (view, cx, ids) = scrollable_task_list(cx, store.clone());
+    cx.update(|_, cx| view.update(cx, |v, cx| {
+        v.list_state.scroll_to(gpui::ListOffset { item_ix: 12, offset_in_item: px(13.) });
+        cx.notify();
+    }));
+    cx.run_until_parked();
+    let selector: &'static str = format!("task-row-{}", ids[12]).leak();
+    let before = cx.debug_bounds(selector).unwrap().top();
+    cx.update(|_, cx| view.update(cx, |v, cx| {
+        v.multi_selected.extend([ids[3], ids[16]]);
+        v.run_batch(true, cx, |store, ids| store.batch_delete(ids));
+    }));
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds(selector).unwrap().top(), before);
+    assert!(store.task(ids[3]).unwrap().unwrap().is_deleted());
+    assert!(store.task(ids[16]).unwrap().unwrap().is_deleted());
+
+    // Removing the partially visible row itself should expose its successor.
+    cx.update(|_, cx| view.update(cx, |v, cx| v.delete(ids[12], cx)));
+    cx.run_until_parked();
+    let next = cx.debug_bounds(format!("task-row-{}", ids[13]).leak()).unwrap();
+    assert_eq!(next.top(), cx.update(|_, cx| view.read(cx).list_state.viewport_bounds().top()));
+}
+
+#[gpui::test]
+fn task_list_scroll_survives_section_headers_disappearing_and_returning(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let note = store.add_task("Only note").unwrap();
+    store.set_kind(note.id, Kind::Note).unwrap();
+    let (view, cx, ids) = scrollable_task_list(cx, store.clone());
+    cx.update(|_, cx| view.update(cx, |v, cx| {
+        // The Tasks header occupies the first row.
+        v.list_state.scroll_to(gpui::ListOffset { item_ix: 13, offset_in_item: px(13.) });
+        cx.notify();
+    }));
+    cx.run_until_parked();
+    let selector: &'static str = format!("task-row-{}", ids[12]).leak();
+    let before = cx.debug_bounds(selector).unwrap().top();
+    cx.update(|_, cx| view.update(cx, |v, cx| v.delete(note.id, cx)));
+    cx.run_until_parked();
+    assert!(store.task(note.id).unwrap().unwrap().is_deleted());
+    assert_eq!(cx.debug_bounds(selector).unwrap().top(), before);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.apply_undo(cx)));
+    cx.run_until_parked();
+    assert!(!store.task(note.id).unwrap().unwrap().is_deleted());
+    assert_eq!(cx.debug_bounds(selector).unwrap().top(), before);
+}
+
 #[gpui::test]
 fn task_list_scrollbar_scrolls_and_lists_resize_edge_stays_unobstructed(cx: &mut TestAppContext) {
     use gpui::{Modifiers, point, size};

@@ -72,6 +72,21 @@ pub(super) enum ListEntry {
     Row(Row),
 }
 
+impl ListEntry {
+    /// Counts, progress and task details can change without replacing the row.
+    fn same_item(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Row(Row::Task { task: a, .. }), Self::Row(Row::Task { task: b, .. })) => a.id == b.id,
+            (Self::Row(Row::Section { section: a, .. }), Self::Row(Row::Section { section: b, .. })) => a == b,
+            (Self::Row(Row::Subproject { list: a, .. }), Self::Row(Row::Subproject { list: b, .. })) => a.id == b.id,
+            (Self::Row(Row::Day { label: a, drop: da, .. }), Self::Row(Row::Day { label: b, drop: db, .. })) => {
+                a == b && da == db
+            }
+            _ => self == other,
+        }
+    }
+}
+
 /// Uniform horizontal indent for tasks/sections inside any inline subproject (SingularityApp style:
 /// all nested subproject headers align on one left edge, while their contents sit cleanly under the title).
 pub(super) const SUBPROJECT_CONTENT_INDENT: f32 = 12.0;
@@ -130,42 +145,64 @@ pub(super) fn chevron(collapsed: bool) -> Icon {
 }
 
 impl TodoView {
-    /// The rows of the current view: closed tasks by day, the trash flat, everything else grouped.
-    /// Tells the list which entries changed since it last drew: the ones between the unchanged
-    /// start and end get measured again, and the scroll position stays put. Habits and
-    /// countdowns are read elsewhere, so they are always measured again.
     pub(super) fn new_list_state() -> ListState {
         ListState::new(0, ListAlignment::Top, px(400.)).measure_all()
     }
 
+    /// GPUI moves the viewport to the start of a replaced range if it contains the top
+    /// visible row. Remeasure retained rows in place and splice just the gaps between them.
     pub(super) fn sync_list(&mut self, entries: Vec<ListEntry>, rows: Rc<Vec<Row>>) {
         let new_ctx = compute_entry_project_ctx(&entries);
         let old = &self.list_entries;
         let old_ctx = &self.list_entry_ctx;
-        let start = old
-            .iter()
-            .zip(&entries)
-            .enumerate()
-            .take_while(|(i, (a, b))| a == b && old_ctx.get(*i) == new_ctx.get(*i))
-            .count();
-        let end = old[start..]
-            .iter()
-            .rev()
-            .zip(entries[start..].iter().rev())
-            .enumerate()
-            .take_while(|(k, (a, b))| {
-                a == b
-                    && old_ctx.get(old.len().saturating_sub(1 + k))
-                        == new_ctx.get(entries.len().saturating_sub(1 + k))
-            })
-            .count();
-        if start < old.len() || old.len() != entries.len() {
-            let inserted = entries.len() - start - end;
-            self.list_state.splice(start..old.len() - end, inserted);
-            if inserted > 0 {
-                self.list_state.remeasure_items(start..start + inserted);
+        let splice = |ix: usize, remove: usize, insert: usize| {
+            self.list_state.splice(ix..ix + remove, insert);
+            if insert > 0 {
+                self.list_state.remeasure_items(ix..ix + insert);
+            }
+        };
+        let (mut old_ix, mut ix) = (0, 0);
+        while let (Some(a), Some(b)) = (old.get(old_ix), entries.get(ix)) {
+            if a.same_item(b) {
+                if a != b || old_ctx.get(old_ix) != new_ctx.get(ix) {
+                    self.list_state.remeasure_items(ix..ix + 1);
+                }
+                old_ix += 1;
+                ix += 1;
+                continue;
+            }
+
+            // A deletion (or its undo) leaves the shorter sequence in order. Only
+            // search the excess rows in the longer sequence, consuming each gap once.
+            let before = &old[old_ix..];
+            let after = &entries[ix..];
+            let deleting = before.len() > after.len();
+            let (longer, next) = if deleting { (before, b) } else { (after, a) };
+            let excess = before.len().abs_diff(after.len());
+            let Some(gap) = (1..=excess).find(|&n| longer[n].same_item(next)) else {
+                break;
+            };
+            if deleting {
+                splice(ix, gap, 0);
+                old_ix += gap;
+            } else {
+                splice(ix, 0, gap);
+                ix += gap;
             }
         }
+
+        // For mixed edits or reordering, keep the unchanged suffix as well.
+        if old_ix < old.len() || ix < entries.len() {
+            let suffix = old[old_ix..]
+                .iter()
+                .zip(&old_ctx[old_ix..])
+                .rev()
+                .zip(entries[ix..].iter().zip(&new_ctx[ix..]).rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            splice(ix, old.len() - old_ix - suffix, entries.len() - ix - suffix);
+        }
+        // These widgets get their contents outside the task rows.
         for (ix, entry) in entries.iter().enumerate() {
             if matches!(entry, ListEntry::Habits | ListEntry::Countdowns) {
                 self.list_state.remeasure_items(ix..ix + 1);

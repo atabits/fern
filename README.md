@@ -1,7 +1,7 @@
 <a href="./docs/screenshots/overview-dark.png?raw=1" title="Open Fern at full resolution">
   <picture>
     <source media="(max-width: 620px)" srcset="./docs/screenshots/overview-small-dark.png">
-    <img src="./docs/screenshots/overview-dark.png" alt="Fern for desktop. A proposal with a checklist, a work calendar, a Pomodoro timer, habit check-ins and a progress chart." width="100%">
+    <img src="./docs/screenshots/overview-dark.png" alt="Fern on a forest landscape, showing the Today view with projects, tasks and an open task checklist." width="100%">
   </picture>
 </a>
 

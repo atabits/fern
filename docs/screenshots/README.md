@@ -27,7 +27,7 @@ All screenshots use Fern’s Jade dark theme. Open any view to see the full-reso
 
 | View | Resolution |
 | --- | ---: |
-| [Fern cover](./overview-dark.png?raw=1) | 4032 × 2376 |
+| [Fern cover](./overview-dark.png?raw=1) | 4320 × 3048 |
 | [Today’s tasks](./today-dark.png?raw=1) | 2586 × 1818 |
 | [Task details](./today-small-dark.png?raw=1) | 1254 × 1506 |
 | [Workflow Kanban](./workflow-dark.png?raw=1) | 2589 × 915 |

@@ -1,310 +1,318 @@
-<div align="center">
+<a href="./docs/screenshots/overview-dark.png?raw=1" title="Open Fern at full resolution">
+  <picture>
+    <source media="(max-width: 620px)" srcset="./docs/screenshots/overview-small-dark.png">
+    <img src="./docs/screenshots/overview-dark.png" alt="Fern for desktop. A proposal with a checklist, a work calendar, a Pomodoro timer, habit check-ins and a progress chart." width="100%">
+  </picture>
+</a>
 
-<img src="assets/icon/icon-256.png" width="112" alt="Fern icon">
+<p align="center">
+  <a href="https://github.com/atabits/fern/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/atabits/fern?color=16815e&amp;label=release"></a>
+  <a href="https://github.com/atabits/fern/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/atabits/fern/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="./LICENSE"><img alt="AGPL 3.0 or later" src="https://img.shields.io/badge/license-AGPL--3.0%2B-5e69bc"></a>
+  <a href="./docs/architecture.md"><img alt="Built with Rust and GPUI" src="https://img.shields.io/badge/Rust-GPUI-c46640"></a>
+</p>
 
-# Fern
+<p align="center">
+  <strong>Fern is an open-source planner for projects, tasks, calendars, habits and focused work.</strong><br>
+  The native app works offline on Windows, macOS and Linux. No account required.
+</p>
 
-[![Release](https://img.shields.io/github/v/release/atabits/fern?label=release&color=4f7df3)](https://github.com/atabits/fern/releases/latest)
-[![Web Preview](https://img.shields.io/badge/Web_Preview-fern.atabits.com-2ea44f.svg)](https://fern.atabits.com)
-[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/rust-stable-orange.svg)](https://www.rust-lang.org/)
-[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows%20%7C%20Web-lightgrey.svg)](https://github.com/atabits/fern/releases/latest)
-[![CI](https://github.com/atabits/fern/actions/workflows/ci.yml/badge.svg)](https://github.com/atabits/fern/actions/workflows/ci.yml)
+<p align="center">
+  <strong><a href="https://github.com/atabits/fern/releases/latest">Download Fern</a></strong> &nbsp;·&nbsp;
+  <strong><a href="https://fern.atabits.com/app/">Try the web app</a></strong> &nbsp;·&nbsp;
+  <a href="#install-fern">Install guide</a> &nbsp;·&nbsp;
+  <a href="./docs/self-hosting.md">Self-host</a> &nbsp;·&nbsp;
+  <a href="./docs/plugins/README.md">Plugin SDK</a>
+</p>
 
-### Tasks, horizons, calendar, habits, focus, and plugins — in one fast native app.
+**Explore Fern** &nbsp; [Projects](#tasks-and-projects) · [Kanban](#kanban-and-timeline) · [Matrix](#eisenhower-matrix) · [Horizons](#horizons) · [Calendar](#calendar) · [Habits & focus](#habits-and-focus) · [Reports](#statistics-and-summary) · [Countdowns](#countdowns-and-life-clock) · [Plugins](#plugins-and-themes)
 
-A free, open-source, local-first productivity app written in Rust and GPU-rendered with GPUI.  
-**No account. No subscription. No cloud required.** Your data lives in SQLite on your machine, with optional zero-knowledge sync across desktop and web.
+**Reference** &nbsp; [Full-size screenshots](./docs/screenshots/README.md) · [Backups and sync](#data-and-sync) · [Shortcuts](#keyboard-and-desktop) · [CLI](#command-line) · [Build from source](#build-and-contribute)
 
-**[🌐 Try the Live Web Preview → fern.atabits.com](https://fern.atabits.com)** &nbsp;·&nbsp; **[⬇️ Download Desktop](https://github.com/atabits/fern/releases/latest)** &nbsp;·&nbsp; **[🧩 Plugin SDK](docs/plugins/README.md)** &nbsp;·&nbsp; **[🔐 Self-Hosted E2EE Sync](docs/self-hosting.md)**
+## <img src="./docs/icons/tasks.svg" width="36" height="28" alt="" align="middle">Tasks and projects
 
-</div>
+The museum proposal is due Friday. To start it this afternoon, type this in **Quick Add** and press <kbd>Enter</kbd>.
 
-<br>
+> `Draft the proposal today 3pm deadline Friday #design`
 
-![Fern: Next 7 Days with Markdown details and checklists](docs/screenshots/tasks.png)
+Fern schedules the work for **3 PM today**, sets a **Friday deadline** and adds the **design** tag. If you reschedule the writing session, the deadline stays put.
 
-> [!NOTE]
-> **Want to explore Fern in 5 seconds without installing anything?**  
-> Open the live **[Web Preview at fern.atabits.com](https://fern.atabits.com)** — the exact same Rust, GPUI, and SQLite app compiled to WebAssembly, running locally in your browser's IndexedDB with zero sign-up. For everyday work (global hotkeys, native tray, notifications, local files, and plugins), install the native desktop app below.
+<a href="./docs/screenshots/today-full-dark.png?raw=1" title="Open Today and task details at full resolution">
+  <picture>
+    <source media="(max-width: 620px)" srcset="./docs/screenshots/today-small-dark.png">
+    <img src="./docs/screenshots/today-dark.png" alt="Today in Fern. Draft the proposal is scheduled for 3 PM, with a separate Friday deadline." width="100%">
+  </picture>
+</a>
 
----
-
-## ✨ Why Fern
-
-- **⚡️ Native GPU speed — desktop & browser.** Built in Rust with [GPUI](https://github.com/zed-industries/zed) (no Electron, no bundled browser). Launches fast, renders at native refresh rates, and even runs in the browser as a WebAssembly preview.
-- **🔭 Plan from today to your whole life.** Combine everyday lists, Kanban boards, timelines, and nested subtasks with **Horizons** (Week → Month → Quarter → Year → Decade → Life), an optional calm **Things View (Beta)**, an **Eisenhower Matrix**, **Sticky Notes**, and **Life Clock**.
-- **📅 Calendar, two-way CalDAV, habits & deep focus.** Manage day/week/month/year/agenda views with two-way CalDAV sync and a secondary time zone, track streaks and decimal habits, and stay in flow with Pomodoro/Stopwatch timers, **Focus Mini**, synthesized chimes, and **Ticking** ambient focus sound.
-- **⌨️ Keyboard-first & smart by default.** Natural-language Quick Add across 13 languages (with EN/RU/ZH horizon phrases), multi-line Batch Add, Batch Edit, global Undo/Redo, rich Markdown with 11 formatting shortcuts, and interactive keymap customization.
-- **🧩 Extensible without Electron bloat.** Sandboxed **QuickJS-NG (ES2022)** plugins and Script Runner render **native GPUI views** with deny-by-default permissions, plus live-reloaded custom **JSONC themes**.
-- **🔐 Local-first with optional E2EE sync.** Works completely offline out of the box with daily backups and portable mode. Sync across devices on your own `fern-server` with optional client-side **ChaCha20-Poly1305** end-to-end encryption.
-- **🌍 Speaks your language & free forever.** English, Russian, Simplified & Traditional Chinese, German, Spanish, French, Brazilian Portuguese, Japanese, Korean, Polish, Italian, and Turkish — licensed under AGPL-3.0 with no ads, no paywalls, and no tracking.
-
----
-
-## 📸 A Closer Look
-
-| | |
-|---|---|
-| ![Horizons panoramic planner](docs/screenshots/horizons.png) **Horizons:** plan across Inbox, Today, Week, Month (with past-period rollover), Quarter, Year, Decade, and Life. | ![Things View](docs/screenshots/things.png) **Things View (Beta):** calm workspace with Areas, Projects, progress donuts, inline cards, and This Evening. |
-| ![Week calendar](docs/screenshots/calendar.png) **Calendar & CalDAV:** day, week, month, multi-day, year, and agenda views with two-way CalDAV sync and horizon goal banners. | ![Kanban board](docs/screenshots/kanban.png) **Kanban & Timeline:** drag-and-drop columns, subsections, nested subtasks, and duration timeline bars. |
-| ![Focus timer and ambient sound](docs/screenshots/focus.png) **Focus:** custom Pomodoro & Stopwatch timers, Daily Focus Goal progress, Focus Mini window, and Ticking ambient sound. | ![Focus statistics](docs/screenshots/statistics.png) **Statistics:** task and focus trends, timelines, most-focused hours, and year heatmaps. |
-| ![Habits](docs/screenshots/habits.png) **Habits:** decimal goals, check-in modes, streaks, mood logs, and an interactive 7-day strip. | ![Eisenhower Matrix](docs/screenshots/matrix.png) **Eisenhower Matrix:** custom quadrant profiles, rule editor, drag-and-drop, and inline subtasks. |
-| ![Summary reports](docs/screenshots/summary.png) **Summary Reports:** auto-generated Markdown recaps with custom filters, templates, and one-click export. | ![Life Clock](docs/screenshots/life-clock.png) **Life Clock:** meditative split-screen kinetic timeline with live age readout and dual palettes. |
-| ![Plugins ecosystem](docs/screenshots/plugins.png) **Plugins (Beta):** sandboxed QuickJS-NG extensions with granular capabilities, Safe Mode, and OAuth 2.0 support. | ![Themes and custom JSONC](docs/screenshots/appearance.png) **Themes:** 17 built-in light and dark palettes plus live-reloaded custom JSONC themes. |
+- **Projects** can contain sections, subprojects and nested tasks. Keep the proposal in Work and the tickets for Lisbon in Personal → Lisbon trip.
+- **Task details** hold Markdown notes, checklists, comments and attachments. After you check off the first two steps of the proposal, the board shows **2/3**.
+- **Saved filters** bring related tasks together across projects. Use tags for context, priorities for urgency and reminders for work you need to return to.
 
 <details>
-<summary><b>More views: Countdowns & Month Calendar</b></summary>
+<summary><strong>More Quick Add examples, repeats and batch editing</strong></summary>
 
-| | |
-|---|---|
-| ![Countdowns](docs/screenshots/countdown.png) **Countdowns:** trips, birthdays (with optional age), anniversaries, and holidays. | ![Month calendar](docs/screenshots/month.png) **Month Calendar:** multi-day spans, overflow jump to Day view, and drag-to-reschedule. |
+| Type this | Fern understands |
+| --- | --- |
+| `Standup every weekday 9:00` | A recurring meeting at 9 AM on weekdays |
+| `Buy milk tomorrow at 6pm #home !1` | Tomorrow at 6 PM with high priority and a tag |
+| `Book flights this week` | A weekly goal with no fixed day |
+| `Draft proposal this week {fri}` | A weekly goal with a Friday deadline |
+| `Review the layout ^Work` | A task in the existing Work project |
+
+Paste several lines into Quick Add and review them together before creating the tasks. Select multiple tasks to change dates, move them to another project or convert them into notes.
+
+Quick Add recognizes horizon phrases in English, Russian and Chinese. You can also choose a period in the date picker.
 
 </details>
 
----
+### Kanban and Timeline
 
-## 🚀 Quick Start
+The same project can be a **list**, a **Kanban board** or a **timeline**. On a board, use project sections as columns or switch to **Workflow Kanban** to move work through To Do, In Progress and Completed.
 
-### 1. Try the Web Preview (No Install)
+<a href="./docs/screenshots/workflow-full-dark.png?raw=1" title="Open Workflow Kanban at full resolution">
+  <picture>
+    <source media="(max-width: 620px)" srcset="./docs/screenshots/workflow-small-dark.png">
+    <img src="./docs/screenshots/workflow-dark.png" alt="The Work project in Workflow Kanban, with the proposal and a blog post in progress." width="100%">
+  </picture>
+</a>
 
-Open **[fern.atabits.com](https://fern.atabits.com)** in any modern browser:
-- Runs the same Rust + GPUI + SQLite engine in WebAssembly — no account and no server round-trips.
-- Saves your database locally inside the browser's IndexedDB.
-- Ready to move to desktop? Export your `.db` backup from **Settings → About** and import it straight into the desktop app (or vice versa).
+Use **Timeline** to see how long tasks run and where work overlaps. Switch views from the project menu or press <kbd>V</kbd> then <kbd>T</kbd> from the task list.
 
-### 2. Download Desktop (Recommended for Daily Use)
+### Eisenhower Matrix
 
-Every [GitHub Release](https://github.com/atabits/fern/releases/latest) includes native builds for all major platforms:
+Which tasks need attention first? The default matrix groups tasks by urgency and importance. Drag a task between quadrants, edit the rules or save a separate profile for another project.
 
-| Platform | Package |
-|---|---|
-| **macOS** (Apple Silicon / Intel) | `fern-<version>-macos-arm64.dmg` / `fern-<version>-macos-x86_64.dmg` |
-| **Windows** (x86_64) | `fern-<version>-windows-x86_64-setup.exe` (installer) or `.zip` (standalone / portable) |
-| **Debian / Ubuntu / Linux Mint** | `fern-<version>-linux-<arch>.deb` (`sudo apt install ./fern-*.deb`) |
-| **Fedora / RHEL / openSUSE** | `fern-<version>-linux-<arch>.rpm` (`sudo dnf install ./fern-*.rpm`) — plus `packaging/rpm/fern-tasks.spec` for COPR |
-| **Arch Linux / EndeavourOS / CachyOS** | `packaging/aur/PKGBUILD` (`fern-tasks-bin` AUR recipe) or `.tar.gz` |
-| **NixOS / Nix Flakes** | `nix run github:atabits/fern` (`flake.nix` + `packaging/nix/package.nix`) |
-| **Any Linux** (x86_64 / ARM64) | `fern-<version>-linux-<arch>.AppImage`, `.tar.gz`, or Flathub manifest `packaging/flatpak/io.github.atabits.fern.yml` |
-| **Sync Server** (every platform) | `fern-server-<version>-<os>-<arch>.tar.gz` / `.zip` |
+<a href="./docs/screenshots/matrix-full-dark.png?raw=1" title="Open Eisenhower Matrix at full resolution">
+  <picture>
+    <source media="(max-width: 620px)" srcset="./docs/screenshots/matrix-small-dark.png">
+    <img src="./docs/screenshots/matrix-dark.png" alt="Examples from all four quadrants of the Eisenhower Matrix. Draft the proposal is both urgent and important." width="100%">
+  </picture>
+</a>
 
-> **Note on unsigned builds & Linux tips:** Desktop builds are not code-signed yet (see [docs/code-signing.md](docs/code-signing.md)).
-> - **macOS:** open **System Settings → Privacy & Security → Open Anyway**, or run `xattr -d com.apple.quarantine /Applications/Fern.app`.
-> - **Windows:** in SmartScreen, click **More info → Run anyway**.
-> - **Linux & Wayland:** see [docs/linux-distribution.md](docs/linux-distribution.md). On Wayland compositors (GNOME, KDE, Hyprland, Sway), bind global shortcuts directly to `fern --quick-add`, `fern --toggle`, `fern --focus-mini`, or `fern --new-note` (forwarded over the single-instance Unix socket).
+## <img src="./docs/icons/horizons.svg" width="36" height="28" alt="" align="middle">Horizons
 
-### 3. Build from Source
+Plan a trip before you know the exact dates. Set a goal to **learn Portuguese** this year, **renew the passport** this month and **book flights** this week. Pick a day when you’re ready.
 
-```bash
-git clone https://github.com/atabits/fern.git
+<a href="./docs/screenshots/horizons-full-dark.png?raw=1" title="Open Horizons at full resolution">
+  <picture>
+    <source media="(max-width: 620px)" srcset="./docs/screenshots/horizons-small-dark.png">
+    <img src="./docs/screenshots/horizons-dark.png" alt="The Horizons board groups plans by time. Book flights is a goal for this week and Buy a rail pass has carried over from November." width="100%">
+  </picture>
+</a>
+
+Move tasks between **Inbox, Today, Week, Month, Quarter, Year, Decade and Life**. Unfinished goals from a previous period appear under **Earlier**, where you can move them forward individually or together.
+
+## <img src="./docs/icons/calendar.svg" width="36" height="28" alt="" align="middle">Calendar
+
+Weekly goals sit above your schedule. Drag one onto the calendar to give it a time. The proposal appears on Tuesday at 3 PM and has a separate deadline marker on Friday.
+
+<a href="./docs/screenshots/calendar-full-dark.png?raw=1" title="Open Weekly calendar at full resolution">
+  <picture>
+    <source media="(max-width: 620px)" srcset="./docs/screenshots/calendar-small-dark.png">
+    <img src="./docs/screenshots/calendar-dark.png" alt="The calendar on Tuesday and Wednesday, including a 3 PM writing block on Tuesday." width="100%">
+  </picture>
+</a>
+
+- Switch between **Day, Multi-Day, Week, Month, Year** and **Agenda**. Resize a time block or drag it to another day.
+- Add a **second time zone** when planning across cities.
+- In **Settings → Integrations**, subscribe to a read-only iCal feed or connect a [two-way CalDAV calendar](./docs/architecture.md#calendar-subscriptions--caldav) to create and edit events.
+
+## <img src="./docs/icons/focus.svg" width="36" height="28" alt="" align="middle">Habits and focus
+
+Start a **Pomodoro** from the proposal's task menu, or use the **stopwatch** for an open-ended session. Keep the timer visible in **Focus Mini** while you write.
+
+<a href="./docs/screenshots/routines-dark.png?raw=1" title="Open Habits and focus at full resolution">
+  <picture>
+    <source media="(max-width: 620px)" srcset="./docs/screenshots/routines-small-dark.png">
+    <img src="./docs/screenshots/routines-dark.png" alt="A 25-minute Pomodoro for Draft the proposal alongside weekly habit check-ins." width="100%">
+  </picture>
+</a>
+
+- **Habits** support check-ins, numeric goals, streaks and a log. Track a daily walk by distance or check off your reading once a day.
+- **Focus** records time against a task or custom timer. Set a daily goal, choose a completion chime and turn on a ticking sound if it helps you concentrate.
+
+## <img src="./docs/icons/reports.svg" width="36" height="28" alt="" align="middle">Statistics and Summary
+
+**Statistics** shows where your time went. In this example, Work took 5 hours and 50 minutes, the Lisbon trip took 50 minutes and Personal took 25 minutes.
+
+<a href="./docs/screenshots/reports-dark.png?raw=1" title="Open Statistics at full resolution">
+  <picture>
+    <source media="(max-width: 620px)" srcset="./docs/screenshots/report-small-dark.png">
+    <img src="./docs/screenshots/reports-dark.png" alt="Monthly focus time broken down by project, including Work, Lisbon trip and Personal." width="100%">
+  </picture>
+</a>
+
+**Summary** turns the week's tasks into an editable report. Filter by dates, projects, tags or status, choose the fields to include and save the setup as a template.
+
+<a href="./docs/screenshots/recap-full-dark.png?raw=1" title="Open Summary at full resolution">
+  <picture>
+    <source media="(max-width: 620px)" srcset="./docs/screenshots/recap-small-dark.png">
+    <img src="./docs/screenshots/recap-dark.png" alt="An editable weekly report for December 14–20 with four completed tasks." width="100%">
+  </picture>
+</a>
+
+Copy the result as **Markdown** or **plain text**, or save it as a **PDF** or **PNG**.
+
+## <img src="./docs/icons/clock.svg" width="36" height="28" alt="" align="middle">Countdowns and Life Clock
+
+Pin a countdown for a trip, see how long it's been since an anniversary or show someone's age on their next birthday. **Life Clock** displays time passing across seconds, days, months and years.
+
+<a href="./docs/screenshots/dates-dark.png?raw=1" title="Open Countdowns and Life Clock at full resolution">
+  <picture>
+    <source media="(max-width: 620px)" srcset="./docs/screenshots/dates-small-dark.png">
+    <img src="./docs/screenshots/dates-dark.png" alt="A New Year countdown, an anniversary and the changing date in Life Clock." width="100%">
+  </picture>
+</a>
+
+## <img src="./docs/icons/plugins.svg" width="36" height="28" alt="" align="middle">Plugins and themes
+
+Open **Settings → Plugins → Browse** to see the [plugin registry](https://github.com/atabits/fern-plugins). Each entry lists the permissions the plugin requests.
+
+<a href="./docs/screenshots/customize-dark.png?raw=1" title="Open Plugins and themes at full resolution">
+  <picture>
+    <source media="(max-width: 620px)" srcset="./docs/screenshots/customize-small-dark.png">
+    <img src="./docs/screenshots/customize-dark.png" alt="GitHub Workspace and TickTick Sync in the plugin catalog alongside the built-in color palettes." width="100%">
+  </picture>
+</a>
+
+- [**GitHub Workspace**](https://github.com/atabits/fern-github-workspace) brings assigned issues, review requests, pull requests and CI status into Fern.
+- [**TickTick Sync**](https://github.com/atabits/fern-ticktick-sync) syncs projects and tasks with TickTick or Dida365. For a one-time migration, [import a CSV backup](#backups-and-imports).
+- **Appearance** includes 17 built-in palettes. Drop a `.json` or `.jsonc` theme into the themes folder to preview edits as you save.
+- **Settings → Features** lets you choose which sections appear. Drag the icons to put the ones you use most within reach.
+
+<details>
+<summary><strong>Write a plugin or run a script</strong></summary>
+
+Desktop plugins are in beta. They run in a QuickJS-NG sandbox and render native GPUI controls. Start with **New Plugin Template** for JavaScript, or use TypeScript and JSX with `@fern/sdk`. For a small automation, open the **Scripts** tab. Safe Mode skips plugins and user scripts at startup.
+
+[Plugin and script guide](./docs/plugins/README.md) · [SDK example](./sdk/fern-sdk/example) · [Type definitions](./sdk/fern-sdk/fern.d.ts)
+
+</details>
+
+<details>
+<summary><strong>All 13 interface languages</strong></summary>
+
+English · Русский · 简体中文 · 繁體中文 · Deutsch · Español · Français · Português do Brasil · 日本語 · 한국어 · Polski · Italiano · Türkçe
+
+</details>
+
+## <img src="./docs/icons/install.svg" width="36" height="28" alt="" align="middle">Install Fern
+
+**[Get the latest desktop release](https://github.com/atabits/fern/releases/latest)** or **[open Fern in your browser](https://fern.atabits.com/app/)**. You can start using either one without creating an account.
+
+| Platform | What to use |
+| --- | --- |
+| **Windows** | x86-64 installer `.exe` or standalone `.zip` |
+| **macOS** | `.dmg` for Apple Silicon (`arm64`) or Intel (`x86_64`) |
+| **Linux** | `.deb`, `.rpm`, AppImage or `.tar.gz` for x86-64 and ARM64 |
+| **Web** | [Web preview](https://fern.atabits.com/app/) with local storage in your browser's IndexedDB |
+
+See the [Linux installation guide](./docs/linux-distribution.md) for Arch, Nix, Flatpak and Wayland.
+
+### Known limitations
+
+- Windows and macOS may warn you about unsigned builds. See [code signing](./docs/code-signing.md) for details.
+- On mobile, use the [web preview](https://fern.atabits.com/app/). It runs in WebAssembly and keeps its own copy of your data. Use the desktop app for system-wide shortcuts, the tray, floating notes and plugins.
+
+## <img src="./docs/icons/sync.svg" width="36" height="28" alt="" align="middle">Data and sync
+
+Fern works offline by default. Choose a sync option in **Settings → Data & Sync** if you want to use multiple devices.
+
+| Option | How it works |
+| --- | --- |
+| **Local only** | The desktop app saves your work in a local SQLite database called `tasks.db`. No server or account is required. |
+| **Fern Cloud** | Sign in for [end-to-end encrypted sync](./docs/architecture.md#sync-fern-cloud--end-to-end-encryption) through the optional hosted service. Keep the recovery key somewhere safe. |
+| **Self-hosted** | Run [`fern-server`](./docs/self-hosting.md) and enter its HTTPS address and token. To enable end-to-end encryption, set the same encryption passphrase on every device. |
+
+The [self-hosting guide](./docs/self-hosting.md) covers Docker Compose, systemd, HTTPS, server backups and the metadata the server can see.
+
+### Backups and imports
+
+- **Move between devices.** In **Settings → About**, choose **Generate Backup**. On the destination, choose **Import Backups** and select the `.db` file. Back up the destination first. Restoring a database replaces its contents.
+- **Bring tasks from TickTick.** Choose **Import Backups** and select the CSV file exported by TickTick.
+- **Keep a local history.** Fern keeps seven daily database backups on desktop. Include the separate `attachments/` folder when copying an entire profile.
+
+<details>
+<summary><strong>Data folders and portable mode</strong></summary>
+
+By default, Fern stores your desktop profile in one of these folders.
+
+- **Windows** &nbsp; `%APPDATA%\fern-tasks\`
+- **macOS** &nbsp; `~/Library/Application Support/fern-tasks/`
+- **Linux** &nbsp; `~/.local/share/fern-tasks/`
+
+For a portable profile, place an empty `.portable` file beside the executable, AppImage or macOS app bundle before starting Fern. It uses a sibling `Data/` folder. A custom `FERN_DATA_DIR` takes precedence.
+
+</details>
+
+## <img src="./docs/icons/keyboard.svg" width="36" height="28" alt="" align="middle">Keyboard and desktop
+
+Use <kbd>Ctrl</kbd> on Windows and Linux or <kbd>⌘</kbd> on macOS. Press <kbd>?</kbd> outside a text field to see shortcuts. Change bindings in **Settings → Shortcuts**.
+
+| Action | Default shortcut |
+| --- | --- |
+| Create a task or search | `Ctrl+N` or `Ctrl+K` |
+| Open Inbox, Today, Tomorrow or Next 7 Days | `Ctrl+1` through `Ctrl+4` |
+| Open Horizons or Summary | `G H` or `G U` |
+| Switch a task list to List, Kanban or Timeline | `V L`, `V K` or `V T` |
+| Move through tasks and mark one complete | `J` or `K`, then `Space` |
+| Move a selected task to Trash | `Ctrl+Backspace` or `Ctrl+Delete` |
+| Sync now | `Ctrl+S` |
+
+Keep a color-coded **Sticky Note** on top of other windows, capture a task with **Quick Add** or check the running timer from the tray.
+
+<details>
+<summary><strong>Wayland shortcuts</strong></summary>
+
+Bind these commands in your desktop environment or compositor. They forward to the running instance of Fern.
+
+| Command | Action |
+| --- | --- |
+| `fern --quick-add` | Open Quick Add |
+| `fern --toggle` | Show or hide Fern |
+| `fern --focus-mini` | Toggle the floating timer |
+| `fern --new-note` | Create a sticky note |
+
+</details>
+
+## <img src="./docs/icons/source.svg" width="36" height="28" alt="" align="middle">Build and contribute
+
+Fern is written in Rust with [GPUI](https://github.com/zed-industries/zed). The [core library](./crates/core) handles storage, recurrence, Quick Add and sync. The [desktop app](./apps/desktop), [command-line client](./apps/cli) and [sync server](./apps/server) share that core.
+
+Start with stable Rust. On Windows, install the Visual Studio C++ build tools. On macOS, install Xcode. On Debian or Ubuntu, see [the Linux dependency script](./script/linux-deps).
+
+Clone the repository with `git clone https://github.com/atabits/fern.git`. Use the workspace shortcut to launch an optimized desktop build.
+
+```sh
 cd fern
-cargo run --release -p fern_desktop
+cargo run-fast --locked
 ```
 
-Requirements: stable Rust plus platform build tools:
-- **Linux:** GPUI system libraries (Wayland/X11, xkbcommon, Vulkan, fontconfig) — on Debian/Ubuntu run `script/linux-deps`.
-- **macOS:** Xcode (Metal shader toolchain), macOS 11+.
-- **Windows:** Visual Studio Build Tools with the *Desktop development with C++* workload.
+### Command line
 
----
+Install [`fern-cli`](./apps/cli) from the main branch by running `cargo install --locked --path apps/cli` in the repository root. You can list today’s tasks and overdue items as JSON or search for the proposal.
 
-## 📖 How to Use
-
-### ⌨️ Smart Quick Add & Batch Add
-
-Type naturally in any add bar or in the global **Quick Add** window — Fern highlights recognized tokens live across all supported languages:
-
-| Syntax | Examples | Sets |
-|---|---|---|
-| **Dates & Spans** | `today`, `tomorrow`, `friday`, `11/25`, `next week`, `weekend` | Due date |
-| **Times & Periods** | `6pm`, `18:30`, `morning`, `noon`, `evening` | Due time |
-| **Horizons** | `this week`, `this month`, `this year`, `in life` | Horizon bucket |
-| **Repeats** | `every weekday`, `every other week`, `biweekly`, `every weekend` | Recurrence rule |
-| **Priority** | `!1`–`!3`, `!!!`, `!!`, `!h` / `!m` / `!l`, `!p1`–`!p3` | Priority level |
-| **Tags & Lists** | `#work`, `#design`, `^Launch`, `~Personal` | Tags and target list |
-
-- **Example:** `Prepare release notes friday 2pm every week #launch !1 ^Work`
-- **Batch Add:** Paste multiple lines into Quick Add to create all tasks at once via a confirmation dialog.
-- **Advanced Recurrence:** Date pickers also support **Ebbinghaus forgetting-curve** intervals, **lunar calendar** dates, specific dates, and **Complete & End Repeat**.
-
----
-
-### 🗂️ Workspaces, Planning & Views
-
-Enable or hide any section from **Settings → Features** and reorder the navigation rail or lists sidebar by dragging:
-
-- **Tasks (List, Kanban & Timeline):** Switch view mode per list, organize with custom sections, folders, and Kanban subprojects, drag-and-drop **multi-level nested subtasks** (completed subtasks stay neatly under open parents), edit completion timestamps, select multiple items for **Batch Edit** (reschedule, move, merge, duplicate, convert to note/task), or click any due-date pill to toggle **Countdown Mode** (`in 3 days`).
-- **Horizons (`Tasks → Horizons`):** Plan across **Inbox, Today, Week, Month, Quarter, Year, Decade, and Life**. Unfinished past-period goals surface in a rollover card for one-click promotion, and Week/Month/Year goals appear as draggable banners at the top of Calendar views.
-- **Things View (Beta):** Toggle in **Settings → Features → Things View** for a calm workspace with **Today**, **This Evening**, **Upcoming**, **Anytime**, **Someday**, **Logbook**, **Areas & Projects** with progress donuts, inline expandable cards, and separate **When** & **Deadline** pickers.
-- **Calendar & Two-Way CalDAV:** Switch between Day, Week, Multi-Day, Month, Year heatmap, and Agenda views (`D`/`W`/`M`/`Y`/`A`). Subscribe to iCal (`webcal://`) feeds or connect **two-way CalDAV** calendars in **Settings → Integrations**, and optionally display a **secondary time zone**.
-- **Habits, Eisenhower Matrix, Countdowns & Life Clock:** Track daily/decimal habits with streaks and Focus auto check-in; customize **Eisenhower Matrix** quadrant rules and profiles; pin **Countdowns**; or switch to **Life Clock** for a distraction-free kinetic timeline.
-
----
-
-### 🎧 Focus, Markdown, Summary & Sticky Notes
-
-- **Focus & Focus Mini:** Run Pomodoro or Stopwatch sessions linked to tasks or custom timers, set a **Daily Focus Goal**, toggle synthesized completion chimes and **Ticking** ambient sound, or pop out the always-on-top **Focus Mini** window.
-- **Rich Markdown & Attachments:** Task descriptions render formatted Markdown with **interactive clickable checkboxes**, clickable links in titles, inline image attachment previews, clipboard image/file paste, auto-continuing lists/quotes on `Enter`, `Tab`/`Shift+Tab` indenting, live word count, editable comments, and drag-and-drop file/folder attachments (folders are archived as ZIPs).
-- **Summary Reports (`Tasks → Summary`):** Generate custom recaps filtered by date range, lists, tags, priority, status, and habits; save reusable templates; edit inline; and export via **Copy as Markdown / Plain Text**, **PDF**, or **PNG**.
-- **Desktop Sticky Notes:** Pin floating, color-coded, collapsible sticky notes anywhere on your desktop and configure defaults in **Settings → Sticky Notes**.
-
----
-
-### ⚡️ Keyboard Shortcuts & Native Desktop Integration
-
-Shortcuts use `Ctrl` on Linux/Windows and `Cmd` on macOS. Customize any binding visually in **Settings → Shortcuts** (with conflict detection) or by editing `keymap.json` directly:
-
-| Shortcut | Action |
-|---|---|
-| `Ctrl+N` | New task |
-| `Ctrl+K` / `Ctrl+F` | Global search (tasks, notes, lists, tags, habits, plugins) |
-| `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / Redo (global and per text field) |
-| `Ctrl+S` | Sync now |
-| `Ctrl+\` | Toggle lists sidebar |
-| `Ctrl+1` … `Ctrl+4` | Inbox, Today, Tomorrow, Next 7 Days |
-| `↑`/`↓` or `k`/`j` | Navigate tasks |
-| `Space` / `Delete` | Complete or trash selected task |
-| `Ctrl+B` / `I` / `U` / `K` | Markdown formatting (11 shortcuts supported in notes & summary) |
-| `Ctrl+,` / `Ctrl+/` | Open Settings / Shortcuts reference |
-
-- **System Tray, Global Hotkeys & Native Polish:** Native tray menu (live Focus timer status, Close-to-Tray, macOS Dock/menu-bar task count badges, and Hide Dock icon), modal Search and click-through-safe overlays, customizable multiple default reminders, and system-wide hotkeys for **Quick Add**, **New Blank Note**, **Show/Hide App**, **Focus Mini**, and **Pin Window on Top** across Windows, macOS, and Linux.
-
----
-
-### 🧩 Plugins (Beta) & Custom Themes
-
-- **Plugins & Script Runner:** Open **Settings → Plugins** to browse the community registry ([atabits/fern-plugins](https://github.com/atabits/fern-plugins), including official **TickTick Two-Way Sync**), install from ZIP, scaffold a starter plugin, or toggle **Safe Mode** (`fern --safe-mode`) with zero restart. Plugins run in isolated **QuickJS-NG** sandboxes with deny-by-default capability prompts and render native GPUI elements. See the [Plugin & Script Developer Guide](docs/plugins/README.md).
-- **Custom JSONC Themes:** Pick from 17 built-in themes in **Settings → Appearance**, or drop `.jsonc` theme files into your `themes/` folder for instant live-reload.
-
----
-
-### 💾 Local Data, Backups, Portable Mode & Migration
-
-Your database (`tasks.db`), attachments, themes, plugins, and daily backups live locally on your disk (open directly from **Settings → Data & Sync**):
-- **Linux:** `~/.local/share/fern-tasks/`
-- **macOS:** `~/Library/Application Support/fern-tasks/`
-- **Windows:** `%APPDATA%\fern-tasks\`
-
-- **Automatic Backups & Recovery:** Fern keeps the last 7 daily backups in `backups/`, checks database integrity on startup (preserving any corrupt DB before recovering), and lets you generate/restore `.db` backups in **Settings → About**.
-- **Portable Mode:** Place an empty `.portable` file beside `fern.exe` (Windows), the `fern` binary or `.AppImage` (Linux), or `Fern.app` (macOS). Fern stores everything in a sibling `Data/` folder you can carry on any drive.
-- **Migrating from TickTick:** Export a `.csv` backup in TickTick and import it in **Settings → About → Import Backups** — or install the [TickTick Two-Way Sync](https://github.com/atabits/fern-ticktick-sync) plugin for continuous OAuth 2.0 sync.
-
----
-
-### 🔐 Optional Sync: Fern Cloud (Zero-Knowledge) & Self-Hosted `fern-server`
-
-Fern works 100% offline with zero account required. When you want seamless sync across Desktop and Web, choose whichever mode fits you:
-
-- **Fern Cloud (Zero-Knowledge E2EE, optional hosted service):** Sign in or create an account directly in **Settings → Data & Sync** (Desktop & Web) at **[fern.atabits.com](https://fern.atabits.com)**. Fern Cloud is an optional private hosted service operated by the author to help fund Fern's development — your password never leaves your device in plaintext (Argon2id + HKDF-SHA256 split-key, ChaCha20-Poly1305 vault key, offline Recovery Key, real-time SSE sync).
-- **Self-Hosted `fern-server`:** Run a single-binary sync server on your own machine or VPS:
-
-```bash
-FERN_TOKEN=$(openssl rand -base64 32) fern-server --listen 127.0.0.1:8650
+```sh
+fern-cli today --json
+fern-cli search "proposal"
 ```
 
-Enter your server's HTTPS address, token, and an optional **Encryption Passphrase** in **Settings → Data & Sync**. Read **[docs/self-hosting.md](docs/self-hosting.md)** for the full security model, Caddy/Nginx TLS configs, Docker Compose, `systemd`, online backups, and attachment garbage collection.
+The CLI also supports `add`, `list`, `inbox` and `done`. Set `FERN_DATA_DIR` to an empty directory for an isolated development profile.
 
----
+[Architecture](./docs/architecture.md) · [Contributing](./CONTRIBUTING.md) · [Contributor agreement](./CLA.md) · [Security](./SECURITY.md)
 
-## 🧼 Clean-Room Implementation
+### License and credits
 
-Fern is an independent project. Its layout and interaction patterns were recreated by observing the publicly available TickTick app as an ordinary user. TickTick's source code, binaries, network traffic, and assets were never inspected, decompiled, or copied.
+Fern and `fern-server` are licensed under [AGPL-3.0-or-later](./LICENSE). The [plugin SDK](./sdk/fern-sdk) uses the [MIT license](./sdk/fern-sdk/LICENSE). Fern Cloud is a separate, optional hosted service.
 
-Everything in this repository is original or permissively sourced:
-- Application & sync server code written from scratch in Rust.
-- Icons from [Lucide](https://lucide.dev) (ISC).
-- Fonts from [IBM Plex](https://github.com/IBM/plex) (SIL OFL 1.1).
-
-Fern is not affiliated with, endorsed by, or connected to TickTick or its developers. "TickTick" is a trademark of its owner and is referenced solely to describe Fern's inspiration and interoperability.
-
----
-
-## ⚠️ Important Notes
-
-Fern **0.4** is actively developed and ready for daily desktop use, with a few caveats to keep in mind:
-
-- **Unsigned desktop builds:** Windows SmartScreen and macOS Gatekeeper warn on first launch (see [Download](#2-download-desktop-recommended-for-daily-use) and [docs/code-signing.md](docs/code-signing.md)).
-- **Beta features:** **Things View** and the **Plugins Ecosystem** are marked Beta — APIs and visual details may still evolve.
-- **Desktop & Web first:** No native mobile app yet — use the **[Web App](https://fern.atabits.com/app/)** from any mobile or desktop browser today, with optional zero-knowledge sync via **Fern Cloud** or your own self-hosted `fern-server`.
-- **Optional zero-knowledge sync:** Fern works 100% offline out of the box; sync is always optional and end-to-end encrypted on your device before upload.
-- **Automatic updates:** Desktop builds check GitHub Releases in the background and install on **Restart to Update** (configurable in **Settings → About**; `.deb` packages update through your system package manager).
-- **TickTick parity:** [docs/parity.md](docs/parity.md) tracks detailed parity status. Team/collaborative features (shared lists, assignees) are intentionally out of scope.
-
----
-
-## 🛠️ For Developers
-
-Fern is structured as a modular Cargo workspace so feature crates compile in parallel and core/UI layers stay reusable across desktop and `wasm32`:
-
-```text
-crates/
-  core/            Domain model, SQLite storage & migrations, Quick Add, recurrence, E2EE sync (no GPUI)
-  ui/              Reusable GPUI primitives (with crates/theme, crates/icons, crates/assets)
-  i18n/            Static translation tables (13 locales: EN, RU, ZH_CN, ZH_TW, DE, ES, FR, PT_BR, JA, KO, PL, IT, TR)
-  desktop_common/  Shared actions, keymap, text_input, calendar, audio, export, undo, paths
-  desktop_sync/    Sync loop, CalDAV & iCal subscriptions
-  task_ui/         Shared task rows, menus, date pickers, search modal, task details
-  plugins/         Sandboxed QuickJS-NG runtime, manifest & capability enforcement
-  plugin_ui/       Native GPUI renderer for plugin UiNode trees & Settings -> Plugins
-  *_ui/            Independent parallel feature crates:
-                     todo_ui, things_ui, horizons_ui, calendar_ui, focus_ui, habit_ui,
-                     matrix_ui, countdown_ui, life_clock_ui, sticky_ui, summary_ui, settings_ui
-apps/
-  desktop/         Thin native desktop shell (windows, tray, hotkeys, reminders, updater)
-  cli/             fern-cli — lightweight CLI for tasks, search, JSON output, and IPC reload
-  server/          fern-server — self-hosted HTTP sync server (Protocol v3)
-docs/              Architecture, self-hosting guide, plugin SDK guide, and parity notes
-```
-
-```bash
-cargo test --workspace --locked                              # run full test suite
-cargo clippy --workspace --all-targets --locked -- -D warnings
-script/package <target>                                      # build release packages into dist/
-```
-
-- Read [CONTRIBUTING.md](CONTRIBUTING.md), [docs/architecture.md](docs/architecture.md), and [AGENTS.md](AGENTS.md) before contributing.
-- All pull requests require agreement with the [Contributor License Agreement (CLA)](CLA.md).
-- Report security issues privately — see [SECURITY.md](SECURITY.md).
-- Code, comments, docs, and commit messages are in English.
-- UI strings live in `crates/i18n/src/` — add any new locale or string across all `Strings` tables.
-- Building an extension? Check out [docs/plugins/README.md](docs/plugins/README.md) and the `@fern/sdk` TypeScript/JSX workflow.
+Fern is an independent implementation inspired by TickTick. There is no affiliation with TickTick. Fern uses [Lucide icons](./assets/icons/LICENSE) and [IBM Plex fonts](./assets/fonts/OFL.txt).
 
 Thanks to [HeliusHao](https://github.com/HeliusHao) for contributing the Simplified Chinese translation in [PR #5](https://github.com/atabits/fern/pull/5).
 
----
-
-## 📄 License & Governance
-
-Copyright © Amin Atabiev and contributors.
-
-- **Fern Desktop, `fern-server`, and all crates in this repository** are free software licensed under the [GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`). If you distribute a modified version or operate one as a network service, you must make its complete corresponding source code available under the same license.
-- **The plugin SDK (`sdk/fern-sdk`, `@fern/sdk`)** is licensed under the [MIT License](sdk/fern-sdk/LICENSE) so plugin authors can build and distribute plugins under any compatible license.
-- **Fern Cloud** (the optional hosted multi-tenant sync service at `fern.atabits.com`) is a separate private service operated by the copyright holder to sustain development. Fern never requires Fern Cloud and works 100% locally offline or with the open-source `fern-server`.
-- **Contributions** to this repository require agreement with [CLA.md](CLA.md) so the maintainer can legally sustain the project, publish to platform app stores, and operate Fern Cloud while keeping Fern open source under AGPL-3.0-or-later.
-
-Third-party components:
-- [GPUI](https://github.com/zed-industries/zed): Apache-2.0 (`crates/desktop_common/src/text_input/` started from GPUI's `examples/input.rs`).
-- [QuickJS-NG](https://github.com/quickjs-ng/quickjs) (`rquickjs`): MIT.
-- Icons from [Lucide](https://lucide.dev): ISC (`assets/icons/LICENSE`).
-- [IBM Plex Sans & IBM Plex Serif](https://github.com/IBM/plex): SIL Open Font License 1.1 (`assets/fonts/OFL.txt`).
-
----
-
-## 💬 Get in Touch
-
-**Built by Amin Atabiev**
-
-- 🌐 Web Preview: [fern.atabits.com](https://fern.atabits.com)
-- 📧 Email: [endlessspring.of@gmail.com](mailto:endlessspring.of@gmail.com)
-- 🐙 GitHub: [@atabits](https://github.com/atabits)
-- 🐞 Bug reports & feature requests: [Issues](https://github.com/atabits/fern/issues) · 💬 [Discussions](https://github.com/atabits/fern/discussions)
-
----
-
-<div align="center">
-
-**⭐️ If you enjoy Fern, give it a star!**
-
-Made with ❤️ and 🦀 Rust
-
-</div>
+<p align="center">
+  <strong>Built by <a href="https://github.com/atabits">Amin Atabiev</a> and contributors</strong><br>
+  <a href="https://fern.atabits.com/">Website</a> &nbsp;·&nbsp;
+  <a href="https://github.com/atabits/fern/releases">Releases</a> &nbsp;·&nbsp;
+  <a href="https://github.com/atabits/fern/issues">Report a bug</a> &nbsp;·&nbsp;
+  <a href="https://github.com/atabits/fern/discussions">Discussions</a>
+</p>

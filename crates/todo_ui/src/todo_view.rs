@@ -669,6 +669,12 @@ impl TodoView {
         !matches!(self.view, View::Summary) && !self.uses_board_layout() && !self.uses_popup_details()
     }
 
+    // Saved filters only contain open tasks. Their side panel follows the remaining rows
+    // both on immediate reload and when a completion animation finishes.
+    fn advance_on_filter_completion(&self) -> bool {
+        matches!(self.view, View::Filter(_)) && self.uses_list_detail_panel()
+    }
+
     fn sync_detail_inset(&mut self, cx: &mut Context<Self>) {
         let top_inset = !self.uses_popup_details();
         self.detail.update(cx, |detail, cx| detail.set_top_inset(top_inset, cx));
@@ -702,7 +708,11 @@ impl TodoView {
         if !self.uses_list_detail_panel() {
             return None;
         }
-        let current_visible = self.visible_task_ids(i18n::t(cx), cx);
+        let mut current_visible = self.visible_task_ids(i18n::t(cx), cx);
+        // Other checks may still be animating rows that have already left the results.
+        if !self.completing.is_empty() {
+            current_visible.retain(|id| !self.completing.contains_key(id) || self.tasks.iter().any(|t| t.id == *id));
+        }
         let id = Self::visible_neighbor(left_id, prev_visible_ids, &current_visible)?;
         self.tasks.iter().find(|t| t.id == id).cloned()
     }
@@ -1000,6 +1010,7 @@ impl TodoView {
                             || !prev_selected_in_view
                             || (task.is_completed()
                                 && !task.is_wont_do()
+                                && !self.advance_on_filter_completion()
                                 && !matches!(self.view, View::Completed)))
                 });
             let selected = match keep_selected {

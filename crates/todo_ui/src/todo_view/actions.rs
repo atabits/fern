@@ -822,7 +822,8 @@ impl TodoView {
                     if removed
                         && this.selected == Some(id)
                         && !this.tasks.iter().any(|t| t.id == id)
-                        && this.store.task(id).ok().flatten().is_none_or(|t| !t.is_completed())
+                        && (this.advance_on_filter_completion()
+                            || this.store.task(id).ok().flatten().is_none_or(|t| !t.is_completed()))
                     {
                         let next = this.fallback_selection_after_leave(id, &prev_visible, cx);
                         this.selected = next.as_ref().map(|t| t.id);

@@ -733,6 +733,95 @@ fn assert_list_selection(view: &Entity<TodoView>, expected: Option<Id>, cx: &mut
 }
 
 #[gpui::test]
+fn saved_filter_completion_moves_selection_and_details_in_display_order(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let filter = fern_core::SmartFilter {
+        name: "Medium".into(),
+        rules: fern_core::FilterRules {
+            conditions: vec![fern_core::Condition::new(fern_core::ConditionValue::Priority(vec![Priority::Medium]))],
+            ..Default::default()
+        },
+        ..fern_core::SmartFilter::new()
+    };
+    store.save_filter(&filter).unwrap();
+    for title in ["One", "Two", "Three", "Four"] {
+        let task = store.add_task(title).unwrap();
+        store.set_priority(task.id, Priority::Medium).unwrap();
+    }
+    store.add_task("Outside filter").unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.simulate_resize(gpui::size(px(1343.), px(883.)));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.select_view(View::Filter(filter.id), window, cx)));
+    cx.run_until_parked();
+    let order = cx.update(|_, cx| view.read(cx).visible_task_ids(i18n::t(cx), cx));
+    let [first, second, third, fourth] = <[Id; 4]>::try_from(order).unwrap();
+    cx.update(|_, cx| assert_eq!(view.read(cx).selected, Some(first)));
+
+    // Click the checkbox in the detail header. Keep the row until the check settles.
+    let header = cx.debug_bounds("task-detail-header").unwrap();
+    cx.simulate_click(point(header.left() + px(27.), header.center().y), Modifiers::default());
+    assert!(store.task(first).unwrap().unwrap().is_completed());
+    cx.update(|_, cx| assert_eq!(view.read(cx).selected, Some(first)));
+    cx.executor().advance_clock(crate::completion_mark::SETTLE_DURATION);
+    cx.run_until_parked();
+    assert_list_selection(&view, Some(second), cx);
+    assert!(cx.debug_bounds("task-detail-completed-bar").is_none());
+
+    // With animations disabled the same transition happens directly during reload.
+    cx.update(|_, cx| view.update(cx, |v, cx| {
+        cx.set_reduce_motion(true);
+        v.select(third, cx);
+    }));
+    cx.run_until_parked();
+    let title = cx.debug_bounds(format!("task-title-{third}").leak()).unwrap();
+    cx.simulate_click(point(title.left() - px(18.), title.center().y), Modifiers::default());
+    assert_list_selection(&view, Some(fourth), cx);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.toggle(fourth, true, cx)));
+    cx.run_until_parked();
+    assert_list_selection(&view, Some(second), cx);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.toggle(second, true, cx)));
+    cx.run_until_parked();
+    assert_list_selection(&view, None, cx);
+}
+
+#[gpui::test]
+fn saved_filter_skips_other_rows_still_animating_completion(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let filter = fern_core::SmartFilter { name: "Open".into(), ..fern_core::SmartFilter::new() };
+    store.save_filter(&filter).unwrap();
+    for title in ["One", "Two", "Three"] {
+        store.add_task(title).unwrap();
+    }
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store, window, cx);
+        view.set_view(View::Filter(filter.id), cx);
+        view
+    });
+    let order = cx.update(|_, cx| view.read(cx).visible_task_ids(i18n::t(cx), cx));
+    let [first, second, third] = <[Id; 3]>::try_from(order).unwrap();
+    cx.update(|_, cx| view.update(cx, |v, cx| v.toggle(first, true, cx)));
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(100));
+    cx.update(|_, cx| view.update(cx, |v, cx| v.toggle(second, true, cx)));
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(180));
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(view.read(cx).completing.contains_key(&second)));
+    assert_list_selection(&view, Some(third), cx);
+    cx.executor().advance_clock(crate::completion_mark::SETTLE_DURATION);
+    cx.run_until_parked();
+    assert_list_selection(&view, Some(third), cx);
+}
+
+#[gpui::test]
 fn folding_completed_dates_moves_only_a_hidden_selection(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     let today = store.add_task("Today").unwrap();
@@ -973,6 +1062,29 @@ fn kanban_keeps_pinned_completed_and_subtasks_inside_their_own_columns(cx: &mut 
         assert_eq!(high.open_cards[0].1.len(), 1, "Low-priority subtask stays inside High-priority root card");
         assert!(!cols.iter().any(|c| c.title == "Low"), "subtask does not split into its own Low column");
     });
+}
+
+#[gpui::test]
+fn tags_heading_centers_the_chevron_on_the_label(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    store.add_tag("work", None, None).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store, window, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(960.)));
+    let heading = cx.debug_bounds("tags-heading").unwrap();
+    cx.simulate_mouse_move(heading.center(), None, Modifiers::default());
+    for collapsed in [false, true] {
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).tags_collapsed, collapsed));
+        let arrow = cx.debug_bounds("tags-fold").unwrap();
+        let label = cx.debug_bounds("tags-label").unwrap();
+        assert!((arrow.center().y - label.center().y).abs() <= px(0.5), "{arrow:?} vs {label:?}");
+        assert!(arrow.right() <= label.left());
+        cx.simulate_click(arrow.center(), Modifiers::default());
+    }
 }
 
 #[gpui::test]

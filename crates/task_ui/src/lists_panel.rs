@@ -822,10 +822,10 @@ pub fn render(
                     .child(hover(
                         div()
                             .id("tags-fold")
+                            .debug_selector(|| "tags-fold".into())
                             .group("tags-fold")
                             .absolute()
                             .left(px(-4.))
-                            .top(px(7.))
                             .child(
                                 Icon::new(if tags_collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
                                     .size(IconSize::XSmall)
@@ -833,7 +833,12 @@ pub fn render(
                                     .group_hover_color("tags-fold", colors.list_text),
                             ),
                     ))
-                    .child(div().flex_1().child(Label::new(strings.tags).size(LabelSize::Small).color(colors.list_text_muted)))
+                    .child(
+                        div()
+                            .debug_selector(|| "tags-label".into())
+                            .flex_1()
+                            .child(Label::new(strings.tags).size(LabelSize::Small).color(colors.list_text_muted)),
+                    )
                     .child(hover(
                         div()
                             .id("tags-menu")

@@ -221,7 +221,7 @@ pub(in super::super) fn init_macos_notifications() {
                 };
                 let center = UNUserNotificationCenter::currentNotificationCenter();
                 center.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-                let auth_block = RcBlock::new(|_granted: Bool, err: *mut NSError| {
+                let auth_block = RcBlock::new(|granted: Bool, err: *mut NSError| {
                     if !err.is_null() {
                         objc2::rc::autoreleasepool(|_| {
                             // SAFETY: UserNotifications passes a valid NSError pointer when non-null.
@@ -231,10 +231,13 @@ pub(in super::super) fn init_macos_notifications() {
                                 format!("notification authorization failed: {}", err.localizedDescription()),
                             );
                         });
+                    } else if granted.as_bool() {
+                        // The tray may already have set its initial count before authorization.
+                        crate::tray::refresh_dock_badge();
                     }
                 });
                 center.requestAuthorizationWithOptions_completionHandler(
-                    UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+                    UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge,
                     &auth_block,
                 );
                 Backend::Bundled(UnState {

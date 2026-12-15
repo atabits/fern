@@ -9,7 +9,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{AnyThread as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSControlStateValueOff, NSControlStateValueOn,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDidBecomeActiveNotification,
+    NSControlStateValueOff, NSControlStateValueOn,
     NSFloatingWindowLevel, NSImage, NSMenu, NSMenuItem, NSNormalWindowLevel, NSStatusBar,
     NSStatusItem, NSVariableStatusItemLength, NSWindow, NSWindowButton,
     NSWindowDidMiniaturizeNotification,
@@ -91,6 +92,12 @@ define_class!(
             }
         }
 
+        #[unsafe(method(onAppDidBecomeActive:))]
+        fn on_app_did_become_active(&self, _: Option<&NSNotification>) {
+            // Badge permission may have changed in System Settings while Fern was inactive.
+            refresh_dock_badge();
+        }
+
         #[unsafe(method(onWindowDidMiniaturize:))]
         fn on_window_did_miniaturize(&self, _: Option<&NSNotification>) {
             let should_defer = STATE.with(|slot| {
@@ -163,21 +170,34 @@ struct State {
     badge_count: Option<usize>,
 }
 
-fn apply_dock_badge(badge_count: Option<usize>, mtm: MainThreadMarker) {
+fn apply_dock_badge(label: Option<String>, mtm: MainThreadMarker) {
     let app = NSApplication::sharedApplication(mtm);
     let dock_tile = app.dockTile();
-    match super::format_dock_badge(badge_count) {
-        Some(label) => dock_tile.setBadgeLabel(Some(&NSString::from_str(&label))),
-        None => dock_tile.setBadgeLabel(None),
+    let label = label.as_deref().map(NSString::from_str);
+    // AppKit can still cache the label it tried to send before the Dock was ready.
+    if label.is_some() && dock_tile.badgeLabel() == label {
+        dock_tile.setBadgeLabel(None);
     }
+    dock_tile.setBadgeLabel(label.as_deref());
+    dock_tile.display();
 }
 
-fn apply_dock_policy(
-    hide_dock_icon: bool,
-    badge_count: Option<usize>,
-    keep_front: bool,
-    mtm: MainThreadMarker,
-) {
+/// Authorization callbacks can arrive off the main thread. Read the latest state on the
+/// next main-queue turn, after any activation policy change, even if the count is unchanged.
+pub(crate) fn refresh_dock_badge() {
+    DispatchQueue::main().exec_async(|| {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let label = STATE.with_borrow(|slot| {
+            let state = slot.as_ref()?;
+            super::format_dock_badge(state.badge_count, state.hide_dock_icon)
+        });
+        if label.is_some() {
+            apply_dock_badge(label, mtm);
+        }
+    });
+}
+
+fn apply_dock_policy(hide_dock_icon: bool, keep_front: bool, mtm: MainThreadMarker) {
     let app = NSApplication::sharedApplication(mtm);
     let policy = if hide_dock_icon {
         NSApplicationActivationPolicy::Accessory
@@ -185,7 +205,11 @@ fn apply_dock_policy(
         NSApplicationActivationPolicy::Regular
     };
     let _ = app.setActivationPolicy(policy);
-    apply_dock_badge(if hide_dock_icon { None } else { badge_count }, mtm);
+    if hide_dock_icon {
+        apply_dock_badge(None, mtm);
+    } else {
+        refresh_dock_badge();
+    }
     if keep_front {
         #[allow(deprecated)]
         app.activateIgnoringOtherApps(true);
@@ -323,10 +347,17 @@ pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
 
     let target_obj: &AnyObject = &target;
     let window_obj: &AnyObject = &ns_window;
-    // SAFETY: `target` implements `onWindowDidMiniaturize:` and is unregistered in
-    // `prepare_quit()` before dropping.
+    // SAFETY: `target` implements both selectors and is unregistered in `prepare_quit()`
+    // before dropping.
     unsafe {
-        NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+        let center = NSNotificationCenter::defaultCenter();
+        center.addObserver_selector_name_object(
+            target_obj,
+            sel!(onAppDidBecomeActive:),
+            Some(NSApplicationDidBecomeActiveNotification),
+            None,
+        );
+        center.addObserver_selector_name_object(
             target_obj,
             sel!(onWindowDidMiniaturize:),
             Some(NSWindowDidMiniaturizeNotification),
@@ -354,7 +385,7 @@ pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
         sync_minimize_button(&state);
     }
     if state.hide_dock_icon {
-        apply_dock_policy(true, None, false, mtm);
+        apply_dock_policy(true, false, mtm);
     }
 
     STATE.with(|slot| {
@@ -392,7 +423,7 @@ pub(super) fn set_hide_dock_icon(hide: bool) {
             return;
         }
         state.hide_dock_icon = hide;
-        apply_dock_policy(hide, state.badge_count, true, mtm);
+        apply_dock_policy(hide, true, mtm);
     });
 }
 
@@ -406,7 +437,7 @@ pub(super) fn set_badge_count(count: Option<usize>) {
         }
         state.badge_count = count;
         sync_status_title(state, mtm);
-        apply_dock_badge(if state.hide_dock_icon { None } else { count }, mtm);
+        apply_dock_badge(super::format_dock_badge(count, state.hide_dock_icon), mtm);
     });
 }
 

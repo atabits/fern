@@ -25,6 +25,8 @@ mod windows;
 use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::refresh_dock_badge;
 #[cfg(windows)]
 use windows as platform;
 
@@ -106,10 +108,10 @@ pub(super) fn format_status_title(focus_title: &str, badge_count: Option<usize>)
     }
 }
 
-/// Formats the macOS Dock tile badge label (`None` hides the badge when disabled or zero).
+/// Hiding the Dock icon must not discard the count used by the menu bar.
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-pub(super) fn format_dock_badge(badge_count: Option<usize>) -> Option<String> {
-    badge_count.filter(|&n| n > 0).map(|n| n.to_string())
+pub(super) fn format_dock_badge(badge_count: Option<usize>, hide_dock_icon: bool) -> Option<String> {
+    badge_count.filter(|&n| !hide_dock_icon && n > 0).map(|n| n.to_string())
 }
 
 #[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
@@ -375,9 +377,10 @@ mod tests {
         assert_eq!(format_status_title("24:59", Some(3)), " 24:59");
         assert_eq!(format_status_title("12:00 (Paused)", None), " 12:00 (Paused)");
 
-        assert_eq!(format_dock_badge(None), None);
-        assert_eq!(format_dock_badge(Some(0)), None);
-        assert_eq!(format_dock_badge(Some(12)), Some("12".to_owned()));
+        assert_eq!(format_dock_badge(None, false), None);
+        assert_eq!(format_dock_badge(Some(0), false), None);
+        assert_eq!(format_dock_badge(Some(12), false), Some("12".to_owned()));
+        assert_eq!(format_dock_badge(Some(12), true), None);
     }
 
     #[gpui::test]

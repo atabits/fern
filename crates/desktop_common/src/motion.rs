@@ -77,6 +77,8 @@ fn platform_reduced() -> bool {
 
 #[cfg(target_os = "linux")]
 pub fn refresh(cx: &mut App) {
+    use gpui::AppContext as _;
+
     // Desktop settings tools can block waiting on D-Bus. Coalesce activation changes.
     struct Pending;
     impl Global for Pending {}

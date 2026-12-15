@@ -34,6 +34,10 @@ pub(super) struct BoardCol {
 }
 
 impl BoardCol {
+    pub(super) fn is_completed_column(&self) -> bool {
+        self.drop == Some(DropTarget::Complete)
+    }
+
     pub(super) fn open_count(&self) -> usize {
         self.pinned_cards.len() + self.open_cards.len()
     }
@@ -712,6 +716,13 @@ impl TodoView {
         self.start_rename_section(section, window, cx);
     }
 
+    pub(super) fn toggle_kanban_subsection(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.kanban.folded_sub.remove(key) {
+            self.kanban.folded_sub.insert(key.to_owned());
+        }
+        cx.notify();
+    }
+
     pub(super) fn render_kanban_board(
         &mut self,
         tag_colors: &HashMap<String, Hsla>,
@@ -838,10 +849,7 @@ impl TodoView {
                 }))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    if !this.kanban.folded_sub.remove(&fold_key) {
-                        this.kanban.folded_sub.insert(fold_key.clone());
-                    }
-                    cx.notify();
+                    this.toggle_kanban_subsection(&fold_key, cx);
                 }))
                 .child(chevron(folded).color(Color::Muted))
                 .when(pin_icon, |el| {
@@ -868,10 +876,8 @@ impl TodoView {
             {
                 rendered_cols.push(render_new_sec_input(input, cx));
             }
-            let open_count = col.open_count();
             let has_cards = col.total_count() > 0;
             let col_key = &col.key;
-            let drop_for_header = col.drop.clone();
             let drop_for_cards = col.drop.clone();
             let section_id = match col.drop {
                 Some(DropTarget::Section { section: Some(id), .. }) => Some(id),
@@ -1012,18 +1018,21 @@ impl TodoView {
                 if !completed_cards.is_empty() {
                     let completed_key = format!("{col_key}:completed");
                     let completed_folded = self.kanban.folded_sub.contains(&completed_key);
-                    col_items.push(render_sub_header(
-                        format!("kanban-sub-completed-{i}"),
-                        completed_key,
-                        completed_folded,
-                        false,
-                        strings.group_completed,
-                        completed_cards.len(),
-                        KanbanSub::Completed,
-                        if open_count > 0 { px(6.) } else { px(0.) },
-                        drop_for_cards.clone(),
-                        cx,
-                    ));
+                    // The workflow column already shows the count and fold control in its header.
+                    if !col.is_completed_column() {
+                        col_items.push(render_sub_header(
+                            format!("kanban-sub-completed-{i}"),
+                            completed_key,
+                            completed_folded,
+                            false,
+                            strings.group_completed,
+                            completed_cards.len(),
+                            KanbanSub::Completed,
+                            if col.open_count() > 0 { px(6.) } else { px(0.) },
+                            drop_for_cards.clone(),
+                            cx,
+                        ));
+                    }
                     if !completed_folded {
                         let rows = self.kanban_visible_rows(completed_cards);
                         push_sub_rows(
@@ -1103,16 +1112,7 @@ impl TodoView {
                         .absolute()
                         .size_full(),
                     )
-                    .child(self.render_column_header(
-                        i,
-                        col_key,
-                        display_title,
-                        open_count,
-                        drop_for_header,
-                        col.subproject.as_ref(),
-                        strings,
-                        cx,
-                    ))
+                    .child(self.render_column_header(i, col, display_title, strings, cx))
                     .children(add_input.map(|input| {
                         let focused = input.focus_handle(cx).is_focused(window);
                         let input_focus = input.focus_handle(cx);

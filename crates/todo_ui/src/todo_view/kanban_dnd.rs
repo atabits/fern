@@ -2,27 +2,25 @@ use super::*;
 use super::kanban::KanbanSub;
 
 impl TodoView {
-    /// A column's header, as the original's: the name and count, then "+" and, for a section,
-    /// "…" with Rename, Add Section to Left / Right, Move to › and Delete.
-    #[allow(clippy::too_many_arguments)]
+    /// Workflow's Completed header doubles as the fold control for its cards.
+    /// Other columns count open cards and show completed cards in a separate group.
     pub(super) fn render_column_header(
         &self,
         column: usize,
-        col_key: &str,
+        col: &kanban::BoardCol,
         title: String,
-        count: usize,
-        target: Option<DropTarget>,
-        subproject: Option<&kanban::SubprojectColMeta>,
         strings: &'static Strings,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let overdue = target.is_none() && title == strings.group_overdue && count > 0;
-        let section = match target {
+        let completed_column = col.is_completed_column();
+        let count = if completed_column { col.completed_cards.len() } else { col.open_count() };
+        let overdue = col.drop.is_none() && title == strings.group_overdue && count > 0;
+        let section = match col.drop {
             Some(DropTarget::Section { section: Some(id), .. }) => Some(id),
             _ => None,
         };
-        let subproject_info = subproject.and_then(|meta| {
+        let subproject_info = col.subproject.as_ref().and_then(|meta| {
             let list = self.lists.iter().find(|l| l.id == meta.id)?;
             let progress = self
                 .project_progress
@@ -42,6 +40,7 @@ impl TodoView {
         let drag_title: SharedString = title.clone().into();
         h_flex()
             .id(SharedString::from(format!("kanban-header-{column}")))
+            .debug_selector(move || format!("kanban-header-{column}-count-{count}"))
             .h(px(38.))
             .pt(px(12.))
             .pb(px(6.))
@@ -180,8 +179,19 @@ impl TodoView {
                         }),
                 )
             })
-            .when_some(target.filter(|t| !matches!(t, DropTarget::Complete) && !self.kanban.quick_add && !self.is_current_view_archived_list()), |el, target| {
-                let col_key = col_key.to_owned();
+            .when(completed_column && count > 0, |el| {
+                let key = format!("{}:completed", col.key);
+                let folded = self.kanban.folded_sub.contains(&key);
+                el.cursor_pointer()
+                    .child(chevron(folded).color(Color::Muted))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_kanban_subsection(&key, cx);
+                    }))
+            })
+            .when_some(col.drop.as_ref().filter(|_| !completed_column && !self.kanban.quick_add && !self.is_current_view_archived_list()), |el, target| {
+                let col_key = col.key.clone();
+                let target = target.clone();
                 el.child(
                     div()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

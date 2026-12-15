@@ -1016,10 +1016,11 @@ fn kanban_keeps_pinned_completed_and_subtasks_inside_their_own_columns(cx: &mut 
         assert!(cols[0].completed_cards.is_empty());
 
         assert_eq!(cols[1].title, "Review");
-        assert_eq!(cols[1].open_count(), 0, "header count counts only open tasks");
+        assert_eq!(cols[1].open_count(), 0);
         assert_eq!(cols[1].completed_cards.len(), 1, "completed task stays inside its own section column");
         assert_eq!(cols[1].completed_cards[0].0.id, t_done.id);
     });
+    assert!(cx.debug_bounds("kanban-header-1-count-0").is_some(), "section headers count only open cards");
 
     // Switching back to List view renders "Not Sectioned" at most once (never duplicated).
     cx.update(|_, cx| view.update(cx, |view, cx| view.set_layout(false, false, cx)));
@@ -1062,6 +1063,59 @@ fn kanban_keeps_pinned_completed_and_subtasks_inside_their_own_columns(cx: &mut 
         assert_eq!(high.open_cards[0].1.len(), 1, "Low-priority subtask stays inside High-priority root card");
         assert!(!cols.iter().any(|c| c.title == "Low"), "subtask does not split into its own Low column");
     });
+}
+
+#[gpui::test]
+fn workflow_completed_header_counts_and_folds_cards_without_a_second_heading(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let open = store.add_task("Open").unwrap();
+    let first = store.add_task("Team planning").unwrap();
+    let second = store.add_task("Send the invoice").unwrap();
+    let child = store.add_task("Agenda").unwrap();
+    store.link_parent(child.id, first.id).unwrap();
+    for task in [&child, &first, &second] {
+        store.set_completed(task.id, true).unwrap();
+    }
+
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store, window, cx);
+        view.set_view(View::Inbox, cx);
+        view.set_layout(true, false, cx);
+        view.toggle_kanban_workflow(cx);
+        view
+    });
+    cx.simulate_resize(gpui::size(px(1400.), px(800.)));
+    cx.run_until_parked();
+
+    let header = cx.debug_bounds("kanban-header-2-count-2").expect("two completed cards, excluding subtasks");
+    let [open_card, first_card, second_card] = [open.id, first.id, second.id]
+        .map(|id| -> &'static str { format!("kanban-card-{id}").leak() });
+    let open_top = cx.debug_bounds(open_card).unwrap().top();
+    let first_top = cx.debug_bounds(first_card).unwrap().top();
+    let second_top = cx.debug_bounds(second_card).unwrap().top();
+    assert_eq!(first_top.min(second_top), open_top, "no extra Completed row above the cards");
+
+    cx.simulate_click(header.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("kanban-header-2-count-2").is_some());
+    assert!(cx.debug_bounds(first_card).is_none());
+    cx.update(|_, cx| assert_eq!(view.read(cx).visible_task_ids(i18n::t(cx), cx), vec![open.id]));
+    cx.simulate_click(header.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(first_card).is_some());
+
+    cx.update(|_, cx| view.update(cx, |v, cx| v.drop_on_column(second.id, DropTarget::Todo, cx)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("kanban-header-0-count-2").is_some());
+    assert!(cx.debug_bounds("kanban-header-2-count-1").is_some());
+    cx.update(|_, cx| view.update(cx, |v, cx| v.toggle_view_flag("show_completed", true, cx)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("kanban-header-2-count-0").is_some());
+    assert!(cx.debug_bounds(first_card).is_none());
 }
 
 #[gpui::test]

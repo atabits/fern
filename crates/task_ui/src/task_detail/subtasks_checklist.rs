@@ -268,7 +268,7 @@ impl TaskDetail {
                     .rounded_full()
                     .overflow_hidden()
                     .bg(sticky.map_or(theme.colors().border_variant, |t| t.border))
-                    .child(div().h_full().w(gpui::relative(ratio)).rounded_full().bg(sticky.map_or(theme.colors().accent, |t| t.accent))),
+                    .child(ui::motion::Bar::horizontal(ratio, sticky.map_or(theme.colors().accent, |t| t.accent))),
             )
             .child(
                 Label::new(format!("{done}/{total}"))

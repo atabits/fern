@@ -68,6 +68,7 @@ impl TodoView {
     pub(super) fn render_kanban_row(
         &self,
         column: usize,
+        index: usize,
         row: &KanbanVisibleRow,
         tag_colors: &HashMap<String, Hsla>,
         column_tint: Option<Hsla>,
@@ -508,10 +509,11 @@ impl TodoView {
                         cx.notify();
                     })
                     .ok();
-                    cx.new(|_| dragged.clone())
+                    cx.new(|_| dragged.preview(cursor_offset))
                 })
             })
-            .when(is_being_dragged, |el| el.opacity(0.45))
+            .when(is_being_dragged, |el| el.opacity(0.38).rounded(px(10.)).border_1().border_color(accent))
+            .when(drop_indicator.as_ref().is_some_and(|p| p.new_parent == Some(id)), |el| el.bg(accent.opacity(0.12)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if cx.has_active_drag()
                     || this.title_edit.as_ref().is_some_and(|(editing, _, _)| *editing == id)
@@ -546,7 +548,9 @@ impl TodoView {
                 .absolute()
                 .size_full(),
             )
-            .child(inner)
+            .child(ui::motion::reflow("card-position", index as u64,
+                ui::motion::nudge("card-space", inner, 0.,
+                    drop_indicator.as_ref().map_or(0., |p| if p.after { -3. } else { 3. }))))
             .when_some(drop_indicator, |el, plan| {
                 el.child(Self::render_drop_indicator(&plan, KANBAN_GUTTER, accent, theme.colors().background))
             })
@@ -618,15 +622,7 @@ impl TodoView {
                             .child(Label::new(progress_text).size(LabelSize::Small).color(Color::Muted)),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let result = if has_goal {
-                            this.store.step_checkin(id, today).map(|_| ())
-                        } else {
-                            this.store.toggle_checkin(id, today).map(|_| ())
-                        };
-                        this.check(result);
-                        desktop_common::data_version::data_changed(cx.entity_id(), cx);
-                        this.reload_today_habits(cx);
-                        cx.notify();
+                        this.step_today_habit(id, today, has_goal, checked, cx);
                     }))
                     .on_mouse_down(
                         gpui::MouseButton::Right,
@@ -659,7 +655,7 @@ impl TodoView {
                         .pr(card_px)
                         .gap_1()
                         .child(Label::new(strings.section_habits).weight(FontWeight::SEMIBOLD))
-                        .child(Label::new(count.to_string()).size(LabelSize::Small).color(Color::Muted)),
+                        .child(ui::motion::Counter::new("item-count", count).size(LabelSize::Small).color(Color::Muted)),
                 )
                 .child(
                     v_scroll(

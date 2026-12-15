@@ -148,6 +148,12 @@ impl HorizonsView {
                 self.push_undo(UndoEntry::Single(action));
             }
             self.reload(cx);
+            if done && let Some(h @ fern_core::Horizon::Month { .. }) = task.horizon
+                && !self.tasks.iter().any(|t| !t.is_closed() && !t.is_deleted() && t.horizon == Some(h))
+            {
+                use desktop_common::celebration::{Milestone, celebrate};
+                celebrate(Milestone::Month, cx);
+            }
         }
     }
 
@@ -322,6 +328,7 @@ impl HorizonsView {
             }
         }
         if changed {
+            self.landed = Some((target, cx.background_executor().now()));
             data_changed(cx.entity_id(), cx);
             self.reload(cx);
         }

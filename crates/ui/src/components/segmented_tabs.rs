@@ -93,6 +93,8 @@ impl RenderOnce for SegmentedTabs {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = cx.theme().colors();
         let full_width = self.full_width;
+        let selection = crate::motion::Indicator::default();
+        let key = self.tabs.first().map(|tab| (tab.id.clone(), "selection"));
 
         crate::h_flex()
             .when(full_width, |el| el.w_full())
@@ -103,6 +105,10 @@ impl RenderOnce for SegmentedTabs {
             .bg(colors.surface_background)
             .border_1()
             .border_color(colors.border_variant)
+            .relative()
+            .when_some(key, |el, id| el.child(selection.background(
+                id.into(), colors.elevated_surface_background, Some(colors.border_variant), px(6.),
+            )))
             .children(self.tabs.into_iter().map(|tab| {
                 let icon_color = if tab.selected {
                     Color::Accent
@@ -128,16 +134,9 @@ impl RenderOnce for SegmentedTabs {
                     .text_size(LabelSize::Small.pixels())
                     .text_color(text_color)
                     .whitespace_nowrap()
-                    .when(tab.selected, |el| {
-                        el.bg(colors.elevated_surface_background)
-                            .border_color(colors.border_variant)
-                            .shadow_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                    })
-                    .when(!tab.selected, |el| {
-                        el.bg(gpui::transparent_black())
-                            .border_color(gpui::transparent_black())
-                    })
+                    .border_color(gpui::transparent_black())
+                    .relative()
+                    .when(tab.selected, |el| el.font_weight(FontWeight::MEDIUM).child(selection.marker()))
                     .when(tab.disabled, |el| el.opacity(0.4).cursor_default())
                     .when(!tab.disabled, |el| {
                         el.cursor_pointer()
@@ -149,7 +148,7 @@ impl RenderOnce for SegmentedTabs {
                     .when_some(tab.icon, |el, icon| {
                         el.child(Icon::new(icon).size(IconSize::XSmall).color(icon_color))
                     })
-                    .child(LabelText::new(tab.label))
+                    .child(gpui::div().min_w_0().truncate().child(LabelText::new(tab.label)))
             }))
     }
 }

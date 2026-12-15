@@ -136,7 +136,7 @@ impl Disableable for Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let colors = theme.colors();
         let error = theme.status().error;
@@ -159,8 +159,19 @@ impl RenderOnce for Button {
             label = label.weight(weight);
         }
 
+        let feedback = crate::motion::Feedback::new(self.id.clone(), window, cx);
+        let (base, hover, border) = match self.variant {
+            ButtonVariant::Primary => (colors.accent, colors.accent.opacity(0.88), None),
+            ButtonVariant::Secondary => (colors.surface_background, colors.element_hover, Some(colors.border)),
+            ButtonVariant::Destructive => (error, error.opacity(0.88), None),
+            ButtonVariant::Ghost => (colors.ghost_element_hover.opacity(0.), colors.ghost_element_hover, None),
+        };
+        let face = feedback.surface(base, if self.disabled { base } else { hover }, border);
+        let scale = 1. - 0.06 * feedback.press;
         crate::h_flex()
             .id(self.id)
+            .relative()
+            .child(face)
             .when(self.full_width, |el| el.w_full())
             .when(!self.full_width, |el| el.flex_none())
             .h(self.size.height())
@@ -169,30 +180,15 @@ impl RenderOnce for Button {
             .justify_center()
             .rounded(px(6.))
             .whitespace_nowrap()
-            .map(|el| match self.variant {
-                ButtonVariant::Primary => el.bg(colors.accent).when(!self.disabled, |el| {
-                    el.hover(|s| s.bg(colors.accent.opacity(0.88)))
-                }),
-                ButtonVariant::Secondary => el
-                    .bg(colors.surface_background)
-                    .border_1()
-                    .border_color(colors.border)
-                    .when(!self.disabled, |el| el.hover(|s| s.bg(colors.element_hover))),
-                ButtonVariant::Destructive => el.bg(error).when(!self.disabled, |el| {
-                    el.hover(|s| s.bg(error.opacity(0.88)))
-                }),
-                ButtonVariant::Ghost => el.when(!self.disabled, |el| {
-                    el.hover(|s| s.bg(colors.ghost_element_hover))
-                }),
-            })
+            .when(self.variant == ButtonVariant::Secondary, |el| el.px(self.size.padding_x() + px(1.)))
             .when(self.disabled, |el| el.opacity(0.4).cursor_default())
             .when(!self.disabled, |el| {
-                el.cursor_pointer()
+                feedback.bind(el).cursor_pointer()
                     .when_some(self.on_click, |el, handler| el.on_click(handler))
             })
             .when_some(self.tooltip, |el, tooltip| el.tooltip(tooltip))
             .when_some(self.icon, |el, icon| {
-                el.child(Icon::new(icon).size(self.size.icon_size()).color(icon_color))
+                el.child(Icon::new(icon).scale(scale).size(self.size.icon_size()).color(icon_color))
             })
             .child(label)
     }

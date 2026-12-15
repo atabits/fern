@@ -16,6 +16,41 @@ use super::{
     CalendarView, EventBar,
 };
 
+/// One lightweight hitbox per visible day, independent of the number of grid lines.
+/// Moving within the same hour does not schedule another render.
+fn hour_guide(accent: gpui::Hsla) -> impl IntoElement {
+    gpui::canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |bounds, hitbox, window, cx| {
+            let at = move |y: Pixels| {
+                let offset = f32::from(y - bounds.top()) - week_axis::FOLDED_HEIGHT;
+                let slot = (offset / week_axis::HOUR_HEIGHT).floor();
+                (slot >= 0. && slot < (week_axis::LAST_HOUR - week_axis::FIRST_HOUR) as f32)
+                    .then_some(slot as u32)
+            };
+            let now = hitbox.is_hovered(window).then(|| at(window.mouse_position().y)).flatten();
+            let owner = window.current_view();
+            window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase.capture() && hitbox.is_hovered(window).then(|| at(ev.position.y)).flatten() != now {
+                    cx.notify(owner);
+                }
+            });
+            let transition = ui::motion::change("hour", now, ui::motion::MICRO, window, cx);
+            let mut draw = |slot: u32, opacity| {
+                let y = week_axis::FOLDED_HEIGHT + slot as f32 * week_axis::HOUR_HEIGHT;
+                let frame = gpui::Bounds::new(
+                    bounds.origin + gpui::point(px(0.), px(y)),
+                    gpui::size(bounds.size.width, px(week_axis::HOUR_HEIGHT)),
+                );
+                window.paint_quad(gpui::fill(frame, accent.opacity(0.055 * opacity)));
+            };
+            let t = transition.map_or(1., |(_, phase)| ui::motion::ease(phase));
+            if let Some((Some(old), _)) = transition { draw(old, 1. - t); }
+            if let Some(current) = now { draw(current, t); }
+        },
+    ).absolute().inset_0()
+}
+
 pub(super) fn dual_tz_reference_day(
     week: &[NaiveDate],
     selected_day: Option<NaiveDate>,
@@ -164,7 +199,7 @@ impl TimedResize {
 }
 
 impl CalendarView {
-    pub(super) fn render_week(&self, today: NaiveDate, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_week(&self, today: NaiveDate, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
         let week = self.shown_days(cx);
@@ -542,13 +577,31 @@ impl CalendarView {
                 .map(|(item, placement)| {
                     let left_pct = placement.lane as f32 / placement.lane_count as f32;
                     let width_pct = 1.0 / placement.lane_count as f32;
-                    let pad_left = if placement.lane == 0 { px(2.) } else { px(1.) };
-                    let pad_right = if placement.lane + 1 == placement.lane_count { px(2.) } else { px(1.) };
+                    let key = match &item {
+                        TimedColumnItem::Task { task, .. } => format!("t-{}-{date}", task.id),
+                        TimedColumnItem::Event { event, .. } => {
+                            format!("e-{}-{}-{}-{date}", event.subscription_id, event.key, event.start)
+                        }
+                    };
+                    let left_gap = if placement.lane == 0 { 2. } else { 1. };
+                    let right_gap = if placement.lane + 1 == placement.lane_count { 2. } else { 1. };
+                    let [left_pct, width_pct, left_gap, right_gap] = ui::motion::values(
+                        SharedString::from(format!("lane-{key}")),
+                        [left_pct, width_pct, left_gap, right_gap], ui::motion::NORMAL, window, cx,
+                    );
+                    let (pad_left, pad_right) = (px(left_gap), px(right_gap));
                     match item {
                         TimedColumnItem::Task { task: t, orig_from, orig_to, top, height } => {
                             let id = t.id;
                             let end_date = t.end_date;
                             let (can_resize_start, can_resize_end) = task_timed_resize_edges(t, date);
+                            // A grabbed edge tracks snapped pointer time with no lag. Keep its
+                            // last preview in the track so Esc or a failed save can glide back.
+                            let resizing = self.timed_resize.as_ref().is_some_and(|r| r.id == id && r.date == date);
+                            let duration = if resizing { std::time::Duration::ZERO } else { ui::motion::NORMAL };
+                            let [top, height] = ui::motion::values(
+                                SharedString::from(format!("slot-{key}")), [top, height], duration, window, cx,
+                            );
                             div()
                                 .absolute()
                                 .top(px(top))
@@ -684,6 +737,7 @@ impl CalendarView {
                     .absolute()
                     .inset_0(),
                 )
+                .when(!cx.has_active_drag() && self.timed_resize.is_none(), |el| el.child(hour_guide(accent)))
                 .children(hour_lines)
                 .children(timed_blocks)
                 // The original's red line at the current time, with a dot positioned cleanly inside
@@ -697,7 +751,8 @@ impl CalendarView {
                     let y = week_axis::offset(hover_time);
                     let pill_top = (y - 9.).clamp(0., week_axis::total_height() - 18.);
                     let label = calendar::format_time(hover_time, strings, cx);
-                    el.child(div().absolute().top(px(y - 1.)).left(px(5.)).right_0().h(px(2.)).bg(accent))
+                    el.child(ui::motion::appear("drop-guide",
+                        div().absolute().top(px(y - 1.)).left(px(5.)).right_0().h(px(2.)).bg(accent), 0., 0.))
                         .child(div().absolute().top(px(y - 4.)).left(px(1.)).size(px(8.)).rounded_full().bg(accent))
                         .child(
                             div()

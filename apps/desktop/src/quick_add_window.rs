@@ -291,6 +291,11 @@ impl Render for QuickAddWindow {
         let shown_horizon = shown_due.is_none().then_some(self.parsed_horizon).flatten();
         let show_repeat_only = shown_due.is_none() && shown_horizon.is_none() && self.parsed_repeat;
 
+        let entrance = ui::motion::ease(ui::motion::enter("capture", ui::motion::FAST, window, cx));
+        let badges = shown_due.is_some() || shown_horizon.is_some() || self.parsed_repeat
+            || self.parsed_deadline.is_some() || !self.parsed_tags.is_empty() || batch_count > 0;
+        let badge_t = ui::motion::value("capture-tags", f32::from(badges), ui::motion::NORMAL, window, cx);
+        let date_selection = ui::motion::Indicator::default();
         let date_chip = |id: &'static str, label: &'static str, date: NaiveDate, cx: &mut Context<Self>| {
             let active = chip_due == Some(date);
             h_flex()
@@ -300,7 +305,7 @@ impl Render for QuickAddWindow {
                 .px_2()
                 .rounded(px(5.))
                 .cursor_pointer()
-                .when(active, |el| el.bg(theme.colors().accent.opacity(0.15)))
+                .when(active, |el| el.relative().child(date_selection.marker()))
                 .hover(|s| s.bg(theme.colors().ghost_element_hover))
                 .tooltip(Tooltip::text(desktop_common::calendar::format_date(date, strings, cx)))
                 .child(Label::new(label).size(LabelSize::XSmall).color(if active { Color::Accent } else { Color::Muted }))
@@ -333,6 +338,8 @@ impl Render for QuickAddWindow {
 
         let effective_priority = self.parsed_priority.unwrap_or(self.priority);
         let priority_color = task_rows::priority_color(effective_priority, &theme).unwrap_or(theme.colors().icon_muted);
+        let priority_color = ui::motion::color("capture-priority", priority_color, ui::motion::NORMAL, window, cx);
+        let list_color = ui::motion::color("capture-list", list_color, ui::motion::NORMAL, window, cx);
         let priority_tip = match effective_priority {
             Priority::High => strings.priority_high,
             Priority::Medium => strings.priority_medium,
@@ -342,6 +349,7 @@ impl Render for QuickAddWindow {
 
         let root = v_flex()
             .size_full()
+            .opacity(0.5 + 0.5 * entrance)
             .track_focus(&self.focus)
             .on_action(|_: &CloseWindow, window, cx| {
                 window.defer(cx, close);
@@ -362,7 +370,7 @@ impl Render for QuickAddWindow {
                     .h(px(34.))
                     .gap_3()
                     .text_size(px(16.))
-                    .child(Icon::new(IconName::Plus).color(Color::Accent))
+                    .child(Icon::new(IconName::Plus).color(Color::Accent).rotate(-0.2 * (1. - entrance)))
                     .child(
                         div()
                             .flex_1()
@@ -375,7 +383,7 @@ impl Render for QuickAddWindow {
             .child(
                 h_flex()
                     .flex_none()
-                    .h(px(22.))
+                    .h(px(22. * badge_t)).opacity(badge_t)
                     .w_full()
                     .pl(px(28.))
                     .gap_1p5()
@@ -501,6 +509,8 @@ impl Render for QuickAddWindow {
                     .mt_auto()
                     .gap_1p5()
                     .items_center()
+                    .relative()
+                    .child(date_selection.background("capture-date".into(), theme.colors().accent.opacity(0.15), None, px(5.)))
                     .child(date_chip("qa-today", strings.today, today, cx))
                     .child(date_chip("qa-tomorrow", strings.tomorrow, tomorrow, cx))
                     .child(date_chip("qa-next-week", strings.next_week, next_week, cx))

@@ -161,6 +161,7 @@ impl FocusView {
                 .map(|r| (r.task.clone(), r.timer.length_ms));
             self.finish_at(now, true, cx);
             if self.running.is_some() { return; }
+            self.last_finish = Some(cx.background_executor().now());
             desktop_common::sound::play_focus_done(cx);
             if let Some(continuation) = continuation {
                 self.continuation = Some(continuation);
@@ -318,7 +319,13 @@ impl FocusView {
             else { self.cycle.reset(); }
         }
         self.message = None;
+        let before = self.session_summary.stats.today_minutes;
         self.reload(cx);
+        let goal = self.minutes(DAILY_GOAL_SETTING);
+        if goal > 0 && before < goal && self.session_summary.stats.today_minutes >= goal {
+            use desktop_common::celebration::{Milestone, celebrate};
+            celebrate(Milestone::FocusGoal, cx);
+        }
     }
 
     /// A timer of the Pomodoro list: its icon, name, today's minutes and play; its "…" has Edit,

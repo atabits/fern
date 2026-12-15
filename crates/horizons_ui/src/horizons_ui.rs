@@ -130,6 +130,7 @@ pub struct HorizonsView {
     pub(crate) undo_stack: Vec<UndoEntry>,
     pub(crate) redo_stack: Vec<UndoEntry>,
     pub(crate) pending_complete: HashSet<Id>,
+    pub(crate) landed: Option<(ColumnTarget, ui::motion::Instant)>,
     pub(crate) slot_open_counts: [usize; 8],
     pub(crate) column_cache: std::cell::RefCell<CachedColumns>,
     active: bool,
@@ -245,6 +246,7 @@ impl HorizonsView {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             pending_complete: HashSet::new(),
+            landed: None,
             slot_open_counts: [0; 8],
             column_cache: std::cell::RefCell::new(CachedColumns::default()),
             active: initial_active,
@@ -1214,6 +1216,13 @@ impl Render for HorizonsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
         let today = Self::today();
+        if let Some((_, start)) = self.landed {
+            if !cx.reduce_motion() && cx.background_executor().now().saturating_duration_since(start) < ui::motion::FLOURISH {
+                window.request_animation_frame();
+            } else {
+                self.landed = None;
+            }
+        }
 
         div()
             .id("horizons-view")

@@ -73,6 +73,7 @@ mod kanban;
 mod kanban_cards;
 mod kanban_dnd;
 mod layout_settings;
+mod list_motion;
 mod list_render;
 mod menus;
 mod panel_dnd;
@@ -214,6 +215,8 @@ pub struct TodoView {
     tasks: Vec<Task>,
     completing: HashMap<Id, CompletingTask>,
     counts: ViewCounts,
+    completion_changed: bool,
+    completed_day: Option<NaiveDate>,
     lists: Vec<List>,
     tags: Vec<Tag>,
     show_lists: bool,
@@ -233,6 +236,7 @@ pub struct TodoView {
     rows_version: u64,
     cached_rows: RefCell<Option<(RowsCacheKey, Rc<Vec<Row>>)>>,
     synced_list_key: Option<(RowsCacheKey, bool, bool, Option<Id>)>,
+    list_motion: list_motion::ListMotion,
     list_entry_bounds: Rc<RefCell<HashMap<usize, gpui::Bounds<Pixels>>>>,
     list_colors: HashMap<Id, Hsla>,
     archived_list_ids: HashSet<Id>,
@@ -455,6 +459,8 @@ impl TodoView {
             tasks: Vec::new(),
             completing: HashMap::new(),
             counts: ViewCounts::default(),
+            completion_changed: false,
+            completed_day: None,
             lists: Vec::new(),
             tags: Vec::new(),
             show_lists: true,
@@ -475,6 +481,7 @@ impl TodoView {
             rows_version: 0,
             cached_rows: RefCell::new(None),
             synced_list_key: None,
+            list_motion: list_motion::ListMotion::default(),
             list_entry_bounds: Rc::new(RefCell::new(HashMap::new())),
             list_colors: HashMap::new(),
             archived_list_ids: HashSet::new(),
@@ -958,7 +965,21 @@ impl TodoView {
         if self.quick_add.templates_open {
             self.cached_templates = self.store.templates().unwrap_or_default();
         }
+        let completed = std::mem::take(&mut self.completion_changed);
         if let Some(counts) = self.check(self.store.counts_from(&all_tasks, today)) {
+            if !cx.reduce_motion() {
+                use desktop_common::celebration::{Milestone, celebrate};
+                let has_today = all_tasks.iter().any(|t| {
+                    !t.is_deleted() && t.completed_at.and_then(|ts| Local.timestamp_millis_opt(ts).single())
+                        .is_some_and(|at| at.date_naive() == today)
+                });
+                if completed && self.counts.today > 0 && counts.today == 0 {
+                    celebrate(Milestone::Today, cx);
+                } else if completed && has_today && self.completed_day != Some(today) {
+                    celebrate(Milestone::FirstTask, cx);
+                }
+                self.completed_day = has_today.then_some(today);
+            }
             self.counts = counts;
         }
         let show_completed = matches!(self.view, View::Today | View::Tomorrow | View::Next7Days)
@@ -1267,7 +1288,9 @@ impl Render for TodoView {
                 Some(self.render_kanban_board(&tag_colors, today, strings, window, cx)),
             )
         } else {
-            (self.sync_list_entries(strings, cx), None)
+            let empty = self.sync_list_entries(strings, cx);
+            self.tick_list_motion(window, cx);
+            (empty, None)
         };
 
         let list = self.render_list_pane(
@@ -1295,6 +1318,25 @@ impl Render for TodoView {
         };
 
         self.ensure_lists_index();
+
+        let lists_t = ui::motion::value("lists-open", f32::from(self.show_lists), ui::motion::PANEL, window, cx);
+        let mode = if timeline_view { 2 } else if kanban_view { 1 } else { 0 };
+        let swap = ui::motion::change("task-display-mode", mode, ui::motion::NORMAL, window, cx);
+        let list = if let Some((old, phase)) = swap {
+            let t = ui::motion::ease(phase);
+            let dir = if old < mode { 1. } else { -1. };
+            ui::motion::offset(list.opacity(0.52 + 0.48 * t), dir * (1. - t) * 11., 0.).into_any_element()
+        } else {
+            list.into_any_element()
+        };
+        let detail_open = !popup_details && (!(timeline_view || kanban_only)
+            || (self.selected.is_some() && !self.is_multi_selecting()) || self.list_activity.is_some());
+        let detail_t = ui::motion::value("detail-open", f32::from(detail_open), ui::motion::PANEL, window, cx);
+        let undo_label = self.undo.as_ref().map(|(_, label, _)| label.clone());
+        let undo_change = ui::motion::change("undo-label", undo_label.clone(), ui::motion::NORMAL, window, cx);
+        let undo_t = undo_change.as_ref().map_or(1., |(_, t)| ui::motion::ease(*t));
+        let undo_visible = if undo_label.is_none() { 1. - undo_t } else { undo_t };
+        let undo_text = undo_label.or_else(|| undo_change.and_then(|(old, _)| old));
 
         h_flex()
             .relative()
@@ -1328,10 +1370,12 @@ impl Render for TodoView {
                 }
                 this.finish_panel_drag_up(event, window, cx);
             }))
-            .when(self.show_lists, |el| {
+            .when(self.show_lists || lists_t > 0., |el| {
                 let active_drag = self.panel_dnd.panel_drag.as_ref().map(|d| &d.item);
                 let highlight_target = self.panel_dnd.panel_drag.as_ref().and_then(|d| d.highlight.as_ref());
-                el.child(div().relative().flex_none().h_full().child(lists_panel::render(
+                el.child(div().relative().flex_none().h_full()
+                    .ml(px(-self.lists_width * (1. - lists_t))).opacity(lists_t)
+                    .child(lists_panel::render(
                     lists_panel::Props {
                         filters: &self.filters,
                         preferences: &self.preferences,
@@ -1381,7 +1425,7 @@ impl Render for TodoView {
                 let multi = self.is_multi_selecting();
                 // As in the original, the Timeline takes the whole width until a task is opened.
                 if (timeline_view || kanban_only) && (self.selected.is_none() || multi)
-                    && self.list_activity.is_none()
+                    && self.list_activity.is_none() && detail_t == 0.
                 {
                     return el.child(list);
                 }
@@ -1397,6 +1441,8 @@ impl Render for TodoView {
                         .relative()
                         .flex_none()
                         .w(px(detail_width))
+                        .mr(px(-detail_width * (1. - detail_t)))
+                        .opacity(detail_t)
                         .h_full()
                         .map(|el| match self.list_activity.clone() {
                             Some(entries) => el.child(self.render_list_activity(&entries, true, window, cx)),
@@ -1425,8 +1471,8 @@ impl Render for TodoView {
                 },
             )
             .when_some(self.overlays.filter_edit.as_ref().map(|edit| self.render_filter_edit(edit, window, cx)), |el, dialog| el.child(dialog))
-            .when_some(self.undo.as_ref().map(|(_, label, _)| label.clone()), |el, label| {
-                el.child(self.render_undo_toast(label, strings, &theme, cx))
+            .when_some(undo_text, |el, label| {
+                el.child(self.render_undo_toast(label, undo_visible, strings, &theme, cx))
             })
             .children(self.render_context_menu(strings, cx))
             .children(self.render_habit_context_menu(strings, cx))

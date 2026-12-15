@@ -164,6 +164,7 @@ pub struct TaskDetail {
     pending_complete: Option<Id>,
     pending_text_edits: Option<PendingTextEdits>,
     pending_text_timer: Option<gpui::Task<()>>,
+    saved_text_feedback: Option<gpui::Task<()>>,
     _session_subscriptions: Vec<Subscription>,
 }
 
@@ -381,6 +382,7 @@ impl TaskDetail {
             pending_complete: None,
             pending_text_edits: None,
             pending_text_timer: None,
+            saved_text_feedback: None,
             _session_subscriptions: subscriptions,
         }
     }
@@ -537,6 +539,7 @@ impl TaskDetail {
         self.flush_pending_text_edits(cx);
         let task_changed = self.session.task.as_ref().map(|t| t.id) != task.as_ref().map(|t| t.id);
         if task_changed {
+            self.saved_text_feedback = None;
             self.body_scroll.set_offset(gpui::point(px(0.), px(0.)));
         }
         self.session.draft = None;
@@ -1017,6 +1020,7 @@ impl TaskDetail {
         if self.pending_text_edits.as_ref().is_some_and(|p| p.task_id != id) {
             self.flush_pending_text_edits(cx);
         }
+        self.saved_text_feedback = None;
         let pending = self.pending_text_edits.get_or_insert_with(|| PendingTextEdits {
             task_id: id,
             ..Default::default()
@@ -1069,6 +1073,14 @@ impl TaskDetail {
         if ok {
             desktop_common::data_version::data_changed(cx.entity_id(), cx);
             cx.emit(TaskTextFlushed(pending.task_id));
+            self.saved_text_feedback = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1400)).await;
+                let _ = this.update(cx, |this, cx| {
+                    this.saved_text_feedback = None;
+                    cx.notify();
+                });
+            }));
+            cx.notify();
         }
         ok
     }

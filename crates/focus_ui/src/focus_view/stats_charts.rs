@@ -33,11 +33,10 @@ pub(super) fn bar_chart(
                 .when_some(tooltips.get(i).cloned(), |el, tip| el.tooltip(Tooltip::text(tip)))
                 .child(
                     div().w(px(6.)).h_full().flex().flex_col().justify_end().rounded(px(3.)).bg(colors.element_hover).child(
-                        div()
-                            .w_full()
-                            .h(px((height * *v as f32 / top).max(if *v > 0 { 2. } else { 0. })))
-                            .rounded(px(3.))
-                            .bg(if highlight == Some(i) || highlight.is_none() { colors.accent } else { colors.accent.opacity(0.6) }),
+                        ui::motion::Bar::vertical(
+                            (height * *v as f32 / top).max(if *v > 0 { 2. } else { 0. }),
+                            if highlight == Some(i) || highlight.is_none() { colors.accent } else { colors.accent.opacity(0.6) },
+                        ),
                     ),
                 )
         })))
@@ -67,7 +66,8 @@ pub(super) fn line_chart(
     let axis = |v: i64| Label::new(v.to_string()).size(LabelSize::XSmall).color(Color::Muted);
     let plot = gpui::canvas(
         |_, _, _| {},
-        move |bounds, (), window, _| {
+        move |bounds, (), window, cx| {
+            let reveal = ui::motion::ease(ui::motion::enter(id, ui::motion::FLOURISH, window, cx));
             let n = values.len().max(1) as f32;
             let (left, top) = (bounds.origin.x, bounds.origin.y);
             let (width, chart) = (bounds.size.width, bounds.size.height - px(8.));
@@ -75,7 +75,7 @@ pub(super) fn line_chart(
                 .iter()
                 .enumerate()
                 .map(|(i, v)| {
-                    let share = (*v - low) as f32 / (high - low) as f32;
+                    let share = reveal * (*v - low) as f32 / (high - low) as f32;
                     gpui::point(left + width * ((i as f32 + 0.5) / n), top + px(4.) + chart * (1. - share))
                 })
                 .collect();

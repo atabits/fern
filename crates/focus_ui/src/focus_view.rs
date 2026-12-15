@@ -22,6 +22,7 @@ use crate::text_input::{Mode, TextInput};
 mod focus_controls;
 #[path = "focus_review.rs"]
 mod focus_review;
+pub(crate) mod dial;
 mod modals;
 mod picker;
 mod stats;
@@ -213,6 +214,8 @@ pub struct FocusView {
     stats_data: StatsData,
     stats_data_dirty: bool,
     running: Option<Running>,
+    dial: Entity<dial::Dial>,
+    last_finish: Option<ui::motion::Instant>,
     finish_prompt: bool,
     review_window: Option<gpui::WindowHandle<focus_review::FocusReview>>,
     continuation: Option<(Option<FocusTask>, i64)>,
@@ -317,6 +320,8 @@ impl FocusView {
             stats_data: StatsData::default(),
             stats_data_dirty: true,
             running: None,
+            dial: cx.new(|_| dial::Dial::default()),
+            last_finish: None,
             finish_prompt: false,
             review_window: None,
             continuation: None,
@@ -742,7 +747,7 @@ impl FocusView {
         self.reload(cx);
     }
 
-    fn render_overview(&self, strings: &Strings, cx: &App) -> impl IntoElement {
+    fn render_overview(&self, strings: &Strings, window: &mut Window, cx: &App) -> impl IntoElement {
         let theme = cx.theme();
         let today = Local::now().date_naive();
         let stats = if self.session_summary.day == today {
@@ -781,6 +786,7 @@ impl FocusView {
             } else {
                 0.0
             };
+            let fill_frac = ui::motion::value("focus-goal", fill_frac, ui::motion::FLOURISH, window, cx);
             let reached = daily_goal > 0 && stats.today_minutes >= daily_goal;
             v_flex()
                 .flex_1()
@@ -796,7 +802,7 @@ impl FocusView {
                         .child(div().flex_1().min_w_0().child(Label::new(strings.focus_today_focus).size(LabelSize::Small).color(Color::Muted).truncate()))
                         .when_some(pct, |el, pct| {
                             el.child(
-                                Label::new(format!("{pct}%"))
+                                ui::motion::Counter::new("focus-percent", format!("{pct}%"))
                                     .size(LabelSize::XSmall)
                                     .weight(FontWeight::SEMIBOLD)
                                     .color(if reached { Color::Custom(theme.status().success) } else { Color::Accent }),
@@ -994,7 +1000,10 @@ impl FocusView {
         let theme = cx.theme().clone();
         let stopwatch = self.stopwatch_mode();
         let height = if size == LabelSize::XSmall { 24. } else { 30. };
+        let selection = ui::motion::Indicator::default();
         h_flex()
+            .relative()
+            .child(selection.background("focus-mode".into(), theme.colors().element_selected, None, px(height / 2.)))
             .p_0p5()
             .rounded(px(height / 2. + 2.))
             .bg(theme.colors().surface_background)
@@ -1008,7 +1017,7 @@ impl FocusView {
                     .items_center()
                     .rounded(px(height / 2.))
                     .cursor_pointer()
-                    .when(selected, |el| el.bg(theme.colors().element_selected))
+                    .when(selected, |el| el.relative().child(selection.marker()))
                     .child(Label::new(*label).size(size).color(if selected { Color::Default } else { Color::Muted }))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_stopwatch_mode(i == 1, cx)))
             }))
@@ -1085,6 +1094,7 @@ impl Render for FocusView {
         let (clock, label, running, paused) = self.clock_state(now, strings);
 
         if self.expanded {
+            self.update_dial(cx);
             return self.render_page(clock, label, running, paused, window, cx);
         }
 
@@ -1262,7 +1272,7 @@ impl Render for FocusView {
                         .items_center()
                         .gap_2()
                         .py_6()
-                        .child(div().text_size(px(64.)).font_weight(FontWeight::LIGHT).child(clock.clone()))
+                        .child(div().font_weight(FontWeight::LIGHT).child(dial::Clock { text: clock.clone(), size: 64. }))
                         .child(Label::new(label.clone()).color(Color::Muted)),
                 )
             })
@@ -1286,7 +1296,7 @@ impl Render for FocusView {
                             .hover(|s| s.bg(theme.colors().ghost_element_hover))
                             .cursor_pointer()
                             .child(Label::new(label).size(LabelSize::XSmall).color(Color::Muted).truncate())
-                            .child(div().text_size(px(20.)).child(clock))
+                            .child(dial::Clock { text: clock, size: 20. })
                             .on_click(cx.listener(|this, _, _, cx| this.set_expanded(true, cx))),
                     )
                     // Pomo or Stopwatch, chosen while no timer runs.
@@ -1302,7 +1312,7 @@ impl Render for FocusView {
                     // The original's round button, tinted with the accent.
                     .child(
                         div().size(px(40.)).flex().items_center().justify_center().rounded_full().bg(theme.colors().accent.opacity(0.18)).child(
-                            IconButton::new("focus-play", if running && !paused { IconName::Pause } else { IconName::Play })
+                            IconButton::new("focus-play", IconName::Play).playback(running && !paused)
                                 .icon_color(Color::Accent)
                                 .tooltip(Tooltip::text(if running && !paused {
                                     strings.focus_pause
@@ -1334,7 +1344,7 @@ impl Render for FocusView {
                     .h(px(52.))
                     .child(Label::new(strings.focus_overview).size(LabelSize::Large).weight(FontWeight::MEDIUM)),
             ))
-            .child(self.render_overview(strings, cx))
+            .child(self.render_overview(strings, window, cx))
             .child(self.render_record_header(true, cx))
             .when_some(self.message.clone(), |el, message| {
                 el.child(Label::new(message).size(LabelSize::XSmall).color(Color::Muted))

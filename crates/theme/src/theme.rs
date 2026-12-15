@@ -115,6 +115,43 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// Build a transient palette without mutating either registered theme. Keep
+    /// IDs, appearance and accent swatches tied to the selected destination.
+    pub fn transition_from(&self, source: &Theme, t: f32, mix: impl Fn(Hsla, Hsla, f32) -> Hsla) -> Self {
+        let mut frame = self.clone();
+        let a = source.colors();
+        let b = &mut frame.colors;
+        macro_rules! colors {
+            ($($token:ident),* $(,)?) => { $(b.$token = mix(a.$token, b.$token, t);)* };
+        }
+        colors!(
+            background, sidebar_border, avatar_background, lists_border, list_selected, list_hover,
+            panel_background, surface_background, elevated_surface_background, border, border_variant,
+            element_hover, element_selected, ghost_element_hover, ghost_element_selected, text_selection,
+        );
+        // On polarity changes switch ink at the midpoint. Mixing white and black
+        // text through a gray surface would temporarily make it unreadable.
+        let ink = if source.appearance == self.appearance { t } else { f32::from(t >= 0.50) };
+        macro_rules! ink {
+            ($($token:ident),* $(,)?) => { $(b.$token = mix(a.$token, b.$token, ink);)* };
+        }
+        ink!(
+            sidebar_icon, sidebar_icon_hover, sidebar_icon_muted, sidebar_icon_bottom, avatar_icon,
+            list_text, list_text_muted, list_count, text, text_muted, text_placeholder, text_accent,
+            icon, icon_muted, checkbox_border,
+        );
+        let blend_background = |from: Background, to: Background| match (from.as_solid(), to.as_solid()) {
+            (Some(old), Some(new)) => mix(old, new, t).into(),
+            _ if t < 0.5 => from,
+            _ => to,
+        };
+        b.sidebar_background = blend_background(a.sidebar_background, b.sidebar_background);
+        b.lists_background = blend_background(a.lists_background, b.lists_background);
+        b.calendar_background = blend_background(a.calendar_background, b.calendar_background);
+        b.matrix_background = blend_background(a.matrix_background, b.matrix_background);
+        frame
+    }
+
     pub fn id(&self) -> &str {
         self.id.as_ref()
     }

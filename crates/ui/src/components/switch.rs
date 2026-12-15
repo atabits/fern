@@ -1,6 +1,6 @@
 use gpui::{
     App, Hsla, IntoElement, ParentElement, RenderOnce, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    px,
 };
 use theme::{ActiveTheme, Theme};
 
@@ -42,10 +42,13 @@ fn switch_off_colors(theme: &Theme) -> (Hsla, Hsla, Hsla) {
 }
 
 impl RenderOnce for Switch {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let colors = theme.colors();
         let (off_track_bg, off_track_border, off_thumb_bg) = switch_off_colors(theme);
+        let t = crate::motion::value("switch-thumb", f32::from(self.on), crate::motion::FAST, window, cx);
+        let track = crate::motion::tint(off_track_bg, colors.accent, t);
+        let thumb = crate::motion::tint(off_thumb_bg, colors.icon_on_accent, t);
         div()
             .w(px(32.))
             .h(px(18.))
@@ -54,17 +57,10 @@ impl RenderOnce for Switch {
             .rounded_full()
             .flex()
             .items_center()
-            .when(self.on, |el| el.justify_end().bg(colors.accent))
-            .when(!self.on, |el| {
-                el.bg(off_track_bg)
-                    .border_1()
-                    .border_color(off_track_border)
-            })
-            .child(div().size(px(12.)).rounded_full().bg(if self.on {
-                colors.icon_on_accent
-            } else {
-                off_thumb_bg
-            }))
+            .bg(track)
+            .border_1()
+            .border_color(off_track_border.opacity(1. - t))
+            .child(div().flex_none().size(px(12.)).left(px(15. * t)).rounded_full().bg(thumb))
     }
 }
 

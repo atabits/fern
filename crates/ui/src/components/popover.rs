@@ -77,10 +77,21 @@ impl RenderOnce for PopoverAttachment {
             Placement::LeftOf => (div().absolute().top_0().left(px(-10.)), Anchor::TopRight),
             Placement::RightOf => (div().absolute().top_0().right(px(-10.)), Anchor::TopLeft),
         };
+        let (x, y) = match self.placement {
+            Placement::AboveRight | Placement::AboveLeft => (0., 4.),
+            // Cascading menus share a pointer corridor and may fit their window exactly.
+            Placement::LeftSide | Placement::RightSide => (0., 0.),
+            Placement::LeftOf => (4., 0.),
+            Placement::RightBottom => (2., 0.),
+            Placement::RightOf | Placement::RightTop => (-4., 0.),
+            Placement::BelowLeft | Placement::BelowRight | Placement::BelowCenter => (0., -4.),
+        };
+        let panel = crate::motion::appear("popover-open", div().relative()
+            .child(crate::motion::panel_edge(x, y)).child(self.content), x, y);
         // Side menus open from inside another popover, so they paint above it.
         let priority = if matches!(self.placement, Placement::LeftSide | Placement::RightSide) { 2 } else { 1 };
         attach.child(
-            deferred(anchored().anchor(anchor).snap_to_window_with_margin(px(8.)).child(self.content))
+            deferred(anchored().anchor(anchor).snap_to_window_with_margin(px(8.)).child(panel))
                 .priority(priority),
         )
     }

@@ -74,6 +74,25 @@ pub enum HighlightTarget {
     Tag(String),
 }
 
+struct DropHighlight(View, ui::motion::Instant);
+impl gpui::Global for DropHighlight {}
+
+/// A destination is accented only after the move has succeeded.
+pub fn highlight_destination(view: View, cx: &mut App) {
+    if !cx.reduce_motion() {
+        cx.set_global(DropHighlight(view, cx.background_executor().now()));
+    }
+}
+
+fn drop_highlight(view: &View, window: &Window, cx: &App) -> Option<f32> {
+    let DropHighlight(target, at) = cx.try_global::<DropHighlight>()?;
+    if view != target || cx.reduce_motion() { return None; }
+    let t = ui::motion::elapsed(*at, cx.background_executor().now(), ui::motion::FLOURISH);
+    if t >= 1. { return None; }
+    window.request_animation_frame();
+    Some(1. - t * t)
+}
+
 /// Descriptor for each direct child pushed into `#lists-panel` (`scroll_handle.bounds_for_item(ix)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PanelChild {
@@ -280,6 +299,9 @@ pub fn render(
         colors.list_hover
     };
 
+    let selection = ui::motion::Indicator::default();
+    let fold_revision = (collapsed_folders.len() as u64) << 32
+        | (collapsed_tags.len() as u64) << 2 | u64::from(tags_collapsed) << 1 | u64::from(archived_open);
     let item = |id: String,
                 view: View,
                 label: SharedString,
@@ -300,10 +322,10 @@ pub fn render(
         let item = ListItem::new(SharedString::from(id.clone()))
             .height(px(38.))
             .hover_color(row_hover)
-            .selected_color(if highlighted { gpui::transparent_black() } else { colors.list_selected })
+            .selected_color(gpui::transparent_black())
             .toggle_state(&view == active)
-            .start_slot(icon)
-            .child(Label::new(label).color(colors.list_text).truncate())
+            .start_slot(ui::motion::reflow("fold-icon", fold_revision, icon))
+            .child(ui::motion::reflow("fold-label", fold_revision, Label::new(label).color(colors.list_text).truncate()))
             .end_slot(
                 h_flex()
                     .flex_none()
@@ -330,7 +352,7 @@ pub fn render(
                                     el.group_hover(group.clone(), |s| s.invisible())
                                 })
                                 .when_some(shown_count, |el, count| {
-                                    el.child(Label::new(count.to_string()).size(LabelSize::Small).color(colors.list_count))
+                                    el.child(ui::motion::Counter::new("sidebar-count", count).size(LabelSize::Small).color(colors.list_count))
                                 }),
                         )
                     })
@@ -368,6 +390,8 @@ pub fn render(
             .debug_selector(move || format!("lists-item-{selector_id}"))
             .group(group)
             .relative()
+            .when(&drop_view == active && !highlighted, |el| el.child(selection.marker()))
+            .when_some(drop_highlight(&drop_view, window, cx), |el, strength| el.bg(accent.opacity(0.20 * strength)))
             .rounded(px(6.))
             .when(highlighted, |el| el.bg(accent.opacity(0.18)).border_1().border_color(accent))
             .when(accepts_task_drop, |el| {
@@ -550,7 +574,7 @@ pub fn render(
                         .cursor_pointer()
                         .hover(|s| s.bg(colors.list_hover))
                         .child(
-                            Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
+                            ui::motion::disclosure(collapsed)
                                 .size(IconSize::XSmall)
                                 .color(colors.list_text_muted)
                                 .group_hover_color(fold_group, colors.list_text),
@@ -637,7 +661,7 @@ pub fn render(
                 .selected_color(colors.list_selected)
                 .start_slot(Icon::new(IconName::Archive).color(colors.list_text))
                 .child(Label::new(strings.archived_lists).color(colors.list_text))
-                .end_slot(Icon::new(if archived_open { IconName::ChevronDown } else { IconName::ChevronRight }).size(IconSize::XSmall).color(colors.list_text_muted))
+                .end_slot(ui::motion::disclosure(!archived_open).size(IconSize::XSmall).color(colors.list_text_muted))
                 .on_click(move |_, window, cx| on_panel(PanelEvent::ToggleArchived, window, cx))
                 .into_any_element(),
         ));
@@ -729,7 +753,7 @@ pub fn render(
                         .top(px(11.))
                         .cursor_pointer()
                         .child(
-                            Icon::new(if folded { IconName::ChevronRight } else { IconName::ChevronDown })
+                            ui::motion::disclosure(folded)
                                 .size(IconSize::XSmall)
                                 .color(colors.list_text_muted)
                                 .group_hover_color(fold_group, colors.list_text),
@@ -827,7 +851,7 @@ pub fn render(
                             .absolute()
                             .left(px(-4.))
                             .child(
-                                Icon::new(if tags_collapsed { IconName::ChevronRight } else { IconName::ChevronDown })
+                                ui::motion::disclosure(tags_collapsed)
                                     .size(IconSize::XSmall)
                                     .color(colors.list_text_muted)
                                     .group_hover_color("tags-fold", colors.list_text),
@@ -1008,6 +1032,16 @@ pub fn render(
         .pb_2();
 
     let mut push_row = |col: Stateful<Div>, kind: PanelChild, el: AnyElement| -> Stateful<Div> {
+        let ix = rows.len();
+        // Keep one direct child per drag target. Anchor the backdrop to the first
+        // row so it shares the list's scroll offset and clipping mask.
+        let el = if ix == 0 {
+            div().relative().flex_none()
+                .child(selection.background("lists-selection".into(), colors.list_selected, None, px(6.)))
+                .child(el).into_any_element()
+        } else {
+            el
+        };
         rows.push(kind);
         col.child(el)
     };
@@ -1234,6 +1268,7 @@ fn mini_calendar(
 ) -> impl IntoElement {
     let colors = cx.theme().colors();
     let today = Local::now().date_naive();
+    let selection = ui::motion::Indicator::default();
     let day_cell = |date: NaiveDate, faded: bool| {
         let is_today = date == today;
         let selected = *active == View::Day(date);
@@ -1250,7 +1285,7 @@ fn mini_calendar(
                 .size(px(26.))
                 .cursor_pointer()
                 .when(!filled, |el| el.hover(|s| s.bg(colors.list_hover)))
-                .when(filled, |el| el.bg(colors.accent).hover(|s| s.opacity(0.9)))
+                .when(filled, |el| el.bg(colors.accent.opacity(0.75)).child(selection.marker()).hover(|s| s.opacity(0.9)))
                 .tooltip(Tooltip::text(calendar::format_date(date, strings, cx)))
                 .on_click(move |_, window, cx| on_select(View::Day(date), window, cx))
                 .items_center()
@@ -1351,6 +1386,7 @@ fn mini_calendar(
         .flex_none()
         .bg(colors.lists_background)
         // GPUI paints borders after children. Put the border on the body beneath the tab.
+        .child(selection.background("mini-day-choice".into(), colors.accent, None, px(13.)))
         .child(body.py_2().px_2().border_t_1().border_color(colors.border))
         .child(tab)
 }

@@ -540,6 +540,9 @@ impl HabitView {
             return;
         };
         desktop_common::sound::play_complete(cx);
+        if let Some(done) = self.checkins.get(&habit_id) {
+            desktop_common::celebration::habit(date, done, cx);
+        }
         // Check if this check-in just completed a Goal Days cycle.
         if let Some(target) = habit.goal_days
             && target > 0

@@ -111,11 +111,12 @@ impl FocusView {
         cx.notify();
     }
 
-    /// The original's Statistics page for focus: overview, Trends, Most Focused Time and the year grid.
-    pub(super) fn render_stats(&self, page: StatsPage, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Building the year grid and bucketing sessions is only necessary on this tab.
+    fn render_focus_tab(
+        &self, el: gpui::Div, page: StatsPage, today: NaiveDate, cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
-        let today = Local::now().date_naive();
         let stats = if self.session_summary.day == today {
             self.session_summary.stats
         } else {
@@ -212,11 +213,10 @@ impl FocusView {
                         .hover(|s| s.bg(theme.colors().element_hover.opacity(0.35)))
                         .when_some(tooltips.get(i).cloned(), |el, tip| el.tooltip(Tooltip::text(tip)))
                         .child(
-                            div()
-                                .w_full()
-                                .h(px((CHART * *v as f32 / top).max(if *v > 0 { 2. } else { 0. })))
-                                .rounded_t(px(3.))
-                                .bg(if highlight == Some(i) { theme.colors().accent } else { theme.colors().accent.opacity(0.6) }),
+                            ui::motion::Bar::vertical(
+                                (CHART * *v as f32 / top).max(if *v > 0 { 2. } else { 0. }),
+                                if highlight == Some(i) { theme.colors().accent } else { theme.colors().accent.opacity(0.6) },
+                            ),
                         )
                 })))
                 .child(h_flex().gap_1().children(labels.into_iter().map(|l| {
@@ -434,13 +434,69 @@ impl FocusView {
                     }))),
             );
 
+        el
+            .child(overview)
+            .child(
+                h_flex()
+                    .items_stretch()
+                    .gap_4()
+                    .child(div().flex_1().min_w_0().child(self.render_focus_details(page, today, cx)))
+                    // Focus Record beside Details, as in the original.
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .p_4()
+                            .gap_2()
+                            .rounded(px(10.))
+                            .bg(theme.colors().surface_background)
+                            .min_h(px(CARD_HEIGHT))
+                            .child(self.render_record_header(false, cx))
+                            .child({
+                                let records = self.render_record(strings, cx);
+                                if records.is_empty() {
+                                    div()
+                                        .flex_1()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(ui::EmptyState::new(IconName::Timer, strings.focus_no_record))
+                                        .into_any_element()
+                                } else {
+                                    v_scroll(
+                                        "stats-focus-record-scroll",
+                                        v_flex()
+                                            .id("stats-focus-record")
+                                            .pr(px(14.))
+                                            .children(records),
+                                    )
+                                    .max_h(px(200.))
+                                    .compact()
+                                    .into_any_element()
+                                }
+                            }),
+                    ),
+            )
+            .child(h_flex().items_start().gap_4().child(trends).child(timeline))
+            // Most Focused Time and Year Grids side by side, as in the original.
+            .child(h_flex().items_start().gap_4().child(most_focused).child(year_grid))
+    }
+
+    /// The original's Statistics page for focus: overview, Trends, Most Focused Time and the year grid.
+    pub(super) fn render_stats(&self, page: StatsPage, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let strings = i18n::t(cx);
+        let theme = cx.theme().clone();
+        let today = Local::now().date_naive();
         let stats_top = desktop_common::layout::sidebar_top_inset(window, cx)
             .max(crate::title_bar::height(window, cx) + px(6.));
+        let selection = ui::motion::Indicator::default();
+        let narrow = window.viewport_size().width < px(890.);
         let header = h_flex()
             .debug_selector(|| "statistics-header".to_owned())
             .w_full()
             .max_w(px(1024.))
-            .px_8()
+            .px(px(if narrow { 8. } else { 32. }))
             .pt(stats_top)
             .pb_4()
             .flex_none()
@@ -448,22 +504,25 @@ impl FocusView {
                 div()
                     .id("statistics-header-title-drag")
                     .flex_1()
-                    .child(div().text_size(px(28.)).font_weight(FontWeight::MEDIUM).child(strings.statistics)),
+                    .when(!narrow, |el| el.child(div().text_size(px(28.)).font_weight(FontWeight::MEDIUM).child(strings.statistics))),
             ))
-            .child(h_flex().p(px(2.)).rounded(px(18.)).bg(theme.colors().surface_background).children(
+            .child(h_flex().relative().p(px(2.)).rounded(px(18.)).bg(theme.colors().surface_background)
+                .child(selection.background("stats-tab".into(), theme.colors().element_selected, None, px(16.)))
+                .children(
                 strings.stats_tabs.iter().enumerate().map(|(i, label)| {
                     div()
                         .id(SharedString::from(format!("stats-tab-{i}")))
                         .debug_selector(|| format!("statistics-tab-{i}"))
-                        .px_5()
+                        .px(px(if narrow { 7. } else { 15. }))
+                        .min_w_0()
                         .h(px(32.))
                         .flex()
                         .items_center()
                         .rounded(px(16.))
                         .cursor_pointer()
-                        .when(i == page.tab, |el| el.bg(theme.colors().element_selected))
+                        .when(i == page.tab, |el| el.relative().child(selection.marker()))
                         .when(i != page.tab, |el| el.hover(|s| s.bg(theme.colors().ghost_element_hover)))
-                        .child(Label::new(*label))
+                        .child(Label::new(*label).size(if narrow { LabelSize::Small } else { LabelSize::Default }).truncate())
                         .on_click(cx.listener(move |this, _, _, cx| this.update_stats(cx, |p| p.tab = i)))
                 }),
             ))
@@ -473,7 +532,7 @@ impl FocusView {
             .child(
                 div()
                     .id("stats-done")
-                    .w(px(100.))
+                    .w(px(if narrow { 74. } else { 100. }))
                     .h(px(40.))
                     .justify_center()
                     .flex()
@@ -500,53 +559,7 @@ impl FocusView {
             .map(|el| match page.tab {
                 0 => el.children(self.render_overview_tab(page, today, cx)),
                 1 => el.children(self.render_task_tab(page, today, cx)),
-                _ => el
-                    .child(overview)
-                    .child(
-                        h_flex()
-                            .items_stretch()
-                            .gap_4()
-                            .child(div().flex_1().min_w_0().child(self.render_focus_details(page, today, cx)))
-                            // Focus Record beside Details, as in the original.
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .p_4()
-                                    .gap_2()
-                                    .rounded(px(10.))
-                                    .bg(theme.colors().surface_background)
-                                    .min_h(px(CARD_HEIGHT))
-                                    .child(self.render_record_header(false, cx))
-                                    .child({
-                                        let records = self.render_record(strings, cx);
-                                        if records.is_empty() {
-                                            div()
-                                                .flex_1()
-                                                .w_full()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(ui::EmptyState::new(IconName::Timer, strings.focus_no_record))
-                                                .into_any_element()
-                                        } else {
-                                            v_scroll(
-                                                "stats-focus-record-scroll",
-                                                v_flex()
-                                                    .id("stats-focus-record")
-                                                    .pr(px(14.))
-                                                    .children(records),
-                                            )
-                                            .max_h(px(200.))
-                                            .compact()
-                                            .into_any_element()
-                                        }
-                                    }),
-                            ),
-                    )
-                    .child(h_flex().items_start().gap_4().child(trends).child(timeline))
-                    // Most Focused Time and Year Grids side by side, as in the original.
-                    .child(h_flex().items_start().gap_4().child(most_focused).child(year_grid)),
+                _ => self.render_focus_tab(el, page, today, cx),
             });
 
         self.bind_focus_root(v_flex().relative().size_full(), cx)

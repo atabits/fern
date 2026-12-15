@@ -1589,6 +1589,41 @@ fn scrollable_task_list(
 }
 
 #[gpui::test]
+fn wheel_lines_ease_once_while_precise_pixels_and_reduced_motion_are_immediate(cx: &mut TestAppContext) {
+    let (view, cx, ids) = scrollable_task_list(cx, Rc::new(Store::open_in_memory().unwrap()));
+    let row: &'static str = format!("task-row-{}", ids[3]).leak();
+    let bounds = cx.debug_bounds(row).unwrap();
+    let position = bounds.center();
+    let event = |delta| gpui::ScrollWheelEvent {
+        position,
+        delta,
+        modifiers: Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+    };
+    cx.simulate_mouse_move(position, None, Modifiers::default());
+    cx.simulate_event(event(gpui::ScrollDelta::Lines(point(0., -3.))));
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds(row).unwrap().top(), bounds.top());
+    cx.executor().advance_clock(ui::motion::FAST / 2);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let halfway = bounds.top() - cx.debug_bounds(row).unwrap().top();
+    assert!(halfway > px(0.) && halfway < px(60.), "halfway {halfway:?}");
+    cx.executor().advance_clock(ui::motion::FAST);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert_eq!(bounds.top() - cx.debug_bounds(row).unwrap().top(), px(60.));
+    cx.simulate_event(event(gpui::ScrollDelta::Pixels(point(px(0.), px(-7.)))));
+    cx.run_until_parked();
+    assert_eq!(bounds.top() - cx.debug_bounds(row).unwrap().top(), px(67.));
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    cx.simulate_event(event(gpui::ScrollDelta::Lines(point(0., -1.))));
+    cx.run_until_parked();
+    assert!(bounds.top() - cx.debug_bounds(row).unwrap().top() > px(67.));
+    cx.update(|_, cx| assert!(view.read(cx).list_state.logical_scroll_top().item_ix > 0));
+}
+
+#[gpui::test]
 fn task_list_scroll_stays_at_the_bottom_after_context_menu_delete(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     // Inbox shows a Tasks count when there's a second section. All uses a list header.

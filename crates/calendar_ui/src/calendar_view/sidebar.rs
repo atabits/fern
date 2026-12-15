@@ -11,7 +11,7 @@ use crate::i18n;
 use super::CalendarView;
 use super::calendar_task_editor::month_picker;
 
-const CALENDAR_SIDEBAR_WIDTH: f32 = 216.;
+pub(super) const CALENDAR_SIDEBAR_WIDTH: f32 = 216.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CalendarFilter {

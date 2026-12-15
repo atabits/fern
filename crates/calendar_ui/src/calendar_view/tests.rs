@@ -987,6 +987,53 @@ fn multi_day_timed_resize_only_allows_real_start_and_end_edges(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn calendar_motion_tracks_resize_then_restores_overlapping_lanes_on_escape(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let day = NaiveDate::from_ymd_opt(2026, 11, 18).unwrap();
+    let t = |h, m| NaiveTime::from_hms_opt(h, m, 0).unwrap();
+    let first = store.add_task("Writing").unwrap().id;
+    let second = store.add_task("Meeting").unwrap().id;
+    for (id, from, to) in [(first, t(10, 0), t(11, 0)), (second, t(11, 0), t(12, 0))] {
+        store.set_due(id, Some(day), Some(from)).unwrap();
+        store.set_due_end(id, Some((day, Some(to)))).unwrap();
+    }
+    cx.update(theme::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut cal = CalendarView::new(store.clone(), window, cx);
+        cal.mode = CalendarMode::Day;
+        cal.anchor = day;
+        cal.reload(cx);
+        cal
+    });
+    cx.simulate_resize(size(px(820.), px(720.)));
+    let a: &'static str = format!("calendar-task-{first}").leak();
+    let b: &'static str = format!("calendar-task-{second}").leak();
+    let height = cx.debug_bounds(a).unwrap().size.height;
+    let width = cx.debug_bounds(b).unwrap().size.width;
+    view.update(cx, |cal, cx| {
+        cal.start_timed_resize(first, day, ResizeEdge::End, t(10, 0), t(11, 0), Some(day), px(0.), cx);
+        cal.update_timed_resize(px(week_axis::HOUR_HEIGHT / 2.), cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(a).unwrap().size.height > height);
+    assert_eq!(cx.debug_bounds(b).unwrap().size.width, width);
+    cx.executor().advance_clock(ui::motion::NORMAL / 2);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let midway = cx.debug_bounds(b).unwrap().size.width;
+    assert!(midway > width / 2. && midway < width);
+    cx.update(|window, cx| view.update(cx, |cal, cx| assert!(cal.try_dismiss_transient(window, cx))));
+    cx.run_until_parked();
+    cx.executor().advance_clock(ui::motion::PANEL);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds(a).unwrap().size.height, height);
+    assert_eq!(cx.debug_bounds(b).unwrap().size.width, width);
+    assert_eq!(store.task(first).unwrap().unwrap().end_time, Some(t(11, 0)));
+    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
+
+#[gpui::test]
 fn overlapping_timed_tasks_render_side_by_side_in_week_view(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     let day = NaiveDate::from_ymd_opt(2026, 11, 18).unwrap();

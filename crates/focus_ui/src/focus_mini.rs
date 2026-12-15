@@ -80,6 +80,11 @@ impl Render for FocusMini {
         let now = chrono::Local::now().timestamp_millis();
         let (clock, label, running, paused) = self.focus.read(cx).clock_state(now, strings);
         let progress = self.focus.read(cx).clock_progress(now);
+        let progress = progress.map(|ratio| ui::motion::value("mini-progress", ratio, ui::motion::PANEL, window, cx));
+        let color = ui::motion::color("mini-color", if paused { theme.status().warning } else { theme.colors().accent }, ui::motion::PANEL, window, cx);
+        let title_t = ui::motion::change("mini-label", label.clone(), ui::motion::NORMAL, window, cx)
+            .map_or(1., |(_, t)| ui::motion::ease(t));
+        let entrance = ui::motion::ease(ui::motion::enter("mini-entrance", ui::motion::FAST, window, cx));
         let noise = self.focus.read(cx).white_noise();
         let active_noise = noise != desktop_common::sound::WhiteNoise::Off;
         let noise_name = strings.focus_white_noise_names[noise.index()];
@@ -88,6 +93,7 @@ impl Render for FocusMini {
             .relative()
             .size_full()
             .track_focus(&self.focus_handle)
+            .opacity(0.44 + 0.56 * entrance)
             .key_context("FocusMini")
             .on_action(cx.listener(|this, _: &crate::actions::TogglePause, _, cx| {
                 this.focus.update(cx, |focus, cx| focus.toggle_pause_or_start(cx));
@@ -160,15 +166,18 @@ impl Render for FocusMini {
                                                 .flex_none()
                                                 .size(px(6.))
                                                 .rounded_full()
-                                                .bg(if paused { theme.status().warning } else { theme.colors().accent }),
+                                                .bg(color),
                                         )
                                     })
-                                    .child(Label::new(label).size(LabelSize::Small).color(Color::Muted).truncate()),
+                                    .child(ui::motion::offset(div().min_w_0().flex_1().opacity(0.35 + title_t * 0.65)
+                                        .child(Label::new(label).size(LabelSize::Small).color(Color::Muted).truncate()), 0., 4. * (1. - title_t))),
                             )
-                            .child(div().text_size(px(30.)).line_height(px(36.)).font_weight(gpui::FontWeight::SEMIBOLD).child(clock)),
+                            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(crate::focus_view::dial::Clock {
+                                size: if clock.len() > 5 { 22. } else { 30. }, text: clock,
+                            })),
                     )
                     .child(
-                        button("focus-mini-play", if running && !paused { IconName::Pause } else { IconName::Play })
+                        button("focus-mini-play", IconName::Play).playback(running && !paused)
                             .icon_color(Color::Accent)
                             .tooltip(Tooltip::text(if !running { strings.focus_start } else if paused { strings.focus_continue } else { strings.focus_pause }))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -224,7 +233,7 @@ impl Render for FocusMini {
                             div()
                                 .h_full()
                                 .w(gpui::relative(ratio))
-                                .bg(if paused { theme.status().warning } else { theme.colors().accent }),
+                                .bg(color),
                         ),
                 )
             });

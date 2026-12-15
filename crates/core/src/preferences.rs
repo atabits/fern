@@ -570,6 +570,7 @@ pub const WEEK_STARTS: [Weekday; 3] = [Weekday::Mon, Weekday::Sun, Weekday::Sat]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preferences {
     pub theme: ThemeSelection,
+    pub animations: bool,
     pub week_start: Weekday,
     /// Settings → Time Format: 12-hour ("1:00 PM") instead of 24-hour ("13:00").
     pub hour12: bool,
@@ -670,6 +671,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: ThemeSelection::default(),
+            animations: true,
             week_start: Weekday::Mon,
             hour12: false,
             date_format: None,
@@ -693,6 +695,7 @@ impl Default for Preferences {
     }
 }
 
+const MOTION: &str = "appearance.motion";
 const THEME: &str = "theme";
 const LIGHT_THEME: &str = "theme.light";
 const DARK_THEME: &str = "theme.dark";
@@ -937,6 +940,8 @@ impl Store {
             .unwrap_or_else(|| defaults.rail_items.clone());
         let mut preferences = Preferences {
             theme,
+            // The earlier three-mode control stored "minimal" when animations were off.
+            animations: !matches!(get(MOTION), Some("0" | "minimal")),
             week_start,
             hour12,
             date_format,
@@ -989,6 +994,7 @@ impl Store {
     pub fn save_preferences(&self, preferences: &Preferences) -> Result<()> {
         self.in_tx(|| {
             self.save_theme_selection(&preferences.theme)?;
+            self.set_setting(MOTION, if preferences.animations { "1" } else { "0" })?;
             self.set_setting(WEEK_START, &preferences.week_start.to_string())?;
             self.set_setting(TIME_FORMAT, if preferences.hour12 { "12" } else { "24" })?;
             self.set_setting(DATE_FORMAT, preferences.date_format.map_or("", DateFormat::code))?;

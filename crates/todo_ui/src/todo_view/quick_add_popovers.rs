@@ -668,7 +668,7 @@ impl TodoView {
 
     /// The original's "Detailed" add field: the text on top, a toolbar under it — priority, list
     /// and "…" open the options menu — and an "Add" button.
-    pub(super) fn render_detailed_add(&self, strings: &'static Strings, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_detailed_add(&self, strings: &'static Strings, expanded: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let input_focus = self.quick_add.input.read(cx).focus_handle(cx);
         let date_button = self.add_date_button(Placement::BelowLeft, strings, cx);
@@ -734,6 +734,8 @@ impl TodoView {
             ))
             .child(
                 h_flex()
+                    .h(px(24. * expanded))
+                    .opacity(expanded)
                     .gap_1()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(date_button)

@@ -23,6 +23,23 @@ fn existing_theme_mode_and_new_palettes_survive_unrelated_settings_edits() -> Re
 }
 
 #[test]
+fn animations_default_on_and_preserve_earlier_choices() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    assert!(store.preferences()?.animations);
+    for (value, enabled) in [("minimal", false), ("smooth", true), ("expressive", true)] {
+        store.set_setting(MOTION, value)?;
+        assert_eq!(store.preferences()?.animations, enabled);
+        store.update_preferences(|p| p.hour12 = !p.hour12)?;
+        assert_eq!(store.preferences()?.animations, enabled);
+    }
+    for enabled in [false, true] {
+        store.update_preferences(|p| p.animations = enabled)?;
+        assert_eq!(store.preferences()?.animations, enabled);
+    }
+    Ok(())
+}
+
+#[test]
 fn roundtrip() -> Result<()> {
     let store = Store::open_in_memory()?;
     let list = store.create_list("Work")?;

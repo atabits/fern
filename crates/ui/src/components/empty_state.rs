@@ -59,17 +59,22 @@ impl RenderOnce for EmptyState {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = cx.theme().colors();
 
-        let badge = div()
-            .size(px(48.))
-            .flex_none()
-            .rounded_full()
-            .bg(colors.surface_background)
-            .border_1()
-            .border_color(colors.border_variant)
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(Icon::new(self.icon).size(IconSize::XLarge).color(Color::IconMuted));
+        let sprout = !cx.reduce_motion() && matches!(self.icon, IconName::Inbox | IconName::Sun);
+        // Keep the action in the same place when the animation setting changes.
+        let badge = div().size(px(48.)).flex_none();
+        let badge = if sprout {
+            badge.child(crate::Frond::new("empty-frond", if self.icon == IconName::Sun { 1. } else { 0.62 }))
+        } else {
+            badge
+                .rounded_full()
+                .bg(colors.surface_background)
+                .border_1()
+                .border_color(colors.border_variant)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(self.icon).size(IconSize::XLarge).color(Color::IconMuted))
+        };
 
         crate::v_flex()
             .size_full()
@@ -179,7 +184,15 @@ mod tests {
         );
 
         let cta = cx.debug_bounds("empty-state-cta").unwrap();
-        cx.simulate_click(cta.center(), Modifiers::default());
-        assert_eq!(clicks.get(), 1);
+        for (i, reduced) in [false, true, false].into_iter().enumerate() {
+            cx.update(|_, cx| {
+                cx.set_reduce_motion(reduced);
+                cx.refresh_windows();
+            });
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("empty-state-cta"), Some(cta));
+            cx.simulate_click(cta.center(), Modifiers::default());
+            assert_eq!(clicks.get(), i + 1);
+        }
     }
 }

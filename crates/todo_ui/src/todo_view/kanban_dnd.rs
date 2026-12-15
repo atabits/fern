@@ -117,7 +117,7 @@ impl TodoView {
                                     )
                                 }),
                         )
-                        .child(div().ml(px(2.)).child(Label::new(count.to_string()).size(LabelSize::Small).color(Color::Muted)))
+                        .child(div().ml(px(2.)).child(ui::motion::Counter::new("item-count", count).size(LabelSize::Small).color(Color::Muted)))
                         .child(div().flex_1()),
                     None => el
                         .child(
@@ -136,7 +136,7 @@ impl TodoView {
                                 })
                                 .child(Label::new(title).weight(FontWeight::SEMIBOLD).truncate()),
                         )
-                        .child(div().ml(px(2.)).child(Label::new(count.to_string()).size(LabelSize::Small).color(Color::Muted)))
+                        .child(div().ml(px(2.)).child(ui::motion::Counter::new("item-count", count).size(LabelSize::Small).color(Color::Muted)))
                         .child(div().flex_1()),
                 },
             })

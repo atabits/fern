@@ -21,6 +21,8 @@ pub struct IconButton {
     hover_icon_color: Option<Color>,
     size: Pixels,
     selected: bool,
+    playback: Option<bool>,
+    spinning: bool,
     disabled: bool,
     hover_color: Option<gpui::Hsla>,
     on_click: Option<ClickHandler>,
@@ -38,12 +40,24 @@ impl IconButton {
             hover_icon_color: None,
             size: px(26.),
             selected: false,
+            playback: None,
+            spinning: false,
             disabled: false,
             hover_color: None,
             on_click: None,
             tooltip: None,
             tip: None,
         }
+    }
+
+    pub fn spinning(mut self, active: bool) -> Self {
+        self.spinning = active;
+        self
+    }
+
+    pub fn playback(mut self, playing: bool) -> Self {
+        self.playback = Some(playing);
+        self
     }
 
     pub fn icon_size(mut self, size: IconSize) -> Self {
@@ -113,15 +127,26 @@ impl RenderOnce for IconButton {
         let icon_color = if self.selected { Color::Accent } else { self.icon_color };
         let tip = self.tip;
         let hover_color = self.hover_color.unwrap_or(colors.ghost_element_hover);
-        let tip_key = gpui::ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "tip".into());
+        let feedback = crate::motion::Feedback::new(self.id.clone(), window, cx);
+        let tip = tip.map(|(text, side)| {
+            let amount = super::tooltip::tip_visibility(self.id.clone(), feedback.hovered(), window, cx);
+            (text, side, amount)
+        });
+        let face = feedback.surface(hover_color.opacity(0.), hover_color, None);
         let hover_group = self
             .hover_icon_color
             .filter(|_| !self.selected && !self.disabled)
             .map(|color| {
                 (gpui::SharedString::from(format!("icon-button-{:?}", self.id)), color)
             });
+        let rotation = if self.spinning { crate::motion::spin(self.id.clone(), window, cx) } else { 0. };
+        let rest = crate::motion::change(self.id.clone(), self.icon, crate::motion::NORMAL, window, cx)
+            .map_or(0., |(_, t)| 1. - crate::motion::ease(t));
+        let icon_color = crate::motion::color(self.id.clone(), icon_color.color(cx), crate::motion::FAST, window, cx);
         let icon = Icon::new(self.icon)
             .size(self.icon_size)
+            .scale(1. - 0.1 * feedback.press - 0.24 * rest)
+            .rotate(rotation - 0.40 * rest)
             .color(icon_color)
             .when_some(hover_group.clone(), |icon, (group, color)| icon.group_hover_color(group, color));
         let button = div()
@@ -136,14 +161,19 @@ impl RenderOnce for IconButton {
             .when(self.selected, |el| el.bg(colors.element_selected))
             .when(self.disabled, |el| el.opacity(0.4).cursor_default())
             .when(!self.disabled, |el| {
-                el.cursor_pointer()
-                    .when(!self.selected, |el| el.hover(|style| style.bg(hover_color)))
+                feedback.bind(el).cursor_pointer().relative()
+                    .when(!self.selected, |el| el.child(face))
                     .when_some(self.on_click, |el, handler| el.on_click(handler))
             })
             .when_some(self.tooltip, |el, tooltip| el.tooltip(tooltip))
-            .child(icon);
+            .map(|el| match self.playback {
+                Some(playing) => el.child(crate::motion::Playback {
+                    playing, size: self.icon_size.pixels(), color: icon_color,
+                }),
+                None => el.child(icon),
+            });
         match tip {
-            Some((text, side)) => crate::with_tip(button, tip_key, text, side, window, cx),
+            Some((text, side, amount)) => super::tooltip::attach_tip(button, amount, text, side, cx),
             None => button,
         }
     }

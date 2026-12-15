@@ -35,7 +35,8 @@ pub fn progress_ring(
 ) -> gpui::Canvas<()> {
     gpui::canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
+            let fraction = ui::motion::value("habit-ring", fraction, ui::motion::PANEL, window, cx);
             let center = bounds.center();
             let radius = (bounds.size.width.min(bounds.size.height) - stroke) * 0.5;
             if radius <= px(0.5) {

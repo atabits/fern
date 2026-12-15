@@ -1221,7 +1221,7 @@ impl SearchModal {
 }
 
 impl Render for SearchModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
         let query = self.query(cx);
@@ -1283,6 +1283,9 @@ impl Render for SearchModal {
         };
 
         let nothing = has_query && !self.pending_search && self.results_rows.is_empty();
+        let entrance = ui::motion::ease(ui::motion::enter("search-open", ui::motion::FAST, window, cx));
+        let height = (self.results_rows.len() as f32 * 38.).clamp(180., 362.);
+        let height = ui::motion::value("results-height", height, ui::motion::NORMAL, window, cx);
         let results_body: AnyElement = if !has_query {
             let hint = match self.filter {
                 Filter::All => strings.search_hint,
@@ -1301,7 +1304,7 @@ impl Render for SearchModal {
             v_flex()
                 .id("search-results")
                 .flex_1()
-                .min_h(px(180.))
+                .min_h(px(height))
                 .items_center()
                 .justify_center()
                 .gap_2()
@@ -1317,7 +1320,7 @@ impl Render for SearchModal {
             v_flex()
                 .id("search-results")
                 .flex_1()
-                .min_h(px(180.))
+                .min_h(px(height))
                 .items_center()
                 .justify_center()
                 .gap_3()
@@ -1351,7 +1354,7 @@ impl Render for SearchModal {
             div()
                 .relative()
                 .flex_1()
-                .min_h(px(180.))
+                .min_h(px(height))
                 .w_full()
                 .child(
                     list(
@@ -1377,8 +1380,11 @@ impl Render for SearchModal {
                 .into_any_element()
         };
 
-        v_flex()
+        let panel = v_flex()
+            .opacity(0.50 + 0.50 * entrance)
             .id("search-modal-card")
+            .relative()
+            .child(ui::motion::panel_edge(0., -4.))
             .debug_selector(|| "search-modal-card".to_owned())
             .occlude()
             .w(px(560.))
@@ -1489,7 +1495,8 @@ impl Render for SearchModal {
                             .child(div().flex_1())
                             .child(kbd("Esc")),
                     )
-            })
+            });
+        ui::motion::offset(panel, 0., -5. * (1. - entrance))
     }
 }
 

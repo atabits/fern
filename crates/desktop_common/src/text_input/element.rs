@@ -405,12 +405,14 @@ impl Element for TextElement {
                     let start = layout.position_for_offset(input.display_offset(range.start));
                     let end = layout.position_for_offset(input.display_offset(range.end));
                     (start.y == end.y).then(|| {
+                        let time = ui::motion::enter(("token", range.start), ui::motion::FAST, window, cx);
+                        let visible = 0.30 + 0.70 * ui::motion::ease(time);
                         fill(
                             Bounds::from_corners(
                                 origin + point(start.x - px(3.), start.y + px(1.)),
                                 origin + point(end.x + px(3.), end.y + line_height - px(1.)),
                             ),
-                            highlight_bg,
+                            highlight_bg.opacity(visible),
                         )
                         .corner_radii(px(4.))
                     })

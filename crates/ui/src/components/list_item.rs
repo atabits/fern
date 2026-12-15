@@ -90,10 +90,12 @@ impl Toggleable for ListItem {
 }
 
 impl RenderOnce for ListItem {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = cx.theme().colors();
         let hover_color = self.hover_color.unwrap_or(colors.ghost_element_hover);
         let selected_color = self.selected_color.unwrap_or(colors.ghost_element_selected);
+        let feedback = crate::motion::Feedback::new(self.id.clone(), window, cx);
+        let hover = feedback.surface(hover_color.opacity(0.), hover_color, None);
         crate::h_flex()
             .id(self.id)
             .h(self.height)
@@ -103,7 +105,7 @@ impl RenderOnce for ListItem {
             .rounded(px(6.))
             .cursor_pointer()
             .when(self.selected, |el| el.bg(selected_color))
-            .when(!self.selected, |el| el.hover(|style| style.bg(hover_color)))
+            .when(!self.selected, |el| feedback.bind(el).relative().child(hover))
             .when_some(self.on_click, |el, handler| el.on_click(handler))
             .children(self.start_slot)
             .child(div().flex_1().min_w_0().overflow_hidden().flex().items_center().children(self.children))

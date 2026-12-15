@@ -119,7 +119,7 @@ impl TodoView {
                 ),
                 None => el
                     .child(Label::new(label).weight(FontWeight::BOLD).truncate())
-                    .child(Label::new(count.to_string()).size(LabelSize::Small).color(Color::Muted)),
+                    .child(ui::motion::Counter::new("group-count", count).size(LabelSize::Small).color(Color::Muted)),
             })
             .when_some(section.filter(|_| !self.is_current_view_archived_list()), |el, id| {
                 let sec_title = sec_title.clone();
@@ -886,7 +886,7 @@ impl TodoView {
                     .gap_2()
                     .when(cfg!(test), |el| el.debug_selector(move || format!("section-title-{section:?}")))
                     .child(Label::new(section.title(strings)).weight(FontWeight::BOLD))
-                    .child(Label::new(count.to_string()).size(LabelSize::Small).color(Color::Muted)),
+                    .child(ui::motion::Counter::new("group-count", count).size(LabelSize::Small).color(Color::Muted)),
             )
             .into_any_element()
     }
@@ -927,13 +927,15 @@ impl TodoView {
     pub(super) fn render_undo_toast(
         &self,
         label: String,
+        visibility: f32,
         strings: &'static Strings,
         theme: &theme::Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
             .absolute()
-            .bottom(px(24.))
+            .bottom(px(12. + 12. * visibility))
+            .opacity(visibility)
             .left_0()
             .right_0()
             .flex()
@@ -955,7 +957,7 @@ impl TodoView {
                             .id("undo-button")
                             .cursor_pointer()
                             .child(Label::new(strings.undo).size(LabelSize::Small).color(Color::Accent))
-                            .on_click(cx.listener(|this, _, _, cx| this.apply_undo(cx))),
+                            .when(self.undo.is_some(), |el| el.on_click(cx.listener(|this, _, _, cx| this.apply_undo(cx)))),
                     ),
             )
             .into_any_element()

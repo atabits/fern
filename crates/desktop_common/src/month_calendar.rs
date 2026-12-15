@@ -185,16 +185,54 @@ pub fn render_weekday_row(strings: &Strings, style: WeekdayStyle, sidebar_palett
 pub fn render_month_weeks(
     month: NaiveDate,
     cx: &App,
+    render_cell: impl FnMut(NaiveDate, bool) -> AnyElement,
+) -> Vec<AnyElement> {
+    month_rows("mini", month, cx, None, render_cell)
+}
+
+fn month_rows(
+    prefix: &'static str,
+    month: NaiveDate,
+    cx: &App,
+    mut background: Option<AnyElement>,
     mut render_cell: impl FnMut(NaiveDate, bool) -> AnyElement,
 ) -> Vec<AnyElement> {
     calendar::month_grid(month, cx)
         .chunks(7)
-        .map(|week| {
-            h_flex()
-                .children(week.iter().map(|&date| render_cell(date, date.month() == month.month())))
-                .into_any_element()
+        .enumerate()
+        .map(|(index, week)| {
+            MonthRow {
+                id: SharedString::from(format!("{prefix}-shift-{index}")),
+                month: calendar::month_start(month),
+                background: background.take(),
+                days: week.iter().map(|&date| render_cell(date, date.month() == month.month())).collect(),
+            }.into_any_element()
         })
         .collect()
+}
+
+#[derive(gpui::IntoElement)]
+struct MonthRow {
+    id: SharedString,
+    month: NaiveDate,
+    background: Option<AnyElement>,
+    days: Vec<AnyElement>,
+}
+
+impl gpui::RenderOnce for MonthRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let shift = ui::motion::change(self.id, self.month, ui::motion::FAST, window, cx)
+            .map_or(0., |(old, phase)| {
+                let direction = if old < self.month { 1. } else { -1. };
+                direction * (1. - ui::motion::ease(phase))
+            });
+        h_flex()
+            .relative()
+            .left(px(shift * 5.))
+            .opacity(1. - shift.abs() * 0.4)
+            .children(self.background)
+            .children(self.days)
+    }
 }
 
 /// Renders a standard selectable single-date or date-range 7-column month grid.
@@ -228,7 +266,12 @@ pub fn render_month_grid(
     let accent_today_text = cfg.accent_today_text;
     let wrap_span = cfg.wrap_in_span_background;
 
-    render_month_weeks(cfg.month, cx, |date, in_month| {
+    let selection = ui::motion::Indicator::default();
+    let marker = selection.background(
+        SharedString::from(format!("{id_prefix}-selection")).into(), accent, None,
+        if rounded_full { px(100.) } else { px(6.) },
+    );
+    month_rows(id_prefix, cfg.month, cx, Some(marker.into_any_element()), |date, in_month| {
         let is_selected = selected == Some(date);
         let is_today = date == today;
         let is_other_endpoint = !is_selected && other_endpoint == Some(date);
@@ -260,7 +303,8 @@ pub fn render_month_grid(
             .when(!rounded_full, |el| el.rounded(px(6.)))
             .cursor_pointer()
             .when(fade_outside && !in_month, |el| el.opacity(0.4))
-            .when(is_selected, |el| el.bg(accent))
+            // Keep the new label legible while the solid disc is in transit.
+            .when(is_selected, |el| el.relative().bg(accent.opacity(0.75)).child(selection.marker()))
             .when(is_other_endpoint, |el| el.bg(endpoint_bg))
             .when(!wrap_span && in_range, |el| el.bg(range_bg))
             .when(highlight_today_bg && !is_selected && !is_other_endpoint && !in_range && is_today, |el| {

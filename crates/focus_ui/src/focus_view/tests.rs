@@ -59,6 +59,28 @@ fn statistics_scrolls_below_its_header_and_resets_on_tab_change(cx: &mut gpui::T
     assert_eq!(cx.debug_bounds("statistics-content"), Some(content));
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn statistics_tabs_switch_on_a_narrow_window(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::Ru));
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut view = FocusView::new(store, cx);
+        view.open_stats_overview(cx);
+        view
+    });
+    cx.simulate_resize(gpui::size(px(740.), px(700.)));
+    assert!(cx.debug_bounds("statistics-tab-3").is_none());
+    for (tab, id) in [(1, "statistics-tab-1"), (2, "statistics-tab-2"), (0, "statistics-tab-0")] {
+        let button = cx.debug_bounds(id).unwrap();
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.update(|_, cx| assert_eq!(view.read(cx).stats.unwrap().tab, tab));
+    }
+}
+
 #[test]
 fn summary_counts_stand_apart() {
     let counts = [("{tasks}", "14".to_owned()), ("{days}", "3".to_owned())];

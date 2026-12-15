@@ -451,7 +451,9 @@ fn on_hover<V: 'static>(act: &Act<V>, index: u8, side: Option<u8>, cx: &Context<
 
 /// Places the menu at a point of the window, kept inside it.
 pub fn place(position: gpui::Point<Pixels>, menu: AnyElement) -> AnyElement {
-    gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(8.)).child(menu))
+    let panel = ui::motion::appear("context-menu", div().relative()
+        .child(ui::motion::panel_edge(0., -3.)).child(menu), 0., -3.);
+    gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(8.)).child(panel))
         .with_priority(1)
         .into_any_element()
 }

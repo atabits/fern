@@ -23,6 +23,11 @@ pub fn record(task: Id, cx: &mut App) {
     }
 }
 
+pub fn settling(task: Id, cx: &App) -> Option<Instant> {
+    let at = *cx.try_global::<CompletionMarks>()?.0.get(&task)?;
+    (!cx.reduce_motion() && cx.background_executor().now().saturating_duration_since(at) <= SETTLE_DURATION).then_some(at)
+}
+
 pub fn started(task: Id, cx: &App) -> Option<Instant> {
     let at = *cx.try_global::<CompletionMarks>()?.0.get(&task)?;
     (cx.background_executor().now().saturating_duration_since(at) < ui::CHECKBOX_COMPLETION_DURATION).then_some(at)

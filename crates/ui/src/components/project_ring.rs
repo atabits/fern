@@ -74,7 +74,7 @@ pub fn project_ring_ratio(completed: usize, total: usize, is_completed: bool) ->
 }
 
 impl RenderOnce for ProjectRing {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         if let Some(emoji) = self.icon {
             let font_px = f32::from(self.size) * 0.85;
             return div()
@@ -91,6 +91,7 @@ impl RenderOnce for ProjectRing {
         let color = self.color;
         let stroke = self.stroke;
         let ratio = project_ring_ratio(self.completed, self.total, self.is_completed);
+        let ratio = crate::motion::value("project-ratio", ratio, crate::motion::PANEL, window, cx);
         let ring = canvas(
             |_, _, _| {},
             move |bounds, (), window, _| {

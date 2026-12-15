@@ -1274,7 +1274,8 @@ impl Render for SettingsWindow {
             )
             .children(self.render_active_confirm(cx))
             .children(self.render_theme_save_error(cx))
-            .child(overlays);
+            .child(overlays)
+            .child(ui::motion::PanelExits);
         desktop_common::layout::linux_window_frame(
             root,
             desktop_common::layout::LINUX_WINDOW_ROUNDING,

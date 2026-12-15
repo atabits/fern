@@ -1002,9 +1002,7 @@ impl Render for SummaryView {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(colors.ghost_element_hover))
                                 .child(
-                                    Icon::new(if self.copied { IconName::Check } else { IconName::Copy })
-                                        .size(IconSize::Small)
-                                        .color(if self.copied { Color::Accent } else { Color::Muted }),
+                                    ui::motion::CopyMark(self.copied),
                                 )
                                 .child(
                                     Label::new(if self.copied { strings.summary_copied } else { strings.summary_copy })

@@ -31,6 +31,7 @@ mod arrange;
 mod event_editor;
 mod menus;
 mod month_grid;
+mod motion;
 mod reload;
 mod sidebar;
 mod span_layout;
@@ -985,6 +986,10 @@ impl Render for CalendarView {
         let arrange = self.arrange.map(|tab| self.render_arrange(tab, window, cx));
         let shown_month = self.toolbar_month(cx);
         let title_text = self.toolbar_title(strings, cx);
+        let transition = self.page_transition(window, cx);
+        let sidebar = ui::motion::value(
+            "calendar-sidebar-width", f32::from(self.sidebar_open), ui::motion::PANEL, window, cx,
+        );
         let can_pick_month = self.mode != CalendarMode::Year;
         let toolbar = h_flex()
             .debug_selector(|| "calendar-toolbar".to_owned())
@@ -1029,7 +1034,8 @@ impl Render for CalendarView {
                                         }))
                                 })
                                 .child(
-                                    div().min_w_0().child(
+                                    div().min_w_0().opacity(transition.opacity)
+                                        .left(px(transition.dx * 0.4)).child(
                                         Label::new(title_text)
                                             .size(LabelSize::Large)
                                             .weight(FontWeight::SEMIBOLD)
@@ -1224,10 +1230,10 @@ impl Render for CalendarView {
         };
         let has_month_banner = self.mode == CalendarMode::Month && horizon_banner.is_some();
         let calendar = v_flex()
+            .opacity(transition.opacity)
             .flex_1()
             .min_w_0()
-            .h_full()
-            .children(horizon_banner)
+            .min_h_0()
             .when(!matches!(self.mode, CalendarMode::Agenda | CalendarMode::Year), |el| el.child(
                 h_flex()
                     .flex_none()
@@ -1264,8 +1270,11 @@ impl Render for CalendarView {
                 CalendarMode::Agenda => el.child(self.render_agenda(today, cx)),
                 CalendarMode::Year => el.child(self.render_year(today, window, cx)),
                 CalendarMode::Month | CalendarMode::MultiWeek(_) => el.child(self.render_month_grid(today, has_month_banner, window, cx)),
-                _ => el.child(self.render_week(today, cx)),
+                _ => el.child(self.render_week(today, window, cx)),
             });
+        let calendar = ui::motion::reveal(
+            ui::motion::offset(calendar, transition.dx, transition.dy), transition.focus, transition.extent,
+        );
         h_flex()
             .relative()
             .track_focus(&self.focus_handle)
@@ -1371,21 +1380,28 @@ impl Render for CalendarView {
             .size_full()
             .bg(theme.colors().calendar_background)
             .text_color(theme.colors().text)
-            .when(self.sidebar_open, |el| el.child(self.render_calendar_sidebar(window, cx)))
+            .when(sidebar > 0., |el| {
+                el.child(
+                    div().h_full().flex_none().w(px(sidebar::CALENDAR_SIDEBAR_WIDTH * sidebar))
+                        .opacity(sidebar).overflow_hidden()
+                        .child(self.render_calendar_sidebar(window, cx)),
+                )
+            })
             .child(
                 v_flex().flex_1().min_w_0().h_full()
                     .child(toolbar)
+                    .children(horizon_banner)
                     .child(calendar),
             )
             .children(arrange)
             .children(self.saved_hint.as_ref().map(|(message, _)| {
                 div().absolute().bottom(px(16.)).left_0().right_0().flex().justify_center().px_4()
                     .child(
-                        div().debug_selector(|| "calendar-saved-hint".to_owned())
+                        ui::motion::appear("calendar-save", div().debug_selector(|| "calendar-saved-hint".to_owned())
                             .px_4().py_3().rounded(px(8.))
                             .bg(theme.colors().elevated_surface_background)
                             .border_1().border_color(theme.colors().border).shadow_md()
-                            .child(Label::new(message.clone()).size(LabelSize::Small)),
+                            .child(Label::new(message.clone()).size(LabelSize::Small)), 0., 5.),
                     )
             }))
             .children(self.options_dialog.clone())

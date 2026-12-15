@@ -385,6 +385,9 @@ impl FocusView {
     pub(super) fn render_page(&self, clock: String, label: SharedString, running: bool, paused: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // The original's measures: an hour is 213 px, the ring 350 px, the panel 490 px wide.
         const HOUR: f32 = 213.;
+        let space = f32::from(window.viewport_size().height);
+        let diameter = (space * 0.48).clamp(210., 350.).min((f32::from(window.viewport_size().width) - 610.).max(200.));
+        let margin = ((space - diameter - 200.) * 0.28).clamp(16., 100.);
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
         let now = Local::now();
@@ -401,6 +404,9 @@ impl FocusView {
                 .cursor_pointer()
                 .when(primary, |el| el.bg(theme.colors().accent).hover(|s| s.opacity(0.9)))
                 .when(!primary, |el| el.border_1().border_color(theme.colors().border).hover(|s| s.bg(theme.colors().element_hover)))
+                .when(primary, |el| el.gap_2().child(ui::motion::Playback {
+                    playing: running && !paused, size: px(18.), color: theme.colors().icon_on_accent,
+                }))
                 .child(Label::new(text).when(primary, |label| label.color(Color::OnAccent)))
         };
         // The picked task, timer or habit names the session until it starts.
@@ -482,7 +488,7 @@ impl FocusView {
                     .child(
                         div()
                             .relative()
-                            .mb(px(110.))
+                            .max_w_full().px_4().mb(px(margin))
                             .child(
                                 h_flex()
                                     .id("focus-page-pick")
@@ -495,22 +501,22 @@ impl FocusView {
                                             .hover(|s| s.bg(theme.colors().ghost_element_hover))
                                             .on_click(cx.listener(|this, _, window, cx| this.open_picker(false, window, cx)))
                                     })
-                                    .child(Label::new(label).size(LabelSize::Small).color(Color::Muted))
+                                    .child(div().min_w_0().flex_shrink(1.).child(Label::new(label).size(LabelSize::Small).color(Color::Muted).truncate()))
                                     .when(!running, |el| el.child(Icon::new(IconName::ChevronRight).size(IconSize::XSmall).color(Color::Muted))),
                             )
                             .children(picker_here),
                     )
                     .child(
                         div()
-                            .size(px(350.))
-                            .mb(px(120.))
+                            .size(px(diameter))
+                            .relative()
+                            .flex_none()
+                            .mb(px(margin))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded_full()
-                            .border(px(5.))
-                            .border_color(if running { theme.colors().accent } else { theme.colors().border })
-                            .child(div().text_size(px(56.)).child(clock)),
+                            .child(self.dial.clone())
+                            .child(dial::Clock { size: (diameter * 0.67 / (clock.len() as f32 * 0.63)).min(56.), text: clock }),
                     )
                     .child(buttons),
             );

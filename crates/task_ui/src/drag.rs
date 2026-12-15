@@ -58,6 +58,40 @@ pub struct DraggedTask {
     pub title: SharedString,
 }
 
+/// GPUI keeps the grip relative to the original row, which can be much wider
+/// than its preview. Translate the compact preview to keep the grip under the
+/// pointer, independently of the lift animation.
+pub struct TaskPreview {
+    title: SharedString,
+    grip: gpui::Point<gpui::Pixels>,
+}
+
+impl DraggedTask {
+    pub fn preview(&self, grip: gpui::Point<gpui::Pixels>) -> TaskPreview {
+        TaskPreview { title: self.title.clone(), grip }
+    }
+}
+
+impl Render for TaskPreview {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = ui::motion::ease(ui::motion::enter("task-lift", ui::motion::FAST, window, cx));
+        let scale = 1. + 0.015 * t;
+        let width = (68. + self.title.chars().count() as f32 * 8.).clamp(148., 280.);
+        let x = f32::from(self.grip.x);
+        let y = f32::from(self.grip.y);
+        let colors = cx.theme().colors();
+        ui::motion::offset(
+            h_flex().w(px(width * scale)).h(px(38. * scale)).px_3().gap_2()
+                .bg(colors.elevated_surface_background)
+                .border_1().border_color(colors.accent.opacity(0.23 + 0.25 * t))
+                .rounded(px(9.)).shadow_lg()
+                .child(Icon::new(IconName::Menu).color(Color::Muted).size(IconSize::Small))
+                .child(div().min_w_0().flex_1().child(Label::new(self.title.clone()).truncate())),
+            x - x.clamp(12., width - 18.), y - y.clamp(6., 32.) - 2. * t,
+        )
+    }
+}
+
 impl Render for DraggedTask {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         drag_pill(self.title.clone(), false, 6., cx)

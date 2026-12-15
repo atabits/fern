@@ -712,7 +712,7 @@ impl TodoView {
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(toggle_key.clone(), cx)))
                     .child(Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).size(IconSize::XSmall).color(Color::Muted))
                     .child(Label::new(label).size(LabelSize::Small).weight(FontWeight::SEMIBOLD))
-                    .child(Label::new(count.to_string()).size(LabelSize::XSmall).color(Color::Muted))
+                    .child(ui::motion::Counter::new("item-count", count).size(LabelSize::XSmall).color(Color::Muted))
                     .into_any_element(),
             );
             if !collapsed {

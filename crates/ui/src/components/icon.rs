@@ -42,6 +42,7 @@ impl IconSize {
 pub struct Icon {
     name: IconName,
     size: IconSize,
+    transform: gpui::Transformation,
     color: Color,
     hover_group: Option<(SharedString, Color)>,
     pub(super) row: Option<RowCaptions>,
@@ -54,6 +55,7 @@ impl Icon {
         Self {
             name,
             size: IconSize::default(),
+            transform: gpui::Transformation::default(),
             color: Color::Muted,
             hover_group: None,
             row: None,
@@ -63,6 +65,16 @@ impl Icon {
 
     pub fn size(mut self, size: IconSize) -> Self {
         self.size = size;
+        self
+    }
+
+    pub fn scale(mut self, factor: f32) -> Self {
+        self.transform = self.transform.with_scaling(gpui::size(factor, factor));
+        self
+    }
+
+    pub fn rotate(mut self, radians: f32) -> Self {
+        self.transform = self.transform.with_rotation(gpui::radians(radians));
         self
     }
 
@@ -146,6 +158,7 @@ impl Element for Icon {
         let offset = IconMetrics::offset(self.name, &path, cx);
         let mut svg = svg()
             .path(path)
+            .with_transformation(self.transform)
             .flex_none()
             .size(self.size.pixels())
             .text_color(self.color.color(cx));

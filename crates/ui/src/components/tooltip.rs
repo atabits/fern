@@ -14,9 +14,10 @@ impl Tooltip {
 }
 
 impl Render for Tooltip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
-        div()
+        let phase = crate::motion::enter("tooltip", crate::motion::MICRO, window, cx);
+        div().opacity(crate::motion::ease(phase))
             .px_2()
             .py_1()
             .rounded(px(6.))
@@ -48,9 +49,29 @@ pub fn with_tip<E: gpui::StatefulInteractiveElement + Styled + ParentElement + I
     window: &mut Window,
     cx: &mut App,
 ) -> E {
-    use gpui::prelude::FluentBuilder as _;
-    let hovered = window.use_keyed_state(key, cx, |_, _| false);
+    let key = key.into();
+    let hovered = window.use_keyed_state(key.clone(), cx, |_, _| false);
     let shown = *hovered.read(cx);
+    let element = el.on_hover(move |on, _, cx| {
+        hovered.update(cx, |state, cx| {
+            if *state != *on {
+                *state = *on;
+                cx.notify();
+            }
+        })
+    });
+    let amount = tip_visibility(key, shown, window, cx);
+    attach_tip(element, amount, text.into(), side, cx)
+}
+
+pub(super) fn tip_visibility(key: gpui::ElementId, shown: bool, window: &mut Window, cx: &App) -> f32 {
+    crate::motion::value((key, "tip"), f32::from(shown), crate::motion::MICRO, window, cx)
+}
+
+pub(super) fn attach_tip<E: Styled + ParentElement + IntoElement>(
+    el: E, amount: f32, text: SharedString, side: TipSide, cx: &App,
+) -> E {
+    use gpui::prelude::FluentBuilder as _;
     let colors = cx.theme().colors();
     let tip = div()
         .px_2()
@@ -63,22 +84,16 @@ pub fn with_tip<E: gpui::StatefulInteractiveElement + Styled + ParentElement + I
         .text_color(colors.text)
         .text_size(px(12.))
         .whitespace_nowrap()
-        .child(text.into());
+        .child(text);
     el.relative()
-        .on_hover(move |on, _, cx| {
-            hovered.update(cx, |state, cx| {
-                if *state != *on {
-                    *state = *on;
-                    cx.notify();
-                }
-            })
-        })
-        .when(shown, |el| {
+        .when(amount > 0., |el| {
             let place = div().absolute().left(px(-200.)).right(px(-200.)).flex().justify_center();
             let place = match side {
                 TipSide::Above => place.bottom(gpui::relative(1.)).pb(px(6.)),
                 TipSide::Below => place.top(gpui::relative(1.)).pt(px(6.)),
             };
+            let offset = if side == TipSide::Above { 2. } else { -2. };
+            let tip = crate::motion::offset(tip.opacity(amount), 0., offset * (1. - amount));
             el.child(place.child(gpui::deferred(tip).priority(3)))
         })
 }

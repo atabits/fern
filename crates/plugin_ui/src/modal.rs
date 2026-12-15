@@ -513,13 +513,17 @@ impl Render for PluginOverlayView {
             }
         }
 
-        if active_modal.is_none() && toasts.is_empty() {
+        // Keep only the presentation of a dismissed toast alive. Its command,
+        // dismiss button and expiry timer belong exclusively to the live bus.
+        let closing = ui::motion::change("toast-stack", toasts.clone(), ui::motion::FAST, window, cx);
+        if active_modal.is_none() && toasts.is_empty() && closing.is_none() {
             return div().into_any_element();
         }
 
         let has_modal = active_modal.is_some();
         let modal_el = active_modal.map(|spec| self.render_modal(&spec, modal_gen, window, cx));
-        let toast_stack = (!toasts.is_empty()).then(|| render_toast_stack(&toasts, cx));
+        let toast_stack = (!toasts.is_empty() || closing.is_some())
+            .then(|| render_toast_stack(&toasts, closing, window, cx));
 
         div()
             .absolute()
@@ -643,7 +647,20 @@ pub fn render_plugin_overlays(window: &mut Window, cx: &mut App) -> AnyElement {
     view.into_any_element()
 }
 
-fn render_toast_stack(toasts: &[PluginToast], cx: &App) -> AnyElement {
+fn render_toast_stack(
+    toasts: &[PluginToast],
+    closing: Option<(Vec<PluginToast>, f32)>,
+    window: &mut Window, cx: &App,
+) -> AnyElement {
+    let mut visible: Vec<_> = toasts.iter().map(|toast| (toast, None)).collect();
+    if let Some((old, progress)) = &closing {
+        for (index, toast) in old.iter().enumerate() {
+            if !toasts.iter().any(|t| t.id == toast.id) {
+                visible.insert(index.min(visible.len()), (toast, Some(ui::motion::ease(*progress))));
+            }
+        }
+    }
+    let revision = visible.iter().fold(0_u64, |sum, (toast, _)| sum.rotate_left(11) ^ toast.id);
     let theme = cx.theme();
     let colors = theme.colors();
     let status = theme.status();
@@ -656,7 +673,7 @@ fn render_toast_stack(toasts: &[PluginToast], cx: &App) -> AnyElement {
         .w(px(340.))
         .max_w_full()
         .gap_2()
-        .children(toasts.iter().map(|toast| {
+        .children(visible.into_iter().map(|(toast, exit)| {
             let (icon, accent) = match toast.level {
                 ToastLevel::Info => (IconName::Info, status.info),
                 ToastLevel::Success => (IconName::CircleCheck, status.success),
@@ -664,11 +681,15 @@ fn render_toast_stack(toasts: &[PluginToast], cx: &App) -> AnyElement {
                 ToastLevel::Error => (IconName::CircleAlert, status.error),
             };
             let toast_id = toast.id;
-            h_flex()
+            let enter = ui::motion::ease(ui::motion::enter(("toast-show", toast_id), ui::motion::NORMAL, window, cx));
+            let amount = exit.map_or(enter, |t| 1. - t);
+            let row = h_flex()
                 .id(ElementId::Name(SharedString::from(format!(
                     "plugin-toast-{toast_id}"
                 ))))
-                .occlude()
+                .when(exit.is_none(), |el| el.occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+                .opacity(amount)
                 .w_full()
                 .p_3()
                 .gap_2p5()
@@ -678,7 +699,6 @@ fn render_toast_stack(toasts: &[PluginToast], cx: &App) -> AnyElement {
                 .border_1()
                 .border_color(colors.border)
                 .shadow_lg()
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .pt(px(2.))
@@ -704,7 +724,8 @@ fn render_toast_stack(toasts: &[PluginToast], cx: &App) -> AnyElement {
                             )
                         }),
                 )
-                .child(
+                .when(exit.is_some(), |el| el.child(div().flex_none().size(px(22.))))
+                .when(exit.is_none(), |el| el.child(
                     IconButton::new(
                         ElementId::Name(SharedString::from(format!(
                             "plugin-toast-dismiss-{toast_id}"
@@ -717,7 +738,11 @@ fn render_toast_stack(toasts: &[PluginToast], cx: &App) -> AnyElement {
                     .on_click(move |_, _, cx| {
                         PluginBus::update(cx, |bus| bus.dismiss_toast(toast_id));
                     }),
-                )
+                ));
+            ui::motion::reflow(
+                ("toast-position", toast_id), revision,
+                ui::motion::offset(row, (1. - amount) * 8., 0.),
+            )
         }))
         .into_any_element()
 }

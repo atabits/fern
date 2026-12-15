@@ -258,6 +258,54 @@ impl SettingsWindow {
         }
     }
 
+    fn toggle_animations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.update(window, cx, |p| p.animations = !p.animations);
+    }
+
+    fn animation_switch(&self, cx: &Context<Self>) -> impl IntoElement {
+        let strings = i18n::t(cx);
+        let enabled = self.preferences.animations;
+        let reduced = enabled && desktop_common::motion::system_reduced(cx);
+        let colors = cx.theme().colors();
+        h_flex()
+            .id("animations")
+            .debug_selector(|| "settings-animations".to_owned())
+            .tab_index(0)
+            .role(gpui::Role::Switch)
+            .aria_label(strings.motion_title)
+            .aria_toggled(enabled.into())
+            .min_h(px(ROW_HEIGHT))
+            .px_4()
+            .py_1()
+            .gap_2()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .cursor_pointer()
+            .focus_visible(|s| s.border_color(colors.accent))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Label::new(strings.motion_title))
+                    .when(reduced, |row| {
+                        row.child(Label::new(strings.motion_reduced_by_system).size(LabelSize::Small).color(Color::Muted))
+                    }),
+            )
+            .child(Switch::new().toggle_state(enabled))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers == gpui::Modifiers::default()
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.toggle_animations(window, cx);
+                    }
+                }
+            }))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_animations(window, cx)))
+    }
+
     pub(super) fn render_appearance(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let strings = i18n::t(cx);
         let registry = ThemeRegistry::global(cx);
@@ -527,7 +575,9 @@ impl SettingsWindow {
                                 .child(div().flex_1().child(Label::new(strings.night_theme)))
                                 .child(night_picker(cx)),
                         )
-                    }),
+                    })
+                    .child(div().px_4().child(Divider::horizontal()))
+                    .child(self.animation_switch(cx)),
             )
             .child(
                 v_flex()
@@ -595,6 +645,35 @@ mod tests {
 
     use super::*;
     use crate::SettingsHost;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn animation_switch_applies_and_saves_without_changing_theme(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            theme::init(cx);
+            cx.set_global(i18n::CurrentLocale(i18n::Locale::Ru));
+        });
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let original = store.preferences().unwrap();
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let host = SettingsHost::noop(cx);
+            let mut view = SettingsWindow::new(store.clone(), host, cx);
+            view.set_page(super::super::Page::Appearance, cx);
+            window.focus(&view.focus_handle, cx);
+            view
+        });
+        cx.simulate_resize(gpui::size(px(820.), px(570.)));
+        for enabled in [false, true] {
+            let switch = cx.debug_bounds("settings-animations").unwrap();
+            let page = cx.debug_bounds("settings-page").unwrap();
+            assert!(switch.top() >= page.top() && switch.bottom() <= page.bottom());
+            cx.simulate_click(switch.center(), gpui::Modifiers::default());
+            cx.update(|_, cx| assert_eq!(cx.reduce_motion(), !enabled));
+            let saved = store.preferences().unwrap();
+            assert_eq!(saved.animations, enabled);
+            assert_eq!(saved.theme, original.theme);
+        }
+    }
 
     #[gpui::test]
     fn temporary_override_preserves_saved_palettes_and_locks_on_system_toggle(

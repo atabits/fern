@@ -74,7 +74,7 @@ pub(super) enum ListEntry {
 
 impl ListEntry {
     /// Counts, progress and task details can change without replacing the row.
-    fn same_item(&self, other: &Self) -> bool {
+    pub(super) fn same_item(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Row(Row::Task { task: a, .. }), Self::Row(Row::Task { task: b, .. })) => a.id == b.id,
             (Self::Row(Row::Section { section: a, .. }), Self::Row(Row::Section { section: b, .. })) => a == b,
@@ -139,10 +139,7 @@ fn compute_entry_project_ctx(entries: &[ListEntry]) -> Vec<EntryProjectCtx> {
     ctx
 }
 
-/// A round color option; `None` is "no color", drawn as an outlined circle.
-pub(super) fn chevron(collapsed: bool) -> Icon {
-    Icon::new(if collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).size(IconSize::XSmall)
-}
+pub(super) use ui::motion::disclosure as chevron;
 
 impl TodoView {
     pub(super) fn new_list_state() -> ListState {
@@ -242,6 +239,7 @@ impl TodoView {
                 entries.push(ListEntry::Habits);
             }
             entries.push(ListEntry::Countdowns);
+            self.track_list_changes(&entries, cx);
             self.sync_list(entries, rows);
             self.synced_list_key = Some(list_key);
         }
@@ -253,7 +251,8 @@ impl TodoView {
         let entry_bounds = self.list_entry_bounds.clone();
         let ctx = self.list_entry_ctx.get(ix).copied().unwrap_or_default();
         let indent_px = ctx.indent_px();
-        div()
+        let gap = self.drag_gap(ix, cx);
+        let row = div()
             .relative()
             .w_full()
             .px(px(LIST_COLUMN_INSET))
@@ -268,9 +267,9 @@ impl TodoView {
                 div()
                     .w_full()
                     .when(indent_px > 0., |el| el.pl(px(indent_px)))
-                    .child(self.render_entry_content(ix, ctx, cx)),
-            )
-            .into_any_element()
+                    .child(ui::motion::nudge(("drop-space", ix), self.render_entry_content(ix, ctx, cx), 0., gap)),
+            );
+        self.animate_entry(ix, row, cx)
     }
 
     pub(super) fn render_entry_content(&mut self, ix: usize, ctx: EntryProjectCtx, cx: &mut Context<Self>) -> AnyElement {
@@ -462,7 +461,7 @@ impl TodoView {
                     )
                     .when(collapsed && task_count > 0, |el| {
                         el.child(
-                            Label::new(task_count.to_string())
+                            ui::motion::Counter::new("subproject-count", task_count)
                                 .size(LabelSize::XSmall)
                                 .color(Color::Muted),
                         )
@@ -693,6 +692,21 @@ impl TodoView {
         false
     }
 
+    /// Keep hit testing on the original slots when making space for a drop.
+    fn drag_gap(&self, ix: usize, cx: &App) -> f32 {
+        if !cx.has_active_drag() { return 0.; }
+        let Some(plan) = self.panel_dnd.task_drop.as_ref() else { return 0.; };
+        let is_target = |index: usize| matches!(self.list_entries.get(index),
+            Some(ListEntry::Row(Row::Task { task, .. })) if task.id == plan.target_id);
+        if is_target(ix) {
+            if plan.after { -3. } else { 3. }
+        } else if plan.after && ix > 0 && is_target(ix - 1) {
+            3.
+        } else if !plan.after && is_target(ix + 1) {
+            -3.
+        } else { 0. }
+    }
+
     pub(super) fn render_drop_indicator(
         plan: &task_rows::TaskDropPlan,
         gutter: f32,
@@ -700,12 +714,17 @@ impl TodoView {
         dot_bg: Hsla,
     ) -> AnyElement {
         let left = px(plan.target_level.min(task_rows::MAX_VISUAL_TASK_INDENT) as f32 * INDENT + gutter);
+        let nested = plan.new_parent.is_some();
         div()
             .absolute()
             .left(left)
             .right_0()
-            .when(!plan.after, |s| s.top(px(-1.)))
-            .when(plan.after, |s| s.bottom(px(-1.)))
+            .when(!plan.after, |s| s.top(px(-4.)))
+            .when(plan.after, |s| s.bottom(px(-4.)))
+            .when(nested, |el| el.child(
+                div().absolute().left(px(-12.)).top(px(-7.)).w(px(10.)).h(px(9.))
+                    .border_l_2().border_b_2().rounded_bl(px(5.)).border_color(accent),
+            ))
             .h(px(2.))
             .bg(accent)
             .child(
@@ -964,6 +983,10 @@ impl TodoView {
         let id = task.id;
         let title_input = self.title_edit.as_ref().filter(|(editing, _, _)| *editing == id).map(|(_, input, _)| input.clone());
         let done = task.is_completed() || self.completing.contains_key(&id);
+        let completion = done.then(|| crate::completion_mark::settling(id, cx)).flatten().map(|start| {
+            let time = cx.background_executor().now().saturating_duration_since(start).as_secs_f32();
+            (ui::motion::ease((time - 0.06) / 0.12), ui::motion::ease((time - 0.12) / 0.14))
+        });
         let details = self.show_details && !task.notes.trim().is_empty();
         let wont_do = task.is_wont_do();
         let read_only = self.is_task_read_only(task);
@@ -1084,10 +1107,12 @@ impl TodoView {
                         cx.notify();
                     })
                     .ok();
-                    cx.new(|_| dragged.clone())
+                    cx.new(|_| dragged.preview(cursor_offset))
                 })
             })
-            .when(is_being_dragged, |el| el.opacity(0.45))
+            .when_some(completion, |el, (_, mute)| el.opacity(1. - 0.50 * mute))
+            .when(is_being_dragged, |el| el.opacity(0.38).border_1().border_color(accent))
+            .when(drop_indicator.as_ref().is_some_and(|p| p.new_parent == Some(id)), |el| el.bg(accent.opacity(0.12)))
             .when_some(drop_indicator, |el, plan| {
                 el.child(Self::render_drop_indicator(&plan, GUTTER, accent, theme.colors().background))
             })
@@ -1097,7 +1122,7 @@ impl TodoView {
             .rounded(px(6.))
             .cursor_pointer()
             .when(selected, |el| el.bg(theme.colors().ghost_element_selected))
-            .when(!selected, |el| el.hover(|s| s.bg(theme.colors().ghost_element_hover)))
+            .when(!selected, |el| el.child(ui::motion::Hover(theme.colors().ghost_element_hover)))
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 if cx.has_active_drag()
                     || this.title_edit.as_ref().is_some_and(|(editing, _, _)| *editing == id)
@@ -1157,7 +1182,7 @@ impl TodoView {
                         )
                     })
                     .when(task.pinned_at.is_some() && !closed_view, |el| {
-                        el.child(Icon::new(IconName::Pin).size(IconSize::XSmall).color(Color::Accent))
+                        el.child(ui::motion::Pin { size: IconSize::XSmall, color: Color::Accent })
                     })
                     .child(
                         v_flex()
@@ -1190,6 +1215,7 @@ impl TodoView {
                                     .max_w_full()
                                     .min_w_0()
                                     .self_start()
+                                    .relative()
                                     .when(done || wont_do, |el| el.text_color(theme.colors().text_muted))
                                     .child(if !fern_core::title_links::links(&task.title).is_empty() {
                                         let view = cx.entity().downgrade();
@@ -1216,10 +1242,12 @@ impl TodoView {
                                     } else {
                                         task.title.clone().into()
                                     })
-                                    // As the original: closed tasks are muted, not struck through.
-                                    .color(if done || wont_do || task.title.is_empty() { Color::Muted } else { Color::Default })
+                                    .color(if let Some((_, mute)) = completion {
+                                        Color::from(ui::motion::tint(theme.colors().text, theme.colors().text_muted, mute))
+                                    } else if done || wont_do || task.title.is_empty() { Color::Muted } else { Color::Default })
                                     .truncate().into_any_element()
                                     })
+                                    .when_some(completion, |el, (line, _)| el.child(ui::motion::strike(line, theme.colors().text_muted)))
                                     .debug_selector(|| format!("task-title-{id}"))
                                     .into_any_element()
                             })
@@ -1434,7 +1462,7 @@ impl TodoView {
                                 .child(Icon::new(IconName::ListTree).size(IconSize::XSmall).color(Color::Muted))
                                 .when(total_subs > 0, |row| {
                                     row.child(
-                                        Label::new(format!("{done_subs}/{total_subs}"))
+                                        ui::motion::Counter::new("subtask-progress", format!("{done_subs}/{total_subs}"))
                                             .size(LabelSize::XSmall)
                                             .color(Color::Muted),
                                     )
@@ -1543,9 +1571,11 @@ impl TodoView {
         rows_empty: bool,
         strings: &'static Strings,
         theme: &theme::Theme,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let focused = ui::motion::value("quick-add-focused", f32::from(add_focused), ui::motion::FAST, window, cx);
+        let detailed = ui::motion::value("quick-add-style", f32::from(self.preferences.detailed_input), ui::motion::NORMAL, window, cx);
         v_flex()
             .when(cfg!(test), |el| el.debug_selector(|| "todo-list-pane".to_owned()))
             .flex_1()
@@ -1836,7 +1866,7 @@ impl TodoView {
             .when(matches!(self.view, View::Completed | View::WontDo), |el| {
                 el.child(self.render_closed_filters(strings, cx))
             })
-            .when(!self.is_read_only_view() && !kanban_view && self.preferences.detailed_input, |el| el.child(self.render_detailed_add(strings, cx)))
+            .when(!self.is_read_only_view() && !kanban_view && self.preferences.detailed_input, |el| el.child(self.render_detailed_add(strings, detailed, cx)))
             .when(!self.is_read_only_view() && !kanban_view && !self.preferences.detailed_input, |el| el.child(
                 // Lined up with the task rows on both edges (`LIST_COLUMN_INSET`) and on the
                 // leading icon / text axes (`GUTTER` = 1 px border + `GUTTER - 1` left padding).
@@ -1844,14 +1874,14 @@ impl TodoView {
                     .when(cfg!(test), |el| el.debug_selector(|| "quick-add-box".to_owned()))
                     .mx(px(LIST_COLUMN_INSET))
                     .mb_2()
-                    .h(px(38.))
+                    .h(px(38. + 30. * detailed))
                     .flex_none()
                     .gap(px(ROW_ICON_GAP))
                     .pl(px(GUTTER - 1.))
                     .pr_3()
                     .rounded(px(6.))
                     .border_1()
-                    .border_color(if add_focused { theme.colors().accent } else { gpui::transparent_black() })
+                    .border_color(theme.colors().accent.opacity(focused))
                     .bg(theme.colors().surface_background)
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         window.focus(&input_focus, cx);
@@ -1860,7 +1890,7 @@ impl TodoView {
                         div()
                             .flex_none()
                             .when(cfg!(test), |el| el.debug_selector(|| "quick-add-plus".to_owned()))
-                            .child(Icon::new(IconName::Plus)),
+                            .child(Icon::new(IconName::Plus).rotate(-0.16 * (1. - focused))),
                     )
                     .child(div().flex_1().min_w_0().debug_selector(|| "quick-add-input".to_owned()).child(self.quick_add.input.clone()))
                     .children(self.shown_add_due().map(|(date, time)| {
@@ -1871,14 +1901,15 @@ impl TodoView {
                             None => label,
                         };
                         let has_repeat = self.quick_add.repeat || self.quick_add.draft.repeat.is_some();
-                        h_flex()
+                        let badge = h_flex()
                             .flex_none()
                             .gap_1()
                             .child(Icon::new(IconName::CalendarDays).size(IconSize::Small).color(Color::Accent))
                             .when(has_repeat, |el| {
                                 el.child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Accent))
                             })
-                            .child(Label::new(label).size(LabelSize::Small).color(Color::Accent))
+                            .child(Label::new(label).size(LabelSize::Small).color(Color::Accent));
+                        ui::motion::appear("inline-date", badge, -4., 0.)
                     }))
                     .when(self.shown_add_due().is_none(), |el| {
                         el.when_some(self.shown_add_horizon(cx), |el, h| {
@@ -1975,11 +2006,14 @@ impl TodoView {
                             .flex_1()
                             .min_h_0()
                             .w_full()
+                            .id(("list-viewport", self.list_motion.scope))
                             .child(
                                 list(self.list_state.clone(), cx.processor(|this, ix, _, cx| this.render_entry(ix, cx)))
                                     .size_full()
                                     .pb_4(),
                             )
+                            .children(self.departing_rows(cx))
+                            .child(div().absolute().inset_0().on_scroll_wheel(cx.listener(Self::scroll_task_list)))
                             .child(VerticalScrollbar::for_list("task-list-scroll", self.list_state.clone())),
                     ),
             ))
@@ -1990,7 +2024,7 @@ impl TodoView {
                         .py_2()
                         .border_t_1()
                         .border_color(theme.colors().border)
-                        .child(Label::new(error).color(Color::Error)),
+                        .child(ui::motion::alert("task-error", Label::new(error).color(Color::Error))),
                 )
             })
     }

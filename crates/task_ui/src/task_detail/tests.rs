@@ -547,6 +547,7 @@ fn text_edits_debounce_coalesce_and_flush_on_task_switch(cx: &mut gpui::TestAppC
 
     assert_eq!(edited_count.get(), 2, "keystrokes emit immediate in-memory updates");
     assert!(flushed_ids.borrow().is_empty(), "SQLite write is debounced within 250ms");
+    assert!(cx.debug_bounds("task-saved").is_none());
     assert_eq!(store.task(first.id).unwrap().unwrap().title, "Original");
 
     // Switching tasks flushes the coalesced edit synchronously without waiting 250ms.
@@ -554,6 +555,7 @@ fn text_edits_debounce_coalesce_and_flush_on_task_switch(cx: &mut gpui::TestAppC
     cx.run_until_parked();
     assert_eq!(store.task(first.id).unwrap().unwrap().title, "Original!?");
     assert_eq!(flushed_ids.borrow().as_slice(), &[first.id]);
+    assert!(cx.debug_bounds("task-saved").is_none(), "feedback cannot transfer to another task");
 
     // Waiting past the 250ms window flushes notes edits normally.
     cx.update(|window, cx| window.focus(&view.read(cx).notes.focus_handle(cx), cx));
@@ -562,6 +564,13 @@ fn text_edits_debounce_coalesce_and_flush_on_task_switch(cx: &mut gpui::TestAppC
     cx.run_until_parked();
     assert_eq!(store.task(second.id).unwrap().unwrap().notes, "hello");
     assert_eq!(flushed_ids.borrow().as_slice(), &[first.id, second.id]);
+    assert!(cx.debug_bounds("task-saved").is_some());
+    cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+    cx.run_until_parked();
+    cx.executor().advance_clock(ui::motion::FAST);
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("task-saved").is_none());
 }
 
 #[gpui::test]

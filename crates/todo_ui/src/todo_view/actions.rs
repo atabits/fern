@@ -204,7 +204,7 @@ impl TodoView {
                     .iter()
                     .filter_map(|id| self.tasks.iter().find(|t| t.id == *id))
                     .all(Task::is_completed);
-            self.run_batch(false, cx, move |store, ids| store.batch_complete(ids, !all_completed));
+            self.set_batch_completed(!all_completed, cx);
             return;
         }
         if let Some(id) = self.active_task_id() {
@@ -740,6 +740,7 @@ impl TodoView {
             let action = pending.undo.clone();
             if self.check(action.apply(&self.store)).is_some() {
                 self.completing.remove(&id);
+                desktop_common::celebration::cancel_task(cx);
                 if self.undo.as_ref().is_some_and(|(undo, _, _)| *undo == action) {
                     self.undo = None;
                 }
@@ -798,45 +799,52 @@ impl TodoView {
         self.reload(cx);
     }
 
+    pub(super) fn hold_completion(
+        &mut self, id: Id, index: usize, before: Task, action: crate::undo::UndoAction, cx: &mut Context<Self>,
+    ) {
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::completion_mark::SETTLE_DURATION).await;
+            this.update(cx, |this, cx| {
+                let prev_visible = if this.selected == Some(id) && this.uses_list_detail_panel() {
+                    this.visible_task_ids(i18n::t(cx), cx)
+                } else {
+                    Vec::new()
+                };
+                let removed = this.completing.remove(&id).is_some();
+                this.invalidate_rows();
+                if removed
+                    && this.selected == Some(id)
+                    && !this.tasks.iter().any(|t| t.id == id)
+                    && (this.advance_on_filter_completion()
+                        || this.store.task(id).ok().flatten().is_none_or(|t| !t.is_completed()))
+                {
+                    let next = this.fallback_selection_after_leave(id, &prev_visible, cx);
+                    this.selected = next.as_ref().map(|t| t.id);
+                    this.selection_anchor = this.selected;
+                    this.detail.update(cx, |detail, cx| detail.refresh(next, cx));
+                }
+                cx.notify();
+            }).ok();
+        });
+        self.completing.insert(id, CompletingTask {
+            before, index, view: self.view.clone(), undo: action, _timer: timer,
+        });
+        self.invalidate_rows();
+    }
+
     /// Shows the "Undo" toast for a few seconds.
     pub(super) fn offer_undo(&mut self, action: crate::undo::UndoAction, label: String, cx: &mut Context<Self>) {
         let completed = match &action {
             crate::undo::UndoAction::Reopen { id, .. } | crate::undo::UndoAction::ReopenRepeat { id, .. } => Some(*id),
             _ => None,
         };
+        self.completion_changed |= completed.is_some();
         if !cx.reduce_motion()
             && let Some(id) = completed
             && let Some((index, before)) = self.tasks_for_rows().into_iter().enumerate()
                 .find(|(_, task)| task.id == id && !task.is_closed())
         {
-            let timer = cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(crate::completion_mark::SETTLE_DURATION).await;
-                this.update(cx, |this, cx| {
-                    let prev_visible = if this.selected == Some(id) && this.uses_list_detail_panel() {
-                        this.visible_task_ids(i18n::t(cx), cx)
-                    } else {
-                        Vec::new()
-                    };
-                    let removed = this.completing.remove(&id).is_some();
-                    this.invalidate_rows();
-                    if removed
-                        && this.selected == Some(id)
-                        && !this.tasks.iter().any(|t| t.id == id)
-                        && (this.advance_on_filter_completion()
-                            || this.store.task(id).ok().flatten().is_none_or(|t| !t.is_completed()))
-                    {
-                        let next = this.fallback_selection_after_leave(id, &prev_visible, cx);
-                        this.selected = next.as_ref().map(|t| t.id);
-                        this.selection_anchor = this.selected;
-                        this.detail.update(cx, |detail, cx| detail.refresh(next, cx));
-                    }
-                    cx.notify();
-                }).ok();
-            });
-            self.completing.insert(id, CompletingTask {
-                before, index, view: self.view.clone(), undo: action.clone(), _timer: timer,
-            });
-            self.invalidate_rows();
+            self.hold_completion(id, index, before, action.clone(), cx);
         }
         let expected = action.clone();
         let timer = cx.spawn(async move |this, cx| {
@@ -858,6 +866,9 @@ impl TodoView {
         if let Some((action, label, _)) = self.undo.take() {
             let result = action.apply(&self.store);
             if self.check(result).is_some() {
+                if matches!(action, crate::undo::UndoAction::Reopen { .. } | crate::undo::UndoAction::ReopenRepeat { .. }) {
+                    desktop_common::celebration::cancel_task(cx);
+                }
                 self.completing.retain(|_, pending| pending.undo != action);
                 self.redo = Some((action, label));
             }
@@ -954,7 +965,9 @@ impl TodoView {
             View::Day(day) => self.store.move_dates(id, *day),
             View::All | View::Search(_) | View::Filter(_) | View::Summary => Ok(()),
         };
-        self.check(result);
+        if self.check(result).is_some() {
+            lists_panel::highlight_destination(view, cx);
+        }
         self.reload(cx);
     }
 

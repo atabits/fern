@@ -303,6 +303,8 @@ pub struct Bell {
 pub struct SyncButton {
     pub tooltip: String,
     pub failed: bool,
+    pub running: bool,
+    pub confirmed: bool,
     pub on_click: ClickCallback,
 }
 
@@ -355,6 +357,7 @@ pub fn render(
             .hover_color(gpui::transparent_black())
     };
     let entries = resolve_rail_entries(order, features, &plugin_views, strings);
+    let selection = ui::motion::Indicator::default();
     let mut rail_rows: Vec<AnyElement> = Vec::with_capacity(entries.len());
     for entry in entries {
         let section = entry.section;
@@ -397,6 +400,9 @@ pub fn render(
             .flex_none()
             .w(px(48.))
             .h(px(SLOT_HEIGHT))
+            .when(is_active && !is_dragged, |el| el.child(
+                div().absolute().size(px(38.)).left(px(5.)).top(px(6.)).child(selection.marker())
+            ))
             .on_hover(move |hovered: &bool, _, cx| {
                 on_hover(hover_section.clone(), *hovered, cx)
             })
@@ -409,7 +415,7 @@ pub fn render(
                 on_start_drag(drag_section.clone(), cx);
                 cx.new(|_| dragged.clone())
             })
-            .child(if is_dragged {
+            .child(ui::motion::reflow("icon-order", rail_rows.len() as u64, if is_dragged {
                 div()
                     .size(px(40.))
                     .rounded(px(8.))
@@ -474,7 +480,7 @@ pub fn render(
                             .color(icon_color),
                     )
                     .into_any_element()
-            })
+            }))
             .children(tooltip_el)
             .into_any_element();
         rail_rows.push(slot);
@@ -567,6 +573,8 @@ pub fn render(
                 "sidebar-sections-scroll",
                 v_flex()
                     .id("sidebar-sections")
+                    .relative()
+                    .child(selection.background("section-indicator".into(), colors.sidebar_icon.opacity(0.09), None, px(11.)))
                     .items_center()
                     .children(rail_rows),
             )
@@ -579,7 +587,8 @@ pub fn render(
             .compact(),
         )
         .children(sync.map(|sync| {
-            button("sync", IconName::RefreshCw)
+            button("sync", if sync.confirmed { IconName::Check } else { IconName::RefreshCw })
+                .spinning(sync.running)
                 .when(sync.failed, |b| b.icon_color(Color::Error).hover_icon_color(Color::Error))
                 .tooltip(Tooltip::text(sync.tooltip))
                 .on_click(sync.on_click)

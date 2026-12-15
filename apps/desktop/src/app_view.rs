@@ -231,6 +231,12 @@ impl AppView {
             desktop_common::sound::enabled(&store),
             cx,
         );
+        desktop_common::motion::refresh(cx);
+        cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                desktop_common::motion::refresh(cx);
+            }
+        }).detach();
         let store_features = initial_prefs.features;
         let rail_items = initial_prefs.rail_items.clone();
         let initial_section = Section::Tasks;
@@ -394,6 +400,7 @@ impl AppView {
             this.on_plugin_bus_changed(cx);
         })
         .detach();
+        cx.observe_global::<desktop_common::celebration::Celebration>(|_, cx| cx.notify()).detach();
         cx.observe_global::<i18n::CurrentLocale>(|_, cx| {
             let code = cx.global::<i18n::CurrentLocale>().0.code().to_owned();
             PluginHost::set_appearance(Some(code), None, cx);
@@ -1128,7 +1135,13 @@ impl Render for AppView {
             PopoverAttachment::new(Placement::RightTop, self.render_account_menu(window, cx)).into_any_element()
         });
         let features = self.features;
+        let syncing = matches!(self.sync, crate::sync::SyncStatus::Running);
+        let sync_finished = ui::motion::change(
+            "sync-finished", syncing, std::time::Duration::from_millis(940), window, cx,
+        ).is_some_and(|(previous, _)| previous && matches!(self.sync, crate::sync::SyncStatus::Done(_)));
         let sync_button = self.has_sync_config.then(|| sidebar::SyncButton {
+            running: syncing,
+            confirmed: sync_finished,
             tooltip: self.sync_tooltip(i18n::t(cx), cx),
             failed: matches!(self.sync, crate::sync::SyncStatus::Failed(_)),
             on_click: Box::new(cx.listener(|this, _, _, cx| this.sync_now(cx))),
@@ -1265,7 +1278,8 @@ impl Render for AppView {
             .when(self.statistics_open, |el| el.child(div().size_full().child(self.focus.clone())))
             .when_some(main_panel, |el, (rail, body)| el.children(rail).child(body))
             .when_some(self.search.clone(), |el, search| {
-                let scrim_opacity = if theme.is_dark() { 0.50 } else { 0.35 };
+                let entry = ui::motion::ease(ui::motion::enter("search-scrim", ui::motion::FAST, window, cx));
+                let scrim_opacity = (if theme.is_dark() { 0.50 } else { 0.35 }) * (0.25 + 0.75 * entry);
                 el.child(
                     div()
                         .id("search-modal-backdrop")
@@ -1294,6 +1308,7 @@ impl Render for AppView {
                             }),
                         )
                         .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(ui::motion::scrim(scrim_opacity))
                         .child(search),
                 )
             });
@@ -1307,9 +1322,11 @@ impl Render for AppView {
             .bg(theme.colors().background)
             .text_color(theme.colors().text)
             .child(content)
+            .children(desktop_common::celebration::overlay(window, cx))
             .child(self.title_bar.clone())
             .children(self.render_active_alerts(window, cx))
             .child(render_plugin_overlays(window, cx))
+            .child(ui::motion::PanelExits)
             // A ring under a finger held long enough: lifting it opens the context menu.
             .when_some(crate::touch::held(), |el, at| {
                 let accent = theme.colors().accent;

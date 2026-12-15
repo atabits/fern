@@ -43,6 +43,7 @@ impl ActivePreferences {
 
     /// Synchronizes the global from a loaded [`Preferences`] struct and completion sound flag.
     pub fn sync_from_preferences(prefs: &Preferences, completion_sound: bool, cx: &mut App) {
+        crate::motion::apply(prefs, cx);
         let next = Self {
             week_start: prefs.week_start,
             hour12: prefs.hour12,

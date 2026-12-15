@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod active_preferences;
 pub mod calendar;
+pub mod celebration;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cloud_vault;
 pub mod colors;
@@ -17,6 +18,7 @@ pub mod layout;
 pub mod logging;
 pub mod markdown_toolbar;
 pub mod month_calendar;
+pub mod motion;
 pub mod paths;
 pub mod plugin_bus;
 pub mod portable;

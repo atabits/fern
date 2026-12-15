@@ -96,8 +96,9 @@ impl TaskDetail {
             }))
             // As the original's, a tag is a plain chip; a click opens the tag picker, where it is
             // unticked.
-            .children(self.task_tags().into_iter().map(|tag| {
-                div()
+            .children(self.task_tags().into_iter().enumerate().map(|(ix, tag)| {
+                let key = SharedString::from(format!("tag-place-{tag}"));
+                let chip = div()
                     .id(SharedString::from(format!("tag-chip-{tag}")))
                     .when(!read_only, |el| {
                         el.cursor_pointer().on_click(cx.listener(|this, _, window, cx| {
@@ -120,7 +121,8 @@ impl TaskDetail {
                             let color = self.tag_color(&tag, cx);
                             Chip::new(tag, color).into_any_element()
                         }
-                    })
+                    });
+                ui::motion::reflow(key.clone(), ix as u64, ui::motion::appear(key, chip, -3., 0.))
             }))
             .when(!read_only, |el| {
                 let add_border = sticky.map_or(theme.colors().accent, |t| t.accent);
@@ -836,11 +838,29 @@ impl TaskDetail {
                             }),
                         )
                     })
-                    .child(div().flex_1().min_w_0())
+                    .child({
+                        let saved = self.saved_text_feedback.is_some() && !self.copied_feedback;
+                        let amount = ui::motion::value(
+                            "changes-saved", f32::from(saved), ui::motion::FAST, window, cx,
+                        );
+                        div().flex_1().min_w_0().flex().justify_center().items_center()
+                            .when(saved || amount > 0., |slot| {
+                                // Keep the footer width constant, including on narrow task cards.
+                                slot.child(
+                                    div().id("changes-saved-icon").debug_selector(|| "task-saved".into())
+                                        .min_w_0().overflow_hidden().opacity(amount)
+                                        .tooltip(Tooltip::text(strings.task_saved))
+                                        .child(Icon::new(IconName::Check)
+                                            .scale(0.7 + 0.3 * amount)
+                                            .size(IconSize::XSmall)
+                                            .color(sticky_tokens.map_or(Color::Accent, |t| Color::Custom(t.accent)))),
+                                )
+                            })
+                    })
                     .when(self.copied_feedback, |bar| {
                         let chip_bg = sticky_tokens.map_or_else(|| theme.colors().accent.opacity(0.14), |t| t.surface);
                         let chip_color = sticky_tokens.map_or(Color::Accent, |t| Color::Custom(t.accent));
-                        bar.child(
+                        bar.child(ui::motion::appear("copied-feedback",
                             h_flex()
                                 .flex_none()
                                 .gap_1()
@@ -850,7 +870,8 @@ impl TaskDetail {
                                 .bg(chip_bg)
                                 .child(Icon::new(IconName::Check).size(IconSize::XSmall).color(chip_color))
                                 .child(Label::new(strings.summary_copied).size(LabelSize::XSmall).color(chip_color)),
-                        )
+                            0., 3.,
+                        ))
                     })
                     .when(!sticky && self.word_count > 0, |bar| {
                         bar.child(

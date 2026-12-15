@@ -923,8 +923,10 @@ impl TodoView {
                         has_children: vrow.has_children,
                         collapsed: vrow.collapsed,
                     });
+                    let ix = col_items.len();
                     col_items.push(self.render_kanban_row(
                         i,
+                        ix,
                         vrow,
                         tag_colors,
                         tint,
@@ -1039,6 +1041,10 @@ impl TodoView {
             }
             let is_hover_target =
                 cx.has_active_drag() && self.kanban.hover_col.as_deref() == Some(col_key.as_str());
+            let hover_amount = ui::motion::value(
+                SharedString::from(format!("column-drag-{col_key}")), f32::from(is_hover_target),
+                ui::motion::FAST, window, cx,
+            );
             let col_bounds = self.kanban.col_bounds.clone();
             let col_key_for_bounds = col_key.clone();
             let col_key_for_ids = col_key.clone();
@@ -1056,10 +1062,10 @@ impl TodoView {
                     .relative()
                     .rounded(px(14.))
                     .border_1()
-                    .border_color(if is_hover_target { accent } else { gpui::transparent_black() })
+                    .border_color(accent.opacity(hover_amount))
                     .map(|el| {
-                        if is_hover_target {
-                            el.bg(accent.opacity(0.08))
+                        if hover_amount > 0. {
+                            el.bg(accent.opacity(0.08 * hover_amount))
                         } else {
                             match (tint, !has_cards) {
                                 (Some(c), true) => el.bg(gpui::linear_gradient(

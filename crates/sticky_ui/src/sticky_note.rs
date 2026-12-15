@@ -568,6 +568,10 @@ impl Render for StickyNote {
         let style = self.style();
         let foreground: gpui::Hsla = gpui::rgb(style.foreground()).into();
         let (background, titlebar) = PALETTE[style.color];
+        let background = ui::motion::color("sticky-paper", gpui::rgb(background).into(), ui::motion::PANEL, window, cx);
+        let titlebar = ui::motion::color("sticky-bar", gpui::rgb(titlebar).into(), ui::motion::PANEL, window, cx);
+        let reveal = ui::motion::change("sticky-fold", self.compact, ui::motion::NORMAL, window, cx)
+            .map_or(1., |(_, t)| ui::motion::ease(t));
         let hover_control = |el: gpui::Div| {
             el.when(!crate::touch::active(), |el| {
                 el.opacity(0.).group_hover("sticky-window", |style| style.opacity(1.))
@@ -607,7 +611,7 @@ impl Render for StickyNote {
                     this.dismiss_transients(window, cx);
                 }
             }))
-            .bg(gpui::rgb(background))
+            .bg(background)
             .text_color(foreground)
             // A strip to move the note by, with its close button.
             .child(
@@ -615,7 +619,7 @@ impl Render for StickyNote {
                     .flex_none()
                     .h_full()
                     .pr(px(5.))
-                    .when(!self.compact, |bar| bar.h(px(20.)).bg(gpui::rgb(titlebar)))
+                    .when(!self.compact, |bar| bar.h(px(20.)).bg(titlebar))
                     .child(
                         // As the title bar: Windows moves the window from the tagged area, the
                         // others once the pressed mouse moves. The close button stays out of it.
@@ -654,6 +658,7 @@ impl Render for StickyNote {
                                     .child(
                                         div()
                                             .debug_selector(|| "sticky-compact-title".into())
+                                            .opacity(0.35 + 0.65 * reveal)
                                             .w_full()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_size(px(14.))
@@ -723,7 +728,8 @@ impl Render for StickyNote {
             )
             .when(!self.compact, |note| {
                 note.child(
-                    div().flex_1().min_h_0()
+                    div().flex_1().min_h_0().opacity(0.35 + 0.65 * reveal)
+                        .top(px(-7. * (1. - reveal)))
                         .capture_any_mouse_down(cx.listener(|this, _, _, cx| { this.close_palette(cx); }))
                         .child(self.detail.clone()),
                 )

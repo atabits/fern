@@ -116,6 +116,7 @@ pub(super) fn month_picker(
     let strings = i18n::t(cx);
     let colors = cx.theme().colors();
     let today = Local::now().date_naive();
+    let selection = ui::motion::Indicator::default();
     let shift = Rc::new(shift);
     let pick = Rc::new(pick);
     let mut header_cfg = desktop_common::month_calendar::MonthHeaderConfig::surface(
@@ -129,6 +130,8 @@ pub(super) fn month_picker(
     header_cfg.sidebar_palette = true;
     header_cfg.header_height = Some(px(24.));
     v_flex()
+        .relative()
+        .child(selection.background("calendar-mini-selected".into(), colors.list_selected, None, px(11.)))
         .gap_1()
         .child(div().px_1().child(desktop_common::month_calendar::render_month_header(
             header_cfg,
@@ -176,7 +179,7 @@ pub(super) fn month_picker(
                                 .justify_center()
                                 .rounded_full()
                                 .when(is_today, |el| el.bg(colors.accent))
-                                .when(!is_today && is_selected, |el| el.bg(colors.list_selected))
+                                .when(is_selected || (is_today && selected.is_none()), |el| el.relative().child(selection.marker()))
                                 .when(!is_today && !is_selected, |el| {
                                     el.hover(|style| style.bg(colors.list_hover))
                                 })

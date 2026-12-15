@@ -216,6 +216,40 @@ impl TodoView {
         self.run_batch(false, cx, move |store, ids| store.batch_set_in_progress(ids, !all_in_progress));
     }
 
+    pub(super) fn set_batch_completed(&mut self, done: bool, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self.selected_task_ids().into_iter()
+            .filter(|id| !self.is_task_id_read_only(*id)).collect();
+        if ids.is_empty() { return; }
+        let result = self.store.batch_complete(&ids, done);
+        if self.check(result).is_some() && done {
+            self.completion_changed = true;
+            desktop_common::sound::play_complete(cx);
+            if !cx.reduce_motion() {
+                let selected: HashSet<_> = ids.into_iter().collect();
+                // Only retain rows in the viewport. The batch transaction does
+                // not return copies of advanced recurrences or cascaded children.
+                let visible: HashSet<_> = self.list_entry_bounds.borrow().keys().filter_map(|ix| {
+                    match self.list_entries.get(*ix) {
+                        Some(ListEntry::Row(Row::Task { task, .. })) => Some(task.id),
+                        _ => None,
+                    }
+                }).collect();
+                for (ix, task) in self.tasks_for_rows().into_iter().enumerate() {
+                    let id = task.id;
+                    if selected.contains(&id) && !task.is_closed() && (visible.contains(&id) || self.kanban.enabled) {
+                        crate::completion_mark::record(id, cx);
+                        if task.repeat.is_none() && !self.subtask_progress.contains_key(&id) && self.completing.len() < 64 {
+                            let undo = crate::undo::UndoAction::Reopen { id, cascaded: Vec::new() };
+                            self.hold_completion(id, ix, task, undo, cx);
+                        }
+                    }
+                }
+            }
+        }
+        self.batch_menu = None;
+        self.reload(cx);
+    }
+
     pub(super) fn run_batch(
         &mut self,
         clear_after: bool,
@@ -326,10 +360,7 @@ impl TodoView {
                                 None,
                             )
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if !all_completed {
-                                    desktop_common::sound::play_complete(cx);
-                                }
-                                this.run_batch(false, cx, move |store, ids| store.batch_complete(ids, !all_completed));
+                                this.set_batch_completed(!all_completed, cx);
                             })),
                         )
                         .child(
@@ -782,10 +813,7 @@ impl TodoView {
                         Color::Icon,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if !all_completed {
-                            desktop_common::sound::play_complete(cx);
-                        }
-                        this.run_batch(false, cx, move |store, ids| store.batch_complete(ids, !all_completed));
+                        this.set_batch_completed(!all_completed, cx);
                     })),
                 )
                 .child(

@@ -17,7 +17,26 @@ impl TodoView {
     }
 
     /// Today and Next 7 Days list the habits due today, unless turned off in the habit settings.
-    pub(super) fn reload_today_habits(&mut self, cx: &App) {
+    pub(super) fn reload_today_habits(&mut self, cx: &mut App) {
+        self.load_today_habits(None, cx);
+    }
+
+    pub(super) fn step_today_habit(
+        &mut self, id: Id, date: NaiveDate, has_goal: bool, was_checked: bool, cx: &mut Context<Self>,
+    ) {
+        let result = if has_goal {
+            self.store.step_checkin(id, date).map(|_| ())
+        } else {
+            self.store.toggle_checkin(id, date).map(|_| ())
+        };
+        if self.check(result).is_some() {
+            desktop_common::data_version::data_changed(cx.entity_id(), cx);
+            self.load_today_habits((!was_checked).then_some(id), cx);
+        }
+        cx.notify();
+    }
+
+    fn load_today_habits(&mut self, changed: Option<Id>, cx: &mut App) {
         self.today_habits = Rc::new(Vec::new());
         if !matches!(self.view, View::Today | View::Next7Days)
             || self.store.setting(crate::habit_view::IN_TODAY_SETTING).ok().flatten().as_deref() == Some("0")
@@ -36,6 +55,9 @@ impl TodoView {
                 let today_rec = recs.iter().find(|c| c.date == today);
                 let amount = today_rec.map_or(0.0, |c| c.value);
                 let checked = today_rec.is_some_and(|c| c.is_done());
+                if checked && changed == Some(habit.id) && !cx.reduce_motion() {
+                    desktop_common::celebration::habit(today, &fern_core::habit::done_dates(recs), cx);
+                }
                 let sec_idx = section_order.iter().position(|s| *s == habit.section).unwrap_or(section_order.len());
                 items.push((sec_idx, habit.sort_order, habit, checked, amount));
             }
@@ -67,7 +89,7 @@ impl TodoView {
                         } else {
                             strings.section_habits.to_owned()
                         }).weight(FontWeight::BOLD))
-                        .child(div().pl_1().child(Label::new(count.to_string()).size(LabelSize::Small).color(Color::Muted))),
+                        .child(div().pl_1().child(ui::motion::Counter::new("item-count", count).size(LabelSize::Small).color(Color::Muted))),
                 )
                 // As the original's rows: the icon and name, then "0 / 2 unit" and "Today" on
                 // the right, no box; a click checks the habit in or adds a step.
@@ -99,15 +121,7 @@ impl TodoView {
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    let result = if has_goal {
-                                        this.store.step_checkin(id, today).map(|_| ())
-                                    } else {
-                                        this.store.toggle_checkin(id, today).map(|_| ())
-                                    };
-                                    this.check(result);
-                                    desktop_common::data_version::data_changed(cx.entity_id(), cx);
-                                    this.reload_today_habits(cx);
-                                    cx.notify();
+                                    this.step_today_habit(id, today, has_goal, checked, cx);
                                 }))
                                 .child(crate::habit_view::avatar(habit, px(20.), cx)),
                         )
@@ -121,15 +135,7 @@ impl TodoView {
                         .child(Label::new(progress_text).size(LabelSize::Small).color(Color::Muted))
                         .child(Label::new(strings.today).size(LabelSize::Small).color(Color::Accent))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let result = if has_goal {
-                                this.store.step_checkin(id, today).map(|_| ())
-                            } else {
-                                this.store.toggle_checkin(id, today).map(|_| ())
-                            };
-                            this.check(result);
-                            desktop_common::data_version::data_changed(cx.entity_id(), cx);
-                            this.reload_today_habits(cx);
-                            cx.notify();
+                            this.step_today_habit(id, today, has_goal, checked, cx);
                         }))
                         .on_mouse_down(
                             gpui::MouseButton::Right,
@@ -263,7 +269,7 @@ impl TodoView {
                         .gap_1()
                         .pl(px(GUTTER))
                         .child(Label::new(strings.section_countdown).weight(FontWeight::BOLD))
-                        .child(div().pl_1().child(Label::new(count.to_string()).size(LabelSize::Small).color(Color::Muted))),
+                        .child(div().pl_1().child(ui::motion::Counter::new("item-count", count).size(LabelSize::Small).color(Color::Muted))),
                 )
                 .children(self.today_countdowns.iter().map(|countdown| {
                     let date = countdown.next_date(today);

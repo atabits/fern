@@ -72,6 +72,31 @@ pub fn clear_temporary(cx: &mut App) {
     }
 }
 
+struct PaletteChange {
+    source: Arc<Theme>,
+    target: Arc<Theme>,
+    start: ui::motion::Instant,
+}
+struct PaletteAnimation(Rc<PaletteChange>);
+impl Global for PaletteAnimation {}
+
+fn paint_palette(change: Rc<PaletteChange>, window: Option<&Window>, cx: &mut App) {
+    if !cx.try_global::<PaletteAnimation>().is_some_and(|p| Rc::ptr_eq(&p.0, &change)) {
+        return;
+    }
+    let time = ui::motion::elapsed(change.start, cx.background_executor().now(), ui::motion::NORMAL);
+    if time < 1. && !cx.reduce_motion() && let Some(window) = window.filter(|w| w.is_visible()) {
+        let amount = time * time * (3. - 2. * time);
+        let frame = change.target.transition_from(&change.source, amount, ui::motion::tint);
+        theme::set(frame, cx);
+        window.on_next_frame(move |window, cx| paint_palette(change, Some(window), cx));
+    } else {
+        theme::set_arc(change.target.clone(), cx);
+        cx.remove_global::<PaletteAnimation>();
+    }
+    cx.refresh_windows();
+}
+
 /// Applies `selection` to the active theme, returning `true` if the theme changed and windows
 /// were refreshed.
 pub fn apply_theme(selection: &ThemeSelection, window: &Window, cx: &mut App) -> bool {
@@ -85,13 +110,31 @@ pub fn apply_theme(selection: &ThemeSelection, window: &Window, cx: &mut App) ->
             remembered(selection, selection.mode.is_dark(dark), cx)
         }
     };
-    if !Arc::ptr_eq(cx.theme(), &theme) {
+    let existing = cx.try_global::<PaletteAnimation>().map_or(cx.theme(), |anim| &anim.0.target);
+    if Arc::ptr_eq(existing, &theme) {
+        return false;
+    }
+    if cx.reduce_motion() || !window.is_visible() || cx.theme().id() == theme.id() {
+        if cx.has_global::<PaletteAnimation>() {
+            cx.remove_global::<PaletteAnimation>();
+        }
         theme::set_arc(theme, cx);
         cx.refresh_windows();
-        true
     } else {
-        false
+        let change = Rc::new(PaletteChange {
+            source: cx.theme().clone(), target: theme, start: cx.background_executor().now(),
+        });
+        cx.set_global(PaletteAnimation(change.clone()));
+        paint_palette(change.clone(), Some(window), cx);
+        // The settings window can be closed before its next frame. Finish the
+        // shared palette on the app regardless of the lifetime of that window.
+        let timeout = cx.background_executor().timer(ui::motion::NORMAL + Duration::from_millis(32));
+        cx.spawn(async move |cx| {
+            timeout.await;
+            cx.update(|cx| paint_palette(change, None, cx));
+        }).detach();
     }
+    true
 }
 
 pub fn themes_dir() -> Result<PathBuf> {

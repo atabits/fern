@@ -518,6 +518,10 @@ impl HorizonsView {
         let mut col = div()
             .id(SharedString::from(format!("horizons-col-{col_key}")))
             .debug_selector(move || format!("horizons-col-{col_key_for_selector}"))
+            .when_some(self.landed.filter(|(to, _)| *to == target), |el, (_, start)| {
+                let t = ui::motion::elapsed(start, cx.background_executor().now(), ui::motion::FLOURISH);
+                el.bg(colors.accent.opacity(0.13 * (1. - t)))
+            })
             .h_full()
             .flex()
             .flex_col()

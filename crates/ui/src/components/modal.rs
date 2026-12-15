@@ -106,14 +106,19 @@ impl ParentElement for Modal {
 }
 
 impl RenderOnce for Modal {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let colors = theme.colors();
+        let t = crate::motion::ease(crate::motion::enter(
+            self.id.clone(), crate::motion::FAST, window, cx,
+        ));
         let scrim_opacity = if theme.is_dark() { 0.50 } else { 0.35 };
         let card_id: ElementId = (self.id.clone(), "card").into();
 
         let card = crate::v_flex()
             .id(card_id)
+            .relative()
+            .child(crate::motion::panel_edge(0., -4.))
             .p(self.padding)
             .gap(self.gap)
             .rounded(px(10.))
@@ -142,15 +147,16 @@ impl RenderOnce for Modal {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::black().opacity(scrim_opacity))
+            .bg(gpui::black().opacity(scrim_opacity * (0.25 + 0.75 * t)))
             .occlude()
+            .child(crate::motion::scrim(scrim_opacity * (0.25 + 0.75 * t)))
             .when_some(self.on_dismiss, |el, handler| {
                 el.on_click(move |ev, window, cx| {
                     cx.stop_propagation();
                     handler(ev, window, cx);
                 })
             })
-            .child(card)
+            .child(crate::motion::offset(card.opacity(0.4 + 0.6 * t), 0., -4. * (1. - t)))
     }
 }
 

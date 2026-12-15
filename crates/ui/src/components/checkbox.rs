@@ -95,7 +95,7 @@ impl Clickable for Checkbox {
 }
 
 impl RenderOnce for Checkbox {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = cx.theme().colors();
         if self.dismissed {
             return div()
@@ -118,6 +118,7 @@ impl RenderOnce for Checkbox {
         if let CheckMark::Stroke(started) = self.check_mark {
             let progress_color = self.tint.unwrap_or(colors.accent);
             let border = if !self.checked && self.in_progress { progress_color } else { self.tint.unwrap_or(colors.checkbox_border) };
+            let border = crate::motion::color(self.id.clone(), border, crate::motion::NORMAL, window, cx);
             return div()
                 .id(self.id)
                 .size(self.size)
@@ -134,7 +135,7 @@ impl RenderOnce for Checkbox {
                 .when(!self.checked, |el| {
                     el.border_1()
                         .border_color(border)
-                        .when_some(self.tint, |el, tint| el.bg(tint.opacity(0.12)))
+                        .when(self.tint.is_some(), |el| el.bg(border.opacity(0.12)))
                         .when(self.in_progress && self.tint.is_none(), |el| el.bg(progress_color.opacity(0.12)))
                         .hover(|style| style.border_color(colors.accent).bg(colors.accent.opacity(0.08)))
                         .active(|style| style.bg(colors.accent.opacity(0.18)))
@@ -205,7 +206,10 @@ fn check_stroke(started: Option<Instant>, border: Hsla, tint: Option<Hsla>, acce
 
             // The fill settles first; the check follows a moment later. All paint stays in
             // the original box, including its border, so neither phase changes the layout.
-            let ease_out = |t: f32| 1. - (1. - t.clamp(0., 1.)).powi(3);
+            let ease_out = crate::motion::ease;
+            // Keep the 16px click target. Only the painted square dips on contact.
+            let dip = (progress / 0.36).min(1.) * std::f32::consts::PI;
+            let bounds = bounds.dilate(-bounds.size.width * (0.055 * dip.sin()));
             let filled = ease_out(progress / 0.65);
             if let Some(tint) = tint {
                 window.paint_quad(fill(bounds, tint.opacity(0.12 * (1. - filled))).corner_radii(px(3.5)));

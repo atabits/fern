@@ -4,6 +4,84 @@ use gpui::{ExternalPaths, FileDropEvent, InputEvent as _, TestAppContext};
 
 #[cfg(debug_assertions)]
 #[gpui::test]
+fn task_header_drag_space_does_not_wrap_below_the_last_badge(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = Local::now().date_naive();
+    let task = store.add_task("Draft the proposal").unwrap();
+    store.set_due(task.id, Some(today), Some(NaiveTime::from_hms_opt(15, 0, 0).unwrap())).unwrap();
+    store.set_deadline(task.id, Some(today + chrono::Duration::days(3))).unwrap();
+    store.set_in_progress(task.id, true).unwrap();
+    let task = store.task(task.id).unwrap().unwrap();
+    cx.update(theme::init);
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store, window, cx);
+        detail.set_top_inset(true, cx);
+        detail.show(Some(task), cx);
+        detail
+    });
+
+    for locale in [i18n::Locale::En, i18n::Locale::Ru, i18n::Locale::De] {
+        cx.update(|_, cx| cx.set_global(CurrentLocale(locale)));
+        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+        cx.run_until_parked();
+        let header = cx.debug_bounds("task-detail-header").unwrap();
+        let status = cx.debug_bounds("task-detail-in-progress").unwrap();
+        let priority = cx.debug_bounds("task-detail-priority").unwrap();
+        // Leave just enough room for the visible controls and their gap, in any font or locale.
+        let width = px(800.) - (priority.left() - status.right()) + px(12.);
+        cx.simulate_resize(gpui::size(width, px(600.)));
+        cx.run_until_parked();
+        let compact = cx.debug_bounds("task-detail-header").unwrap();
+        let priority = cx.debug_bounds("task-detail-priority").unwrap();
+        assert_eq!(compact.size.height, header.size.height, "{locale:?}: no empty second row");
+        for id in ["task-detail-completion", "task-detail-due-date", "task-detail-deadline", "task-detail-in-progress"] {
+            let badge = cx.debug_bounds(id).unwrap();
+            assert!((badge.center().y - priority.center().y).abs() <= px(1.), "{locale:?}: {id} alignment");
+            assert!(badge.right() <= priority.left(), "{locale:?}: {id} overlaps priority");
+        }
+    }
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn narrow_task_header_keeps_actions_on_the_first_line_and_deadline_clickable(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = Local::now().date_naive();
+    let task = store.add_task("Long date range").unwrap();
+    store.set_due(task.id, Some(today), Some(NaiveTime::from_hms_opt(9, 0, 0).unwrap())).unwrap();
+    store.set_due_end(task.id, Some((today + chrono::Duration::days(44), None))).unwrap();
+    store.set_timezone(task.id, Some("America/New_York"), false).unwrap();
+    store.set_deadline(task.id, Some(today + chrono::Duration::days(30))).unwrap();
+    store.set_in_progress(task.id, true).unwrap();
+    let task = store.task(task.id).unwrap().unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(i18n::Locale::Ru));
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store, window, cx);
+        detail.set_top_inset(true, cx);
+        detail.show(Some(task), cx);
+        detail
+    });
+    cx.simulate_resize(gpui::size(px(340.), px(720.)));
+    cx.run_until_parked();
+
+    let due = cx.debug_bounds("task-detail-due-date").unwrap();
+    let deadline = cx.debug_bounds("task-detail-deadline").unwrap();
+    let priority = cx.debug_bounds("task-detail-priority").unwrap();
+    assert!(deadline.top() >= due.bottom(), "the long date range needs its own row");
+    assert!(deadline.right() <= priority.left(), "a long deadline must stay in the middle column");
+    let completion = cx.debug_bounds("task-detail-completion").unwrap();
+    assert!((completion.center().y - due.center().y).abs() <= px(1.));
+    assert!((priority.center().y - due.center().y).abs() <= px(1.));
+    cx.simulate_click(deadline.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("deadline-popup-ok").is_some());
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
 fn blank_lines_keep_their_height_when_task_notes_lose_focus(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     let task = store.add_task("Task").unwrap();

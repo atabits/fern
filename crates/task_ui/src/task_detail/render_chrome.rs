@@ -282,6 +282,9 @@ impl TaskDetail {
             theme,
             ..
         } = *meta;
+        // Keep both side controls level with the date even when later badges wrap.
+        // The 48 px header has 8 px padding on each side and a 1 px bottom border.
+        let first_row_height = px(31.);
         h_flex()
             .debug_selector(|| "task-detail-header".into())
             .when(self.top_inset, |el| el.mt(desktop_common::layout::header_inset(window, cx)))
@@ -290,25 +293,31 @@ impl TaskDetail {
             .py_2()
             .flex_none()
             .px_5()
-            .items_center()
+            .items_start()
             .border_b_1()
             .border_color(theme.colors().border)
             // The original's 15 px box and the short line after it; a note has neither.
             .when(task.kind != Kind::Note && self.session.draft.is_none(), |el| {
+                let checkbox = Checkbox::new("detail-checkbox")
+                    .size(px(15.))
+                    .toggle_state(done)
+                    .animate_completion(crate::completion_mark::started(task.id, cx))
+                    .dismissed(task.is_wont_do())
+                    .in_progress(in_progress)
+                    .lines(!self.checklist.is_empty())
+                    .tint(task_rows::priority_color(task.priority, theme))
+                    .when(!read_only, |cb| {
+                        cb.on_click(cx.listener(|this, _, _, cx| this.toggle_completed(cx)))
+                    });
                 el.child(
-                    Checkbox::new("detail-checkbox")
-                        .size(px(15.))
-                        .toggle_state(done)
-                        .animate_completion(crate::completion_mark::started(task.id, cx))
-                        .dismissed(task.is_wont_do())
-                        .in_progress(in_progress)
-                        .lines(!self.checklist.is_empty())
-                        .tint(task_rows::priority_color(task.priority, theme))
-                        .when(!read_only, |cb| {
-                            cb.on_click(cx.listener(|this, _, _, cx| this.toggle_completed(cx)))
-                        }),
+                    h_flex()
+                        .debug_selector(|| "task-detail-completion".into())
+                        .h(first_row_height)
+                        .flex_none()
+                        .gap_2()
+                        .child(checkbox)
+                        .child(div().w(px(1.)).h(px(14.)).flex_none().bg(theme.colors().border)),
                 )
-                .child(div().w(px(1.)).h(px(14.)).flex_none().bg(theme.colors().border))
             })
             .child(
                 h_flex()
@@ -322,6 +331,7 @@ impl TaskDetail {
                         h_flex()
                             .id("due-date")
                             .debug_selector(|| "task-detail-due-date".into())
+                            .min_h(first_row_height)
                             .flex_shrink(1.)
                             .min_w_0()
                             .max_w_full()
@@ -345,6 +355,7 @@ impl TaskDetail {
                     } else {
                         label_button("due-date", due.icon, due.text.clone(), due.color, button_hover)
                             .debug_selector(|| "task-detail-due-date".into())
+                            .min_h(first_row_height)
                             .flex_shrink(1.)
                             .when(due.repeats, |el| {
                                 el.child(
@@ -384,34 +395,27 @@ impl TaskDetail {
                             (label, color)
                         });
                         let trigger: AnyElement = match (read_only, dl_tone) {
-                            (true, Some((label, color))) => h_flex()
-                                .id("deadline-date")
-                                .debug_selector(|| "task-detail-deadline".into())
-                                .flex_none()
-                                .gap_1()
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded(px(6.))
-                                .opacity(0.75)
-                                .child(Icon::new(IconName::Target).size(IconSize::Small).color(color))
-                                .child(Label::new(label).size(LabelSize::Small).color(color))
-                                .into_any_element(),
                             (true, None) => return el,
-                            (false, Some((label, color))) => h_flex()
+                            (_, Some((label, color))) => h_flex()
                                 .id("deadline-date")
                                 .debug_selector(|| "task-detail-deadline".into())
-                                .flex_none()
+                                .min_w_0()
+                                .max_w_full()
+                                .flex_shrink(1.)
                                 .relative()
                                 .gap_1()
                                 .px_1p5()
                                 .py_0p5()
                                 .rounded(px(6.))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(button_hover))
                                 .child(Icon::new(IconName::Target).size(IconSize::Small).color(color))
-                                .child(Label::new(label).size(LabelSize::Small).color(color))
-                                .on_click(cx.listener(|this, _, window, cx| this.open_popup_from_ui(Popup::Deadline, window, cx)))
-                                .when(self.sticky_style.is_none() && self.session.popup == Some(Popup::Deadline), |el| {
+                                .child(Label::new(label).size(LabelSize::Small).color(color).truncate())
+                                .when(read_only, |el| el.opacity(0.75))
+                                .when(!read_only, |el| {
+                                    el.cursor_pointer()
+                                        .hover(move |s| s.bg(button_hover))
+                                        .on_click(cx.listener(|this, _, window, cx| this.open_popup_from_ui(Popup::Deadline, window, cx)))
+                                })
+                                .when(!read_only && self.sticky_style.is_none() && self.session.popup == Some(Popup::Deadline), |el| {
                                     el.child(PopoverAttachment::new(
                                         Placement::BelowLeft,
                                         self.render_deadline_popup(strings, window, cx),
@@ -462,15 +466,21 @@ impl TaskDetail {
                                 }),
                         )
                     })
-                    .when(self.top_inset, |el| {
-                        el.child(desktop_common::window_chrome::macos_window_drag_area(
-                            div().id("task-detail-header-drag").flex_1().min_w(px(16.)).h(px(28.)),
-                        ))
+                    .when(self.top_inset && cfg!(target_os = "macos"), |badges| {
+                        // Only the badges may wrap. The window drag area takes any space left over.
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(badges.flex_initial())
+                            .child(desktop_common::window_chrome::macos_window_drag_area(
+                                div().id("task-detail-header-drag").flex_1().min_w_0().h(px(28.)),
+                            ))
                     }),
             )
             .child(
-                div()
+                h_flex()
                     .debug_selector(|| "task-detail-priority".to_owned())
+                    .h(first_row_height)
                     .flex_none()
                     .relative()
                     .child(if read_only {

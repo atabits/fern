@@ -713,6 +713,8 @@ pub const ES: Strings = Strings {
     group_no_tags: "Sin etiquetas",
 
     select_task: "Selecciona una tarea para ver sus detalles",
+    live_markdown: "Vista previa de Markdown en vivo",
+    live_markdown_hint: "Ve el formato mientras escribes en las notas de las tareas. Coloca el cursor en el texto con formato para editar las marcas.",
     notes_placeholder: "Escribe algo",
     due_date: "Fecha límite",
     next_week: "Próxima semana",

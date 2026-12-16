@@ -713,6 +713,8 @@ pub const PL: Strings = Strings {
     group_no_tags: "Bez tagów",
 
     select_task: "Wybierz zadanie, aby zobaczyć szczegóły",
+    live_markdown: "Podgląd Markdown na żywo",
+    live_markdown_hint: "Formatowanie widać już podczas pisania notatek do zadań. Umieść kursor w sformatowanym tekście, aby edytować znaczniki.",
     notes_placeholder: "Napisz coś",
     due_date: "Termin",
     next_week: "Przyszły tydzień",

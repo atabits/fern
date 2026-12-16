@@ -583,6 +583,8 @@ pub struct Preferences {
     /// The add field's "Input Box Setting": "Detailed" (a taller box with a toolbar and an Add
     /// button) rather than "Simple".
     pub detailed_input: bool,
+    /// Render Markdown while editing task notes. Storage always keeps the original markup.
+    pub live_markdown: bool,
     /// Settings → Features: which of the original's optional sections show in the sidebar.
     pub features: Features,
     /// Settings → Notifications.
@@ -678,6 +680,7 @@ impl Default for Preferences {
             week_numbers: false,
             mini_calendar: true,
             detailed_input: false,
+            live_markdown: false,
             features: Features::default(),
             notifications: Notifications::default(),
             recognition: Recognition::default(),
@@ -707,6 +710,7 @@ const MINI_CALENDAR: &str = "mini_calendar";
 const INPUT_BOX: &str = "input_box";
 const SHOW_DATE_BY: &str = "show_date_by";
 const DETAIL_LAYOUT: &str = "detail_layout";
+const LIVE_MARKDOWN: &str = "live_markdown";
 const SHOW_SUBPROJECTS_IN_LIST: &str = "show_subprojects_in_list";
 const FEATURES: &str = "features";
 const DAILY_NOTIFICATION: &str = "daily_notification";
@@ -948,6 +952,7 @@ impl Store {
             week_numbers,
             mini_calendar,
             detailed_input,
+            live_markdown: get(LIVE_MARKDOWN) == Some("1"),
             countdown_dates,
             popup_details,
             show_subprojects_in_list,
@@ -1005,6 +1010,7 @@ impl Store {
             self.set_setting(DAILY_NOTIFICATION, &n.daily.map_or(String::new(), |t| t.format("%H:%M").to_string()))?;
             self.set_setting(DESKTOP_REMINDERS, if n.desktop { "1" } else { "0" })?;
             self.set_setting(CONSTANT_REMINDERS, if n.constant { "1" } else { "0" })?;
+            self.set_setting(LIVE_MARKDOWN, if preferences.live_markdown { "1" } else { "0" })?;
             self.set_setting(INPUT_BOX, if preferences.detailed_input { "detailed" } else { "simple" })?;
             self.set_setting(SHOW_DATE_BY, if preferences.countdown_dates { "countdown" } else { "task_time" })?;
             self.set_setting(DETAIL_LAYOUT, if preferences.popup_details { "popup" } else { "side" })?;

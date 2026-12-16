@@ -163,6 +163,7 @@ impl TaskDetail {
                 div().into_any_element()
             }
         } else if !notes_editing && !task.notes.trim().is_empty() {
+            let notes = self.notes.clone();
             div()
                 .id("notes-formatted")
                 .debug_selector(|| "task-notes-preview".to_owned())
@@ -174,8 +175,9 @@ impl TaskDetail {
                     cx.notify();
                 }))
                 // On the release, so that a click on a link opens it instead.
-                .on_click(move |_, window, cx| {
+                .on_click(move |event, window, cx| {
                     cx.stop_propagation();
+                    notes.update(cx, |input, cx| input.focus_markdown_at(event.position(), cx));
                     window.focus(&notes_focus_click, cx);
                 })
                 .child(render_markdown_interactive(

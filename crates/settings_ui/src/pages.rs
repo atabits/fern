@@ -993,6 +993,28 @@ impl SettingsWindow {
                 )),
         )
         .child({
+            let enabled = self.preferences.live_markdown;
+            v_flex().child(page_title(strings.group_notes)).child(
+                page_group(colors.surface_background).child(
+                    h_flex()
+                        .id("live-markdown")
+                        .debug_selector(|| "settings-live-markdown".to_owned())
+                        .px_4().py_2().gap_3()
+                        .cursor_pointer()
+                        .child(
+                            v_flex().flex_1().min_w_0().gap_1()
+                                .child(Label::new(strings.live_markdown).truncate())
+                                .child(div().text_size(px(11.)).text_color(colors.text_muted)
+                                    .child(strings.live_markdown_hint)),
+                        )
+                        .child(Switch::new().toggle_state(enabled))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.update(window, cx, |p| p.live_markdown = !enabled)
+                        })),
+                ),
+            )
+        })
+        .child({
             let r = self.preferences.recognition;
             type RecognitionCheck = (&'static str, bool, fn(&mut fern_core::Recognition));
             let section = |id: &'static str,

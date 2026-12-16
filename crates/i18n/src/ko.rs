@@ -713,6 +713,8 @@ pub const KO: Strings = Strings {
     group_no_tags: "태그 없음",
 
     select_task: "할 일을 선택해 상세 정보를 확인하세요",
+    live_markdown: "Markdown 실시간 미리 보기",
+    live_markdown_hint: "작업 메모를 입력하는 동안 서식이 바로 표시됩니다. 서식이 적용된 텍스트에 커서를 놓으면 마크업을 편집할 수 있습니다.",
     notes_placeholder: "내용을 입력하세요",
     due_date: "마감일",
     next_week: "다음 주",

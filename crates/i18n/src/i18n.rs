@@ -857,6 +857,8 @@ pub struct Strings {
     // Task details.
     pub select_task: &'static str,
     pub notes_placeholder: &'static str,
+    pub live_markdown: &'static str,
+    pub live_markdown_hint: &'static str,
     pub due_date: &'static str,
     pub next_week: &'static str,
     pub time: &'static str,

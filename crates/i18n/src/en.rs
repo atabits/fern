@@ -713,6 +713,8 @@ pub static EN: Strings = Strings {
     group_no_tags: "No Tags",
 
     select_task: "Select a task to see its details",
+    live_markdown: "Live Markdown preview",
+    live_markdown_hint: "See formatting as you type in task notes. Move the cursor into formatted text to edit the markup.",
     notes_placeholder: "Write something",
     due_date: "Due Date",
     next_week: "Next week",

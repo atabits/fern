@@ -710,6 +710,8 @@ pub static ZH_CN: Strings = Strings {
     group_no_date: "无日期",
     group_no_tags: "无标签",
     select_task: "选中任务查看详情",
+    live_markdown: "实时预览 Markdown",
+    live_markdown_hint: "编辑任务备注时实时显示格式。将光标移入已设置格式的文字即可编辑标记。",
     notes_placeholder: "备注信息",
     due_date: "截止日期",
     next_week: "下周",

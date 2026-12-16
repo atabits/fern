@@ -713,6 +713,8 @@ pub const TR: Strings = Strings {
     group_no_tags: "Etiketsiz",
 
     select_task: "Ayrıntılarını görmek için bir görev seçin",
+    live_markdown: "Canlı Markdown önizlemesi",
+    live_markdown_hint: "Görev notlarını yazarken biçimlendirmeyi anında görün. İşaretlemeyi düzenlemek için imleci biçimlendirilmiş metnin içine getirin.",
     notes_placeholder: "Bir şeyler yazın",
     due_date: "Son Tarih",
     next_week: "Gelecek hafta",

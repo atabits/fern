@@ -52,6 +52,7 @@ fn roundtrip() -> Result<()> {
         week_numbers: true,
         mini_calendar: false,
         detailed_input: true,
+        live_markdown: true,
         countdown_dates: true,
         popup_details: true,
         features: Features { matrix: false, countdown: false, ..Features::default() },

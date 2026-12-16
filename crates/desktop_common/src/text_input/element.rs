@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui::{
     App, AvailableSpace, Bounds, ContentMask, ElementId, ElementInputHandler, Entity,
     GlobalElementId, LayoutId, PaintQuad, Pixels, Point, SharedString, Style, TextRun,
@@ -5,13 +7,13 @@ use gpui::{
 };
 use theme::ActiveTheme;
 
-use super::TextInput;
+use super::{TextInput, markdown::MarkdownLayout};
 
 pub(super) const CARET_WIDTH: Pixels = px(2.);
 
 /// The layout from the last frame, used for mouse hit-testing, up/down arrows and IME.
 pub(super) struct TextLayout {
-    /// Paragraphs (split at `\n`), each with its offset in `content` and its vertical position.
+    /// Paragraphs (split at `\n`), each with its offset in the displayed text and its vertical position.
     pub(super) paragraphs: Vec<Paragraph>,
     pub(super) line_height: Pixels,
     pub(super) bounds: Bounds<Pixels>,
@@ -19,6 +21,7 @@ pub(super) struct TextLayout {
     pub(super) scroll_left: Pixels,
     /// The layout is of the placeholder, so its positions do not map to the text.
     pub(super) is_placeholder: bool,
+    pub(super) markdown: Option<Rc<MarkdownLayout>>,
 }
 
 pub(super) struct Paragraph {
@@ -37,6 +40,7 @@ impl TextLayout {
         if self.is_placeholder || self.paragraphs.is_empty() {
             return point(px(0.), px(0.));
         }
+        let offset = self.markdown.as_ref().map_or(offset, |md| md.offsets.to_display(offset));
         let paragraph = self
             .paragraphs
             .iter()
@@ -73,7 +77,8 @@ impl TextLayout {
         {
             Ok(index) | Err(index) => index,
         };
-        paragraph.start + index
+        let visible = paragraph.start + index;
+        self.markdown.as_ref().map_or(visible, |md| md.offsets.to_source(visible))
     }
 }
 
@@ -84,6 +89,7 @@ pub(super) struct TextElement {
 pub(super) struct PrepaintState {
     layout: Option<TextLayout>,
     cursor: Option<PaintQuad>,
+    paint_backgrounds: bool,
     selection: Vec<PaintQuad>,
     /// Tinted backgrounds under the highlighted ranges.
     highlights: Vec<PaintQuad>,
@@ -202,22 +208,44 @@ fn display_runs(
     (text, runs, is_placeholder)
 }
 
-fn shape(
-    text: SharedString,
-    runs: &[TextRun],
-    font_size: Pixels,
-    wrap_width: Option<Pixels>,
-    window: &Window,
-) -> Vec<WrappedLine> {
-    window
-        .text_system()
-        .shape_text(text, font_size, runs, wrap_width, None)
-        .map(|lines| lines.into_vec())
-        .unwrap_or_default()
+/// Reuse the same display text, styles and offset map for measurement and paint.
+#[derive(Clone)]
+pub(super) struct PreparedText {
+    pub(super) text: SharedString,
+    pub(super) runs: Rc<[TextRun]>,
+    pub(super) is_placeholder: bool,
+    pub(super) markdown: Option<Rc<MarkdownLayout>>,
+}
+
+fn prepare(input: &TextInput, window: &Window, cx: &App) -> PreparedText {
+    if input.live_markdown && !input.content.is_empty() && !input.masked {
+        return super::markdown::prepare(input, window, cx);
+    }
+    let theme = cx.theme();
+    let (text, runs, is_placeholder) = display_runs(
+        input, window, theme.colors().text_placeholder,
+        input.caret_color.unwrap_or(theme.colors().text_accent), theme.status().info,
+    );
+    PreparedText { text, runs: runs.into(), is_placeholder, markdown: None }
+}
+
+impl PreparedText {
+    fn shape(
+        &self, font_size: Pixels, line_height: Pixels, wrap_width: Option<Pixels>, window: &Window,
+    ) -> Vec<WrappedLine> {
+        if let Some(md) = &self.markdown && !md.headings.is_empty() {
+            return md.shape_with_headings(self, font_size, line_height, wrap_width, window);
+        }
+        window
+            .text_system()
+            .shape_text(self.text.clone(), font_size, &self.runs, wrap_width, None)
+            .map(|lines| lines.into_vec())
+            .unwrap_or_default()
+    }
 }
 
 impl Element for TextElement {
-    type RequestLayoutState = ();
+    type RequestLayoutState = Option<PreparedText>;
     type PrepaintState = PrepaintState;
 
     fn id(&self) -> Option<ElementId> {
@@ -239,24 +267,22 @@ impl Element for TextElement {
         style.size.width = relative(1.).into();
         style.min_size.width = px(0.).into();
         let line_height = window.line_height();
-        let placeholder_color = cx.theme().colors().text_placeholder;
         let input = self.input.read(cx);
         if !input.mode.wraps() {
             style.size.height = line_height.into();
-            return (window.request_layout(style, [], cx), ());
+            return (window.request_layout(style, [], cx), None);
         }
 
         // The height depends on the width, so it is measured during layout.
-        let highlight_color = input.caret_color.unwrap_or(cx.theme().colors().accent);
-        let link_color = cx.theme().status().info;
-        let (text, runs, _) = display_runs(input, window, placeholder_color, highlight_color, link_color);
+        let display = prepare(input, window, cx);
+        let measured = display.clone();
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let layout_id = window.request_measured_layout(style, move |known, available, window, _| {
             let width = known.width.or(match available.width {
                 AvailableSpace::Definite(width) => Some(width),
                 _ => None,
             });
-            let lines = shape(text.clone(), &runs, font_size, width.map(text_width), window);
+            let lines = measured.shape(font_size, line_height, width.map(text_width), window);
             let height = lines
                 .iter()
                 .map(|line| line.size(line_height).height)
@@ -264,7 +290,7 @@ impl Element for TextElement {
                 .max(line_height);
             size(width.unwrap_or_default(), height)
         });
-        (layout_id, ())
+        (layout_id, Some(display))
     }
 
     fn prepaint(
@@ -272,19 +298,19 @@ impl Element for TextElement {
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
         let theme = cx.theme().clone();
         let input = self.input.read(cx);
         let line_height = window.line_height();
-        let highlight_color = input.caret_color.unwrap_or(theme.colors().text_accent);
-        let (text, runs, is_placeholder) =
-            display_runs(input, window, theme.colors().text_placeholder, highlight_color, theme.status().info);
+        let display = request_layout.take().unwrap_or_else(|| prepare(input, window, cx));
+        let paint_backgrounds = display.runs.iter().any(|run| run.background_color.is_some());
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let wrap_width = input.mode.wraps().then_some(text_width(bounds.size.width));
-        let lines = shape(text, &runs, font_size, wrap_width, window);
+        let lines = display.shape(font_size, line_height, wrap_width, window);
+        let is_placeholder = display.is_placeholder;
         let text_y_offset = if !input.mode.wraps()
             && let [line] = lines.as_slice()
         {
@@ -308,6 +334,7 @@ impl Element for TextElement {
             bounds,
             scroll_left: px(0.),
             is_placeholder,
+            markdown: display.markdown,
         };
         let pending_offset = input.pending_click.map(|position| {
             if position.y < layout.bounds.top() {
@@ -319,8 +346,11 @@ impl Element for TextElement {
             }
         });
         if let Some(offset) = pending_offset {
-            let focus_handle = self.input.update(cx, |input, _| {
+            let focus_handle = self.input.update(cx, |input, cx| {
                 input.pending_click = None;
+                if input.live_markdown {
+                    cx.notify();
+                }
                 input.selected_range = offset..offset;
                 input.selection_reversed = false;
                 input.focus_handle.clone()
@@ -420,7 +450,7 @@ impl Element for TextElement {
                 .collect()
         };
 
-        PrepaintState { layout: Some(layout), cursor, selection, highlights, text_y_offset }
+        PrepaintState { layout: Some(layout), cursor, selection, highlights, text_y_offset, paint_backgrounds }
     }
 
     fn paint(
@@ -443,6 +473,14 @@ impl Element for TextElement {
         // WrappedLine's bounds control alignment, not clipping. Keep every text layer
         // inside the field, independently of whether its parent also clips overflow.
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            if prepaint.paint_backgrounds {
+                for paragraph in &layout.paragraphs {
+                    paragraph.line.paint_background(
+                        layout.origin() + point(px(0.), paragraph.top + prepaint.text_y_offset),
+                        layout.line_height, gpui::TextAlign::Left, Some(bounds), window, cx,
+                    ).ok();
+                }
+            }
             for quad in prepaint.highlights.drain(..) {
                 window.paint_quad(quad);
             }

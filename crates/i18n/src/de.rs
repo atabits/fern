@@ -713,6 +713,8 @@ pub const DE: Strings = Strings {
     group_no_tags: "Ohne Tags",
 
     select_task: "Aufgabe auswählen, um Details anzuzeigen",
+    live_markdown: "Markdown-Livevorschau",
+    live_markdown_hint: "In Aufgabennotizen wird die Formatierung schon beim Tippen angezeigt. Zum Bearbeiten der Markdown-Zeichen den Cursor in den formatierten Text setzen.",
     notes_placeholder: "Notiz schreiben",
     due_date: "Fälligkeitsdatum",
     next_week: "Nächste Woche",

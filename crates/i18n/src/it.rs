@@ -713,6 +713,8 @@ pub const IT: Strings = Strings {
     group_no_tags: "Senza tag",
 
     select_task: "Seleziona un'attività per vederne i dettagli",
+    live_markdown: "Anteprima Markdown in tempo reale",
+    live_markdown_hint: "Vedi la formattazione mentre scrivi nelle note delle attività. Posiziona il cursore nel testo formattato per modificare i marcatori.",
     notes_placeholder: "Scrivi qualcosa",
     due_date: "Scadenza",
     next_week: "Prossima settimana",

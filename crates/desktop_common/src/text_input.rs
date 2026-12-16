@@ -19,6 +19,7 @@ use unicode_segmentation::*;
 use crate::touch_keyboard;
 
 mod element;
+mod markdown;
 use element::{TextElement, TextLayout};
 #[cfg(test)]
 use element::{CARET_WIDTH, masked_text};
@@ -152,6 +153,8 @@ pub struct TextInput {
     content: SharedString,
     /// Title-only rich editing: display labels, but expose lossless Markdown to storage.
     title_document: Option<fern_core::title_links::TitleDocument>,
+    /// A display-only projection enabled specifically for task notes.
+    live_markdown: bool,
     placeholder: SharedString,
     text_color: Option<gpui::Hsla>,
     placeholder_color: Option<gpui::Hsla>,
@@ -192,6 +195,7 @@ impl TextInput {
             mode,
             content: "".into(),
             title_document: None,
+            live_markdown: false,
             placeholder: placeholder.into(),
             text_color: None,
             placeholder_color: None,
@@ -213,6 +217,19 @@ impl TextInput {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
         }
+    }
+
+    /// Task note inputs alone follow the global live preview preference.
+    pub fn with_task_markdown(mut self, cx: &mut Context<Self>) -> Self {
+        self.live_markdown = crate::ActivePreferences::get(cx).live_markdown;
+        cx.observe_global::<crate::ActivePreferences>(|input, cx| {
+            let enabled = crate::ActivePreferences::get(cx).live_markdown;
+            if input.live_markdown != enabled {
+                input.live_markdown = enabled;
+                cx.notify();
+            }
+        }).detach();
+        self
     }
 
     /// Lets the containing view handle Escape when this field has no edit to cancel.
@@ -356,6 +373,16 @@ impl TextInput {
             self.pending_click = Some(position);
         }
         cx.notify();
+    }
+
+    /// A click on a static task preview must use the newly mounted editor's
+    /// coordinates, even if a previous layout exists at another scroll position.
+    pub fn focus_markdown_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.live_markdown {
+            self.last_layout = None;
+            self.pending_click = Some(position);
+            cx.notify();
+        }
     }
 
     /// The selected byte range (the cursor when empty).
@@ -755,30 +782,44 @@ impl TextInput {
         cx.stop_propagation();
         self.context_menu = None;
         window.focus(&self.focus_handle, cx);
+        let offset = self.index_for_mouse_position(event.position);
+        if self.live_markdown && !self.read_only && event.click_count == 1
+            && event.modifiers == gpui::Modifiers::default()
+            && let Some(md) = self.last_layout.as_ref().and_then(|layout| layout.markdown.as_ref())
+            && let Some((updated, checked)) = md.offsets.toggle_checkbox(&self.content, offset)
+        {
+            if checked {
+                crate::sound::play_complete(cx);
+            }
+            self.edit(updated, self.selection(), window, cx);
+            return;
+        }
+
         self.is_selecting = true;
         self.open_touch_keyboard(window, cx);
 
         if event.modifiers.shift {
-            self.select_to(self.index_for_mouse_position(event.position), window, cx);
+            self.select_to(offset, window, cx);
         } else if event.click_count == 2 {
-            let offset = self.index_for_mouse_position(event.position);
             let range = self.word_range_at(offset);
             self.move_to(range.start, window, cx);
             self.select_to(range.end, window, cx);
             self.is_selecting = false;
         } else if event.click_count >= 3 {
-            let offset = self.index_for_mouse_position(event.position);
             let start = self.content[..offset].rfind('\n').map_or(0, |i| i + 1);
             let end = self.content[offset..].find('\n').map_or(self.content.len(), |i| offset + i);
             self.move_to(start, window, cx);
             self.select_to(end, window, cx);
             self.is_selecting = false;
         } else {
-            self.move_to(self.index_for_mouse_position(event.position), window, cx)
+            self.move_to(offset, window, cx)
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.live_markdown && self.is_selecting {
+            cx.notify();
+        }
         self.is_selecting = false;
     }
 
@@ -1094,7 +1135,8 @@ impl TextInput {
                 .min_by_key(|index| index.abs_diff(byte_offset))
                 .unwrap_or(0)
         } else {
-            offset
+            // A second input event can arrive before the previous edit has been laid out.
+            snap_char_boundary(&self.content, offset)
         }
     }
 

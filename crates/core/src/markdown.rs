@@ -4,6 +4,9 @@
 
 use std::ops::Range;
 
+mod live;
+pub use live::{LivePreview, LiveRole, LiveRun, OffsetMap};
+
 /// A toolbar button. The markers are the original's (its tooltips show them: `::Highlight::`,
 /// `~Underline~`, `- [ ] Check Item`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -240,33 +243,41 @@ pub struct Block {
 pub fn blocks(text: &str) -> Vec<Block> {
     text.lines()
         .map(|line| {
-            let trimmed = line.trim_start();
-            if let Some((alt, url)) = image(trimmed.trim_end()) {
-                return Block { kind: BlockKind::Image(url.to_owned()), text: alt.to_owned(), runs: Vec::new() };
-            }
-            let (kind, rest) = if trimmed.is_empty() {
-                (BlockKind::BlankLine, "")
-            } else if trimmed == "---" || trimmed == "***" {
-                (BlockKind::Divider, "")
-            } else if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
-                (BlockKind::Check(false), rest)
-            } else if let Some(rest) = trimmed.strip_prefix("- [x] ").or_else(|| trimmed.strip_prefix("- [X] ")) {
-                (BlockKind::Check(true), rest)
-            } else if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
-                (BlockKind::Bullet, rest)
-            } else if let Some(rest) = trimmed.strip_prefix("> ") {
-                (BlockKind::Quote, rest)
-            } else if let Some((level, rest)) = heading(trimmed) {
-                (BlockKind::Heading(level), rest)
-            } else if let Some((n, rest)) = numbered(trimmed) {
-                (BlockKind::Numbered(n), rest)
+            let (kind, rest) = classify(line);
+            let (text, runs) = if matches!(kind, BlockKind::Image(_)) {
+                (rest.to_owned(), Vec::new())
             } else {
-                (BlockKind::Paragraph, line)
+                inline(rest)
             };
-            let (text, runs) = inline(rest);
             Block { kind, text, runs }
         })
         .collect()
+}
+
+fn classify(line: &str) -> (BlockKind, &str) {
+    let trimmed = line.trim_start();
+    if let Some((alt, url)) = image(trimmed.trim_end()) {
+        return (BlockKind::Image(url.to_owned()), alt);
+    }
+    if trimmed.is_empty() {
+        (BlockKind::BlankLine, "")
+    } else if trimmed == "---" || trimmed == "***" {
+        (BlockKind::Divider, "")
+    } else if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
+        (BlockKind::Check(false), rest)
+    } else if let Some(rest) = trimmed.strip_prefix("- [x] ").or_else(|| trimmed.strip_prefix("- [X] ")) {
+        (BlockKind::Check(true), rest)
+    } else if let Some(rest) = trimmed.strip_prefix("- ").or_else(|| trimmed.strip_prefix("* ")) {
+        (BlockKind::Bullet, rest)
+    } else if let Some(rest) = trimmed.strip_prefix("> ") {
+        (BlockKind::Quote, rest)
+    } else if let Some((level, rest)) = heading(trimmed) {
+        (BlockKind::Heading(level), rest)
+    } else if let Some((n, rest)) = numbered(trimmed) {
+        (BlockKind::Numbered(n), rest)
+    } else {
+        (BlockKind::Paragraph, line)
+    }
 }
 
 /// A line that is just an image, `![alt](url)`: its alt text and address.
@@ -292,6 +303,23 @@ fn numbered(line: &str) -> Option<(u32, &str)> {
 
 /// Takes the inline markers out of a line: its plain text and the styled runs of it.
 fn inline(line: &str) -> (String, Vec<(std::ops::Range<usize>, Style)>) {
+    let mut text = String::with_capacity(line.len());
+    let mut runs = Vec::new();
+    let mut at = 0;
+    visit_inline(line, |span, body, style| {
+        text.push_str(&line[at..span.start]);
+        let start = text.len();
+        text.push_str(&line[body]);
+        runs.push((start..text.len(), style));
+        at = span.end;
+    });
+    text.push_str(&line[at..]);
+    (text, runs)
+}
+
+/// Report both the full source span and its visible content. The static preview
+/// strips delimiters, while a live editor can reveal them at the caret.
+fn visit_inline(line: &str, mut emit: impl FnMut(Range<usize>, Range<usize>, Style)) {
     type Marker = (&'static str, fn(&mut Style));
     // Longer markers first, so `**` is not read as two `*` and `~~` not as two `~`.
     const MARKERS: [Marker; 6] = [
@@ -302,28 +330,32 @@ fn inline(line: &str) -> (String, Vec<(std::ops::Range<usize>, Style)>) {
         ("~", |s| s.underline = true),
         ("`", |s| s.code = true),
     ];
-    let mut text = String::new();
-    let mut runs = Vec::new();
     let mut rest = line;
+    let mut links_possible = true;
     'outer: while !rest.is_empty() {
+        // Skip plain text in one pass. Each candidate is ASCII and thus a UTF-8 boundary.
+        let Some(next) = rest.bytes().position(|b| matches!(b, b'[' | b'h' | b'*' | b'~' | b':' | b'`')) else {
+            break;
+        };
+        rest = &rest[next..];
+        let at = line.len() - rest.len();
         // A link: [text](url).
-        if let Some(after) = rest.strip_prefix('[')
-            && let Some(close) = after.find("](")
-            && let Some(end) = after[close + 2..].find(')')
-        {
-            let label = &after[..close];
-            let url = &after[close + 2..close + 2 + end];
-            let start = text.len();
-            text.push_str(label);
-            runs.push((start..text.len(), Style { link: Some(url.to_owned()), ..Default::default() }));
-            rest = &after[close + 3 + end..];
-            continue;
+        if links_possible && let Some(after) = rest.strip_prefix('[') {
+            if let Some(close) = after.find("](")
+                && let Some(end) = after[close + 2..].find(')')
+            {
+                let url = &after[close + 2..close + 2 + end];
+                let len = close + end + 4;
+                emit(at..at + len, at + 1..at + 1 + close, Style { link: Some(url.to_owned()), ..Default::default() });
+                rest = &rest[len..];
+                continue;
+            }
+            // No closing sequence remains. Avoid rescanning an incomplete line for every '['.
+            links_possible = false;
         }
         if rest.starts_with("http://") || rest.starts_with("https://") {
             let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-            let start = text.len();
-            text.push_str(&rest[..end]);
-            runs.push((start..text.len(), Style { link: Some(rest[..end].to_owned()), ..Default::default() }));
+            emit(at..at + end, at..at + end, Style { link: Some(rest[..end].to_owned()), ..Default::default() });
             rest = &rest[end..];
             continue;
         }
@@ -332,21 +364,16 @@ fn inline(line: &str) -> (String, Vec<(std::ops::Range<usize>, Style)>) {
                 && let Some(end) = after.find(marker)
                 && end > 0
             {
-                let inner = &after[..end];
-                let start = text.len();
-                text.push_str(inner);
+                let start = at + marker.len();
                 let mut style = Style::default();
                 set(&mut style);
-                runs.push((start..text.len(), style));
+                emit(at..start + end + marker.len(), start..start + end, style);
                 rest = &after[end + marker.len()..];
                 continue 'outer;
             }
         }
-        let ch = rest.chars().next().expect("rest is not empty");
-        text.push(ch);
-        rest = &rest[ch.len_utf8()..];
+        rest = &rest[1..];
     }
-    (text, runs)
 }
 
 /// Formats a task (with its optional checklist and subtasks) as Markdown
@@ -500,23 +527,30 @@ pub fn count_words(text: &str) -> usize {
 /// Toggles a Markdown checklist line (`- [ ] ` ↔ `- [x] `) at `line_index`, returning the updated
 /// text and the new checked state (`true` if now checked).
 pub fn toggle_check_line(text: &str, line_index: usize) -> Option<(String, bool)> {
-    let mut lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
-    let line = lines.get_mut(line_index)?;
-    let indent_len = line.len() - line.trim_start().len();
-    let indent = &line[..indent_len];
-    let trimmed = &line[indent_len..];
-    let (new_line, checked) = if let Some(rest) = trimmed.strip_prefix("- [ ] ") {
-        (format!("{indent}- [x] {rest}"), true)
-    } else {
-        let rest = trimmed.strip_prefix("- [x] ").or_else(|| trimmed.strip_prefix("- [X] "))?;
-        (format!("{indent}- [ ] {rest}"), false)
-    };
-    *line = new_line;
-    let mut out = lines.join("\n");
-    if text.ends_with('\n') {
-        out.push('\n');
+    let mut offset = 0;
+    for (index, line) in text.split_inclusive('\n').enumerate() {
+        if index == line_index {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() {
+                return None;
+            }
+            return toggle_check_at(text, offset + line.len() - trimmed.len());
+        }
+        offset += line.len();
     }
-    Some((out, checked))
+    None
+}
+
+// Only the check mark changes. Preserve indentation, line endings and byte offsets.
+fn toggle_check_at(text: &str, at: usize) -> Option<(String, bool)> {
+    let checked = match text.get(at..at + 6)? {
+        "- [ ] " => true,
+        "- [x] " | "- [X] " => false,
+        _ => return None,
+    };
+    let mut updated = text.to_owned();
+    updated.replace_range(at + 3..at + 4, if checked { "x" } else { " " });
+    Some((updated, checked))
 }
 
 #[cfg(test)]
@@ -570,6 +604,9 @@ mod tests {
         assert!(!checked);
         assert_eq!(untoggled, "# Notes\n- [x] buy milk\n  - [ ] call mom\n");
         assert!(toggle_check_line(src, 0).is_none());
+        let crlf = " \r\n  - [X] check\r\n";
+        assert!(toggle_check_line(crlf, 0).is_none());
+        assert_eq!(toggle_check_line(crlf, 1).unwrap().0, " \r\n  - [ ] check\r\n");
     }
 
     fn run(text: &str, selection: Range<usize>, format: Format) -> (String, String) {

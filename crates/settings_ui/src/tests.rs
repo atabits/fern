@@ -376,6 +376,29 @@ fn about_page_renders_auto_backups_db_health_and_restore_confirmation(
 }
 
 #[gpui::test]
+fn live_markdown_switch_updates_open_editors_and_persists(cx: &mut gpui::TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(Locale::En));
+    });
+    let (_settings, cx) = cx.add_window_view(|_, cx| {
+        let mut settings = SettingsWindow::new(store.clone(), SettingsHost::noop(cx), cx);
+        settings.set_page(Page::More, cx);
+        settings
+    });
+    cx.simulate_resize(gpui::size(px(800.), px(600.)));
+    assert!(!store.preferences().unwrap().live_markdown);
+    for expected in [true, false] {
+        let toggle = cx.debug_bounds("settings-live-markdown").unwrap();
+        cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(store.preferences().unwrap().live_markdown, expected);
+        cx.update(|_, cx| assert_eq!(desktop_common::ActivePreferences::get(cx).live_markdown, expected));
+    }
+}
+
+#[gpui::test]
 fn features_page_toggles_sections_omits_things_and_plugins_page_renders(
     cx: &mut gpui::TestAppContext,
 ) {

@@ -257,6 +257,7 @@ impl TaskDetail {
         });
         let notes = cx.new(|cx| {
             TextInput::new(Mode::MultiLine, strings.notes_placeholder, cx)
+                .with_task_markdown(cx)
                 .without_cancel()
                 .intercept_image_paste()
         });

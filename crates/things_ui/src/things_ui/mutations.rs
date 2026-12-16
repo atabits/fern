@@ -241,6 +241,7 @@ impl ThingsView {
         let notes = cx.new(|cx| {
             let mut ti =
                 TextInput::new(Mode::MultiLine, strings.things_notes_placeholder, cx)
+                    .with_task_markdown(cx)
                     .without_cancel();
             if !task.notes.is_empty() {
                 ti.set_text(task.notes.clone(), cx);

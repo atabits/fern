@@ -80,6 +80,52 @@ fn narrow_task_header_keeps_actions_on_the_first_line_and_deadline_clickable(cx:
     assert!(cx.debug_bounds("deadline-popup-ok").is_some());
 }
 
+#[gpui::test]
+fn live_markdown_toolbar_edit_survives_focus_change_and_task_switch(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let first = store.add_task("First").unwrap();
+    let second = store.add_task("Second").unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+        desktop_common::ActivePreferences::update(cx, |p| p.live_markdown = true);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store.clone(), window, cx);
+        detail.show(Some(first.clone()), cx);
+        window.focus(&detail.notes.focus_handle(cx), cx);
+        detail
+    });
+    cx.simulate_resize(gpui::size(px(402.), px(760.)));
+    cx.simulate_input("Fern");
+    cx.simulate_keystrokes("secondary-a");
+    cx.update(|window, cx| view.update(cx, |detail, cx| {
+        detail.toolbar_action(ToolbarAction::Format(Some(fern_core::markdown::Format::Bold)), window, cx);
+        assert_eq!(detail.notes.read(cx).text(), "**Fern**");
+    }));
+    cx.simulate_keystrokes("end");
+    cx.simulate_input("\n- [ ] Отправить\n[文档](https://example.test)");
+    cx.run_until_parked();
+    let expected = "**Fern**\n- [ ] Отправить\n[文档](https://example.test)";
+    cx.update(|window, cx| {
+        let detail = view.read(cx);
+        assert_eq!(detail.notes.read(cx).text(), expected);
+        assert!(detail.notes.focus_handle(cx).is_focused(window));
+        assert!(!window.painted_underlines().is_empty());
+        window.focus(&detail.title.focus_handle(cx), cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("task-notes-preview").is_some());
+    cx.update(|_, cx| view.update(cx, |detail, cx| {
+        detail.show(Some(second), cx);
+        assert!(detail.notes.read(cx).text().is_empty());
+        let saved = store.task(first.id).unwrap().unwrap();
+        assert_eq!(saved.notes, expected);
+        detail.show(Some(saved), cx);
+        assert_eq!(detail.notes.read(cx).text(), expected);
+    }));
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn blank_lines_keep_their_height_when_task_notes_lose_focus(cx: &mut TestAppContext) {

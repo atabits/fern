@@ -713,6 +713,8 @@ pub const FR: Strings = Strings {
     group_no_tags: "Sans étiquette",
 
     select_task: "Sélectionnez une tâche pour voir ses détails",
+    live_markdown: "Aperçu Markdown en direct",
+    live_markdown_hint: "La mise en forme apparaît pendant la saisie des notes de tâche. Placez le curseur dans le texte mis en forme pour modifier le balisage.",
     notes_placeholder: "Écrire une note…",
     due_date: "Échéance",
     next_week: "Semaine prochaine",

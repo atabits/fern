@@ -713,6 +713,8 @@ pub const JA: Strings = Strings {
     group_no_tags: "タグなし",
 
     select_task: "タスクを選択して詳細を表示",
+    live_markdown: "Markdown のライブプレビュー",
+    live_markdown_hint: "タスクのメモに入力すると書式がすぐに反映されます。書式付きのテキストにカーソルを置くと、記法を編集できます。",
     notes_placeholder: "メモを入力",
     due_date: "期限",
     next_week: "来週",

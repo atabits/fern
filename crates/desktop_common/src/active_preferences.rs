@@ -16,6 +16,7 @@ pub struct ActivePreferences {
     pub hour12: bool,
     pub date_format: Option<DateFormat>,
     pub week_numbers: bool,
+    pub live_markdown: bool,
     pub horizons_enabled: bool,
     pub completion_sound: bool,
 }
@@ -27,6 +28,7 @@ impl Default for ActivePreferences {
             hour12: false,
             date_format: None,
             week_numbers: false,
+            live_markdown: false,
             horizons_enabled: true,
             completion_sound: true,
         }
@@ -49,6 +51,7 @@ impl ActivePreferences {
             hour12: prefs.hour12,
             date_format: prefs.date_format,
             week_numbers: prefs.week_numbers,
+            live_markdown: prefs.live_markdown,
             horizons_enabled: prefs.features.horizons,
             completion_sound,
         };

@@ -41,6 +41,160 @@ fn rich_title_keeps_labels_and_underlines_while_focused_and_preserves_urls_on_un
     }));
 }
 
+fn markdown_editor(cx: &mut TestAppContext) -> (Entity<TextInput>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        crate::ActivePreferences::update(cx, |p| p.live_markdown = true);
+    });
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let input = cx.new(|cx| TextInput::new(Mode::MultiLine, "", cx).with_task_markdown(cx));
+        window.focus(&input.focus_handle(cx), cx);
+        InputHost { input }
+    });
+    cx.simulate_resize(size(px(402.), px(640.)));
+    cx.run_until_parked();
+    (cx.update(|_, cx| host.read(cx).input.clone()), cx)
+}
+
+fn displayed_note(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> String {
+    cx.run_until_parked();
+    cx.update(|_, cx| input.read(cx).last_layout.as_ref().unwrap().paragraphs.iter()
+        .map(|p| p.line.text.as_ref()).collect::<Vec<&str>>().join("\n"))
+}
+
+#[gpui::test]
+fn live_markdown_renders_while_typing_and_observes_preference_changes(cx: &mut TestAppContext) {
+    let (input, cx) = markdown_editor(cx);
+    cx.simulate_input("## Test\n**bold");
+    assert_eq!(displayed_note(&input, cx), "Test\n**bold");
+    cx.simulate_input("**");
+    assert_eq!(displayed_note(&input, cx), "Test\nbold");
+    cx.update(|window, cx| {
+        let input = input.read(cx);
+        let prepared = markdown::prepare(input, window, cx);
+        assert!(prepared.runs.iter().any(|r| r.len == 4 && r.font.weight == gpui::FontWeight::BOLD));
+        assert_eq!(input.text(), "## Test\n**bold**");
+        assert!(input.focus_handle.is_focused(window));
+    });
+    cx.simulate_input(" and [link](https://example.test)\n- [x] done\n- [ ] next");
+    assert_eq!(displayed_note(&input, cx), "Test\nbold and link\n☑ done\n☐ next");
+    let source = cx.update(|window, cx| {
+        assert!(!window.painted_underlines().is_empty());
+        crate::ActivePreferences::update(cx, |p| p.live_markdown = false);
+        input.read(cx).text().to_owned()
+    });
+    assert_eq!(displayed_note(&input, cx), source);
+    cx.update(|_, cx| crate::ActivePreferences::update(cx, |p| p.live_markdown = true));
+    assert_eq!(displayed_note(&input, cx), "Test\nbold and link\n☑ done\n☐ next");
+    cx.update(|_, cx| assert_eq!(input.read(cx).selection(), source.len()..source.len()));
+}
+
+#[gpui::test]
+fn live_markdown_click_ime_and_history_edit_the_source(cx: &mut TestAppContext) {
+    let (input, cx) = markdown_editor(cx);
+    let source = "🌱 [Fern](https://example.test) **hello**\n\n- [ ] 中文";
+    cx.simulate_input(source);
+    assert_eq!(displayed_note(&input, cx), "🌱 Fern hello\n\n☐ 中文");
+    let index = source.find("llo").unwrap();
+    let utf16 = source[..index].encode_utf16().count();
+    let position = cx.update(|window, cx| input.update(cx, |input, cx| {
+        let bounds = input.bounds_for_range(utf16..utf16, Bounds::default(), window, cx).unwrap();
+        let pos = bounds.center() + point(px(0.1), px(0.));
+        assert_eq!(input.character_index_for_point(pos, window, cx), Some(utf16));
+        pos
+    }));
+    cx.simulate_click(position, Modifiers::default());
+    assert_eq!(displayed_note(&input, cx), "🌱 Fern **hello**\n\n☐ 中文");
+    cx.update(|window, cx| input.update(cx, |input, cx| {
+        assert_eq!(input.selection(), index..index);
+        input.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+    }));
+    assert_eq!(displayed_note(&input, cx), "🌱 Fern **henillo**\n\n☐ 中文");
+    cx.update(|window, cx| input.update(cx, |input, cx| {
+        assert_eq!(input.marked_text_range(window, cx), Some(utf16..utf16 + 2));
+        input.replace_text_in_range(None, "你", window, cx);
+        assert_eq!(input.text(), source.replace("hello", "he你llo"));
+        input.undo(&Undo, window, cx);
+        assert_eq!(input.text(), source);
+        input.redo(&Redo, window, cx);
+        assert_eq!(input.text(), source.replace("hello", "he你llo"));
+        input.select_all(&SelectAll, window, cx);
+    }));
+    assert_eq!(displayed_note(&input, cx), source.replace("hello", "he你llo"));
+}
+
+#[gpui::test]
+fn live_markdown_keeps_wrapped_lines_still_while_dragging(cx: &mut TestAppContext) {
+    let (input, cx) = markdown_editor(cx);
+    let source = "# Заголовок\nA long line of text in a narrow task card with a wrapped **selection** here.";
+    cx.simulate_input(source);
+    let folded = displayed_note(&input, cx);
+    let start = source.find("election").unwrap();
+    let end = start + 5;
+    let (from, to) = cx.update(|_, cx| {
+        let layout = input.read(cx).last_layout.as_ref().unwrap();
+        assert!(layout.paragraphs[0].line.font_size() > layout.paragraphs[1].line.font_size());
+        let pos = |at| layout.origin() + layout.position_for_offset(at) + point(px(0.1), layout.line_height * 0.5);
+        assert!(pos(start).y > pos(0).y + layout.line_height);
+        (pos(start), pos(end))
+    });
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    assert_eq!(displayed_note(&input, cx), folded);
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+    assert_eq!(displayed_note(&input, cx), folded);
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    assert!(displayed_note(&input, cx).contains("**selection**"));
+    cx.update(|_, cx| assert_eq!(input.read(cx).selection(), start..end));
+    cx.simulate_input("X");
+    cx.update(|_, cx| assert_eq!(input.read(cx).text(), source.replace("selection", "sXion")));
+}
+
+#[gpui::test]
+fn live_markdown_arrows_reveal_markers_and_skip_hidden_link_targets(cx: &mut TestAppContext) {
+    let (input, cx) = markdown_editor(cx);
+    let source = "[Fern](https://example.test/long) 文\n**Fern** 文";
+    cx.simulate_input(source);
+    assert_eq!(displayed_note(&input, cx), "Fern 文\nFern 文");
+    cx.update(|window, cx| input.update(cx, |input, cx| input.up(&Up, window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| input.update(cx, |input, cx| {
+        let end = source.find('\n').unwrap();
+        assert_eq!(input.selection(), end..end);
+        input.move_to(source.len() - " 文".len(), window, cx);
+    }));
+    assert_eq!(displayed_note(&input, cx), "Fern 文\nFern 文");
+    cx.update(|window, cx| input.update(cx, |input, cx| input.left(&Left, window, cx)));
+    assert_eq!(displayed_note(&input, cx), "Fern 文\n**Fern** 文");
+    cx.update(|window, cx| input.update(cx, |input, cx| input.right(&Right, window, cx)));
+    assert_eq!(displayed_note(&input, cx), "Fern 文\nFern 文");
+    cx.update(|_, cx| assert_eq!(input.read(cx).text(), source));
+}
+
+#[gpui::test]
+fn live_markdown_checkboxes_preserve_selection_and_undo(cx: &mut TestAppContext) {
+    let (input, cx) = markdown_editor(cx);
+    let source = "## List\n- [ ] **проверить**\nend";
+    cx.simulate_input(source);
+    assert_eq!(displayed_note(&input, cx), "List\n☐ проверить\nend");
+    let pos = cx.update(|_, cx| {
+        let layout = input.read(cx).last_layout.as_ref().unwrap();
+        layout.origin() + layout.position_for_offset(source.find('-').unwrap()) + point(px(3.), layout.line_height * 0.5)
+    });
+    cx.simulate_click(pos, Modifiers::default());
+    assert_eq!(displayed_note(&input, cx), "List\n☑ проверить\nend");
+    cx.update(|window, cx| input.update(cx, |input, cx| {
+        assert_eq!(input.text(), source.replace("[ ]", "[x]"));
+        assert_eq!(input.selection(), source.len()..source.len());
+        input.undo(&Undo, window, cx);
+        assert_eq!(input.text(), source);
+        let at = source.find("[ ]").unwrap();
+        input.move_to(at, window, cx);
+    }));
+    assert_eq!(displayed_note(&input, cx), "List\n- [ ] проверить\nend");
+    cx.simulate_click(pos, Modifiers::default());
+    cx.update(|_, cx| assert_eq!(input.read(cx).text(), source));
+}
+
 struct InputHost {
     input: Entity<TextInput>,
 }

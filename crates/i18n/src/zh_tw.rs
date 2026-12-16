@@ -710,6 +710,8 @@ pub const ZH_TW: Strings = Strings {
     group_no_date: "無日期",
     group_no_tags: "無標籤",
     select_task: "選取任務以查看詳情",
+    live_markdown: "即時預覽 Markdown",
+    live_markdown_hint: "編輯任務備註時即時顯示格式。將游標移入已套用格式的文字即可編輯標記。",
     notes_placeholder: "寫點備註…",
     due_date: "截止日期",
     next_week: "下週",

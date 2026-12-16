@@ -153,6 +153,12 @@ struct TimelineState {
     pub folded: HashSet<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AddSide {
+    Lists,
+    Tags,
+}
+
 struct QuickAddState {
     pub input: Entity<TextInput>,
     pub due: Option<(NaiveDate, Option<chrono::NaiveTime>)>,
@@ -161,11 +167,8 @@ struct QuickAddState {
     pub repeat: bool,
     pub templates_open: bool,
     pub menu_open: bool,
-    pub list_side: bool,
+    pub side: Option<AddSide>,
     pub draft: AddDraft,
-    pub tags: Option<Vec<String>>,
-    pub collapsed_tags: HashSet<String>,
-    pub tag_input: Entity<TextInput>,
     pub input_box_open: bool,
     pub date_month: Option<NaiveDate>,
     pub range: Option<crate::due_picker::DueDraft>,
@@ -205,7 +208,8 @@ struct OverlayState {
     pub section_menu: Option<Id>,
     pub postpone_menu: bool,
     pub context_menu: Option<(Task, gpui::Point<Pixels>, task_menu::TaskNesting)>,
-    pub context_side: Option<u8>,
+    pub context_side: Option<task_menu::MenuSide>,
+    pub tag_menu: crate::tag_picker::TagSubmenu,
 }
 
 pub struct TodoView {
@@ -337,25 +341,6 @@ impl TodoView {
         })
         .detach();
 
-        let add_tag_input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.type_in_tag, cx));
-        cx.subscribe(&add_tag_input, |_, _, _: &Changed, cx| cx.notify()).detach();
-        cx.subscribe_in(&add_tag_input, window, |this, _, _: &Cancelled, window, cx| {
-            this.dismiss_transient(window, cx);
-        })
-        .detach();
-        // Enter ticks the typed tag, a new one too.
-        cx.subscribe(&add_tag_input, |this, input, Submitted(text), cx| {
-            let tag = text.trim().trim_start_matches('#').to_owned();
-            if let Some(picked) = this.quick_add.tags.as_mut()
-                && !tag.is_empty()
-                && !picked.iter().any(|t| t.to_lowercase() == tag.to_lowercase())
-            {
-                picked.push(tag);
-            }
-            input.update(cx, |input, cx| input.set_text("", cx));
-            cx.notify();
-        })
-        .detach();
         let search_input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.search_placeholder, cx));
         cx.subscribe(&search_input, |this, input, _: &Changed, cx| {
             let query = input.read(cx).text().to_owned();
@@ -577,11 +562,8 @@ impl TodoView {
                 repeat: false,
                 templates_open: false,
                 menu_open: false,
-                list_side: false,
+                side: None,
                 draft: AddDraft::default(),
-                tags: None,
-                collapsed_tags: HashSet::new(),
-                tag_input: add_tag_input,
                 input_box_open: false,
                 date_month: None,
                 range: None,
@@ -620,6 +602,7 @@ impl TodoView {
                 postpone_menu: false,
                 context_menu: None,
                 context_side: None,
+                tag_menu: crate::tag_picker::TagSubmenu::new(window, cx),
             },
             refresh: crate::data_version::ViewRefreshState::new(
                 initial_active,
@@ -805,6 +788,12 @@ impl TodoView {
         self.sync_detail_inset(cx);
         // Loaded once: the views, counts and filters below are all selections of it.
         let all_tasks = self.store.tasks().unwrap_or_default();
+        // Removing the current filter's tag can hide the row while the menu stays open.
+        if let Some((cached, _, _)) = &mut self.overlays.context_menu
+            && let Some(task) = all_tasks.iter().find(|task| task.id == cached.id)
+        {
+            cached.tags.clone_from(&task.tags);
+        }
         let today = Self::today();
         let week_start = self.preferences.week_start;
         if let Some(lists) = self.check(self.store.lists()) {

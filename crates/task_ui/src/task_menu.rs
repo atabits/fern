@@ -6,11 +6,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use chrono::{Datelike, Duration, Local, NaiveDate};
-use fern_core::{Horizon, Id, Kind, List, Priority, Store, Task};
+use fern_core::{Horizon, Id, Kind, List, Priority, Store, Tag, Task};
 use ui::prelude::*;
 use ui::{Divider, SubmenuItem, popover};
 
 use crate::i18n::Strings;
+use crate::tag_picker::{TagMenuHost, TagSubmenu};
 use crate::task_rows;
 
 /// What a choice in the menu asks for.
@@ -36,7 +37,6 @@ pub enum MenuAction {
     InProgress,
     WontDo,
     Move(Option<Id>),
-    Tags,
     /// Start Focus, with the stopwatch or not.
     Focus(bool),
     Duplicate,
@@ -51,10 +51,16 @@ pub enum MenuAction {
     Restore,
     /// Permanently deletes a trashed task (after confirmation).
     DeleteForever,
-    /// A side menu opened (0 Move to, 1 Start Focus) by hovering its item, or closed (`None`)
-    /// by hovering another item.
-    Side(Option<u8>),
+    Side(Option<MenuSide>),
     Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuSide {
+    Move,
+    Focus,
+    Deadline,
+    Tags,
 }
 
 /// The menu's items that the calendar's has not: the original's list menu also has Add Subtask
@@ -108,12 +114,14 @@ pub fn apply(store: &Store, task: &Task, action: MenuAction, today: NaiveDate) -
 /// The menu's content (the view places it): 196 px wide with a row every 34 px, as the
 /// original's.
 #[allow(clippy::too_many_arguments)]
-pub fn render<V: 'static>(
+pub fn render<V: TagMenuHost>(
     task: &Task,
     lists: &[List],
     kind: MenuKind,
     nesting: TaskNesting,
-    side: Option<u8>,
+    side: Option<MenuSide>,
+    tag_menu: &TagSubmenu,
+    tags: &[Tag],
     strings: &'static Strings,
     cx: &mut Context<V>,
     act: Act<V>,
@@ -368,9 +376,9 @@ pub fn render<V: 'static>(
             SubmenuItem::new("task-menu-move", strings.move_to)
                 .icon(IconName::Inbox)
                 .height(px(34.))
-                .open(side == Some(0))
+                .open(side == Some(MenuSide::Move))
                 .track_bounds(submenu_bounds.clone())
-                .on_hover(on_hover(&act, 0, side, cx))
+                .on_hover(on_hover(&act, MenuSide::Move, side, cx))
                 .items(move_items),
         )
         .when(!note, |el| {
@@ -378,21 +386,25 @@ pub fn render<V: 'static>(
                 SubmenuItem::new("task-menu-deadline", strings.deadline)
                     .icon(IconName::Target)
                     .height(px(34.))
-                    .open(side == Some(2))
+                    .open(side == Some(MenuSide::Deadline))
                     .track_bounds(submenu_bounds.clone())
-                    .on_hover(on_hover(&act, 2, side, cx))
+                    .on_hover(on_hover(&act, MenuSide::Deadline, side, cx))
                     .items(deadline_items),
             )
         })
-        .child(item("task-menu-tags", IconName::Tag, strings.tags, MenuAction::Tags, cx))
+        .child(
+            tag_menu.item("task-menu-tags", side == Some(MenuSide::Tags), tags, &task.tags, cx)
+                .track_bounds(submenu_bounds.clone())
+                .on_hover(on_hover(&act, MenuSide::Tags, side, cx)),
+        )
         .child(div().py_1().child(Divider::horizontal()))
         .child(
             SubmenuItem::new("task-menu-focus", strings.start_focus)
                 .icon(IconName::CircleDot)
                 .height(px(34.))
-                .open(side == Some(1))
+                .open(side == Some(MenuSide::Focus))
                 .track_bounds(submenu_bounds)
-                .on_hover(on_hover(&act, 1, side, cx))
+                .on_hover(on_hover(&act, MenuSide::Focus, side, cx))
                 .items(focus_items),
         )
         .child(div().py_1().child(Divider::horizontal()))
@@ -440,7 +452,7 @@ fn close_side<V: 'static>(act: &Act<V>, cx: &Context<V>) -> impl Fn(&bool, &mut 
     }
 }
 
-fn on_hover<V: 'static>(act: &Act<V>, index: u8, side: Option<u8>, cx: &Context<V>) -> impl Fn(&bool, &mut Window, &mut App) + 'static + use<V> {
+fn on_hover<V: 'static>(act: &Act<V>, index: MenuSide, side: Option<MenuSide>, cx: &Context<V>) -> impl Fn(&bool, &mut Window, &mut App) + 'static + use<V> {
     let (act, view) = (act.clone(), cx.entity().downgrade());
     move |hovered: &bool, window: &mut Window, cx: &mut App| {
         if *hovered && side != Some(index) {

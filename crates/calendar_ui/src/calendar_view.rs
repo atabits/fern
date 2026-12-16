@@ -107,7 +107,8 @@ pub struct CalendarView {
     open_countdown: Option<(NaiveDate, Id)>,
     /// A task's right-click menu: the task snapshot, nesting state, position, and open side menu.
     context_menu: Option<ContextMenuState>,
-    context_side: Option<u8>,
+    context_side: Option<crate::task_menu::MenuSide>,
+    tag_menu: task_ui::tag_picker::TagSubmenu,
     /// The Year view's day card, opened by clicking a day.
     year_day: Option<(NaiveDate, NaiveDate)>,
     year_size: Option<gpui::Size<Pixels>>,
@@ -279,6 +280,7 @@ impl CalendarView {
             year_heatmap_day: today,
             year_jump: None,
             context_side: None,
+            tag_menu: task_ui::tag_picker::TagSubmenu::new(window, cx),
             card: None,
             open_event: None,
             open_habit: None,
@@ -340,6 +342,9 @@ impl CalendarView {
             cx.notify();
             true
         } else if self.context_menu.take().is_some() {
+            if self.context_side == Some(crate::task_menu::MenuSide::Tags) {
+                self.tag_menu.dismiss(&self.focus_handle, window, cx);
+            }
             self.context_side = None;
             cx.notify();
             true

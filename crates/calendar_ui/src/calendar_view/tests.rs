@@ -183,6 +183,40 @@ fn calendar_year_day_card_and_jumps_use_the_clicked_date(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn tag_submenu_edits_calendar_task_without_opening_a_card(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Plan meeting").unwrap();
+    store.set_due(task.id, Some(Local::now().date_naive()), None).unwrap();
+    let (calendar, cx) = cx.add_window_view(|window, cx| {
+        let mut view = CalendarView::new(store.clone(), window, cx);
+        view.open_context(task.id, point(px(580.), px(50.)), cx);
+        view
+    });
+    cx.simulate_resize(size(px(960.), px(800.)));
+    let trigger = cx.debug_bounds("submenu-task-menu-tags").unwrap().center();
+    cx.simulate_click(trigger, Modifiers::default());
+    cx.simulate_input("Review");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(store.task(task.id).unwrap().unwrap().tags, ["Review"]);
+    let option = cx.debug_bounds("tag-menu-option-Review").unwrap().center();
+    cx.simulate_click(option, Modifiers::default());
+    assert!(store.task(task.id).unwrap().unwrap().tags.is_empty());
+    cx.update(|_, cx| {
+        assert!(calendar.read(cx).context_menu.is_some());
+        assert!(calendar.read(cx).card.is_none());
+    });
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| {
+        assert!(calendar.read(cx).context_menu.is_none());
+        assert!(calendar.read(cx).focus_handle.is_focused(window));
+    });
+}
+
+#[gpui::test]
 fn escape_dismisses_calendar_overlays_in_order(cx: &mut TestAppContext) {
     cx.update(|cx| {
         theme::init(cx);

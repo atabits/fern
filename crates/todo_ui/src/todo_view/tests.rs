@@ -2,6 +2,96 @@ use super::*;
 use gpui::{EntityInputHandler, Modifiers, TestAppContext, point};
 
 #[gpui::test]
+fn tag_submenu_picks_multiple_tags_for_a_draft_then_edits_in_place(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    store.add_tag("Work", Some("#4477ee"), None).unwrap();
+    store.add_tag("Review", None, Some("Work")).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.quick_add.menu_open = true;
+        view
+    });
+    cx.simulate_resize(gpui::size(px(1040.), px(820.)));
+    cx.run_until_parked();
+    let modifiers = Modifiers::default();
+    let lists = cx.debug_bounds("submenu-add-list").unwrap().center();
+    let tags = cx.debug_bounds("submenu-add-tags").unwrap().center();
+    cx.simulate_mouse_move(lists, None, modifiers);
+    assert!(cx.debug_bounds("submenu-content-add-list").is_some());
+    cx.simulate_mouse_move(tags, None, modifiers);
+    cx.simulate_mouse_move(lists, None, modifiers);
+    cx.executor().advance_clock(std::time::Duration::from_millis(120));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tag-menu-search").is_none(), "crossing the row cancels the pending menu");
+    cx.simulate_mouse_move(tags, None, modifiers);
+    cx.executor().advance_clock(std::time::Duration::from_millis(120));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("submenu-content-add-list").is_none());
+    let work = cx.debug_bounds("tag-menu-option-Work").unwrap().center();
+    cx.simulate_mouse_move(work, None, modifiers);
+    cx.simulate_click(work, modifiers);
+    let fold = cx.debug_bounds("tag-picker-fold-Work").unwrap().center();
+    cx.simulate_click(fold, modifiers);
+    assert!(cx.debug_bounds("tag-menu-option-Review").is_none());
+    cx.simulate_click(tags, modifiers);
+    cx.simulate_input("Work / Rev");
+    let child = cx.debug_bounds("tag-menu-option-Review").unwrap().center();
+    cx.simulate_click(child, modifiers);
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("#Новая");
+    let create = cx.debug_bounds("tag-menu-create").unwrap().center();
+    cx.simulate_click(create, modifiers);
+    assert_eq!(store.tags().unwrap().len(), 2, "draft must not create tags in storage");
+    cx.simulate_keystrokes("escape");
+    cx.update(|window, cx| {
+        let view = view.read(cx);
+        assert!(view.quick_add.input.focus_handle(cx).is_focused(window));
+        assert!(!view.quick_add.menu_open);
+        assert_eq!(view.quick_add.draft.tags, ["Work", "Review", "Новая"]);
+    });
+    cx.simulate_input("Check draft");
+    cx.simulate_keystrokes("enter");
+    let task = store.tasks().unwrap().pop().unwrap();
+    assert_eq!(task.tags.len(), 3);
+    cx.update(|window, cx| view.update(cx, |view, cx| {
+        view.open_context_menu(task.id, point(px(14.), px(75.)), false, window, cx);
+    }));
+    cx.run_until_parked();
+    let tags = cx.debug_bounds("submenu-task-menu-tags").unwrap().center();
+    cx.simulate_mouse_move(tags, None, modifiers);
+    cx.executor().advance_clock(std::time::Duration::from_millis(120));
+    cx.run_until_parked();
+    let work = cx.debug_bounds("tag-menu-option-Work").unwrap().center();
+    let menu = cx.debug_bounds("submenu-content-task-menu-tags").unwrap();
+    assert!(menu.left() > tags.x, "a menu near the left edge should open to the right");
+    let mut latest = task.tags;
+    latest.push("Synced".into());
+    store.set_tags(task.id, &latest).unwrap();
+    cx.simulate_mouse_move(work, None, modifiers);
+    cx.simulate_click(work, modifiers);
+    let saved = store.task(task.id).unwrap().unwrap().tags;
+    assert!(!saved.iter().any(|name| name == "Work"));
+    assert!(saved.iter().any(|name| name == "Synced"));
+    let search = cx.debug_bounds("tag-menu-search").unwrap().center();
+    cx.simulate_click(search, modifiers);
+    cx.simulate_input("#новая");
+    assert!(cx.debug_bounds("tag-menu-create").is_none());
+    cx.simulate_keystrokes("enter escape");
+    assert_eq!(store.task(task.id).unwrap().unwrap().tags, saved);
+    cx.update(|window, cx| {
+        let view = view.read(cx);
+        assert!(view.overlays.context_menu.is_none());
+        assert!(view.list_focus.is_focused(window));
+        assert!(!view.detail.read(cx).has_popup());
+    });
+}
+
+#[gpui::test]
 fn long_quick_add_keeps_the_caret_inside_both_input_layouts(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     cx.update(|cx| {

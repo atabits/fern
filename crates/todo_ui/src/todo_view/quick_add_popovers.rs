@@ -675,7 +675,7 @@ impl TodoView {
         let open_menu = |side: bool| {
             cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                 this.quick_add.menu_open = !this.quick_add.menu_open;
-                this.quick_add.list_side = side;
+                this.quick_add.side = side.then_some(AddSide::Lists);
                 cx.notify();
             })
         };
@@ -786,6 +786,17 @@ impl TodoView {
             .into_any_element()
     }
 
+    pub(super) fn set_add_side(&mut self, side: Option<AddSide>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quick_add.side == side {
+            return;
+        }
+        if self.quick_add.side == Some(AddSide::Tags) {
+            self.overlays.tag_menu.dismiss(&self.quick_add.input.focus_handle(cx), window, cx);
+        }
+        self.quick_add.side = side;
+        cx.notify();
+    }
+
     /// The add field's "▾" menu, as in the original.
     pub(super) fn render_add_menu(&self, strings: &'static Strings, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -840,220 +851,103 @@ impl TodoView {
                 }),
         );
         // As the original's: 181 px wide (wider when a label needs it), a row every 34 px, no line under the flags.
-        let list_bounds = std::rc::Rc::new(std::cell::Cell::new(None::<gpui::Bounds<Pixels>>));
-        let list_bounds_out = list_bounds.clone();
+        let submenu_bounds = std::rc::Rc::new(std::cell::Cell::new(None::<gpui::Bounds<Pixels>>));
+        let submenu_bounds_out = submenu_bounds.clone();
+        let show_side = |side| {
+            cx.listener(move |this, hovered: &bool, window, cx| {
+                if *hovered {
+                    this.set_add_side(side, window, cx);
+                }
+            })
+        };
         popover(cx)
             .min_w(px(181.))
-            .on_mouse_down_out(cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                if list_bounds_out.get().is_some_and(|b| b.contains(&event.position)) {
+            .on_mouse_down_out(cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                if submenu_bounds_out.get().is_some_and(|b| b.contains(&event.position)) {
                     return;
                 }
+                this.set_add_side(None, window, cx);
                 this.quick_add.menu_open = false;
                 cx.notify();
             }))
             .child(div().px_2().pt_1().child(Label::new(strings.filter_priority).size(LabelSize::XSmall).color(Color::Muted)))
-            .child(h_flex().px_1().py_1().justify_between().children(flags))
+            .child(h_flex().id("add-flags").on_hover(show_side(None)).px_1().py_1().justify_between().children(flags))
             .child(
                 SubmenuItem::new("add-list", list_name)
                     .icon(IconName::Inbox)
                     .height(px(34.))
-                    .open(self.quick_add.list_side)
-                    .track_bounds(list_bounds)
+                    .open(self.quick_add.side == Some(AddSide::Lists))
+                    .track_bounds(submenu_bounds.clone())
                     .placement(Placement::RightSide)
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if *hovered && !this.quick_add.list_side {
-                            this.quick_add.list_side = true;
-                            cx.notify();
-                        }
-                    }))
+                    .on_hover(show_side(Some(AddSide::Lists)))
                     .items(list_items),
             )
             .child(
-                ListItem::new("add-tags").height(px(34.))
-                    .start_slot(Icon::new(IconName::Tag).color(Color::Muted))
-                    .child(Label::new(strings.tags))
-                    .when(!draft.tags.is_empty(), |item| {
-                        item.end_slot(Label::new(draft.tags.len().to_string()).size(LabelSize::XSmall).color(Color::Accent))
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.quick_add.menu_open = false;
-                        this.quick_add.tags = Some(this.quick_add.draft.tags.clone());
-                        this.quick_add.tag_input.update(cx, |input, cx| input.set_text("", cx));
-                        let focus = this.quick_add.tag_input.read(cx).focus_handle(cx);
-                        window.focus(&focus, cx);
-                        cx.notify();
-                    })),
+                self.overlays.tag_menu.item("add-tags", self.quick_add.side == Some(AddSide::Tags), &self.tags, &draft.tags, cx)
+                    .track_bounds(submenu_bounds)
+                    .placement(Placement::RightSide)
+                    .on_hover(show_side(Some(AddSide::Tags))),
             )
-            .child(
-                ListItem::new("add-attachment").height(px(34.))
-                    .start_slot(Icon::new(IconName::Paperclip).color(Color::Muted))
-                    .child(Label::new(strings.attachment))
-                    .when(!draft.files.is_empty(), |item| {
-                        item.end_slot(Label::new(draft.files.len().to_string()).size(LabelSize::XSmall).color(Color::Accent))
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.quick_add.menu_open = false;
-                        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
-                            files: true,
-                            directories: false,
-                            multiple: true,
-                            prompt: None,
-                        });
-                        cx.spawn(async move |this, cx| {
-                            let Some(paths) = chosen.await.ok().and_then(Result::ok).flatten() else { return };
-                            this.update(cx, |this, cx| {
-                                this.quick_add.draft.files.extend(paths);
-                                cx.notify();
+            .child(v_flex().id("add-actions").on_hover(show_side(None))
+                .child(
+                    ListItem::new("add-attachment").height(px(34.))
+                        .start_slot(Icon::new(IconName::Paperclip).color(Color::Muted))
+                        .child(Label::new(strings.attachment))
+                        .when(!draft.files.is_empty(), |item| {
+                            item.end_slot(Label::new(draft.files.len().to_string()).size(LabelSize::XSmall).color(Color::Accent))
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.quick_add.menu_open = false;
+                            let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: true,
+                                prompt: None,
+                            });
+                            cx.spawn(async move |this, cx| {
+                                let Some(paths) = chosen.await.ok().and_then(Result::ok).flatten() else { return };
+                                this.update(cx, |this, cx| {
+                                    this.quick_add.draft.files.extend(paths);
+                                    cx.notify();
+                                })
+                                .ok();
                             })
-                            .ok();
-                        })
-                        .detach();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                ListItem::new("add-from-template").height(px(34.))
-                    .start_slot(Icon::new(IconName::LayoutTemplate).color(Color::Muted))
-                    .child(Label::new(strings.add_from_template))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.quick_add.menu_open = false;
-                        this.cached_templates = this.store.templates().unwrap_or_default();
-                        this.quick_add.templates_open = true;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                ListItem::new("add-as-note").height(px(34.))
-                    .start_slot(Icon::new(IconName::FileText).color(Color::Muted))
-                    .child(Label::new(if draft.note { strings.convert_to_task } else { strings.convert_to_note }))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.quick_add.draft.note = !this.quick_add.draft.note;
-                        this.quick_add.menu_open = false;
-                        cx.notify();
-                    })),
-            )
-            .child(div().py_1().child(Divider::horizontal()))
-            .child(
-                ListItem::new("add-input-box").height(px(34.))
-                    .start_slot(Icon::new(IconName::Settings).color(Color::Muted))
-                    .child(Label::new(strings.input_box_setting))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.quick_add.menu_open = false;
-                        this.quick_add.input_box_open = true;
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
-    }
-
-    /// The "▾" menu's Tags, as in the original: a search field over the tags, ticked by a click
-    /// (Enter ticks a typed one, new tags too), then Cancel or OK; they go on the next task added.
-    pub(super) fn render_add_tags(&self, picked: &[String], strings: &'static Strings, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let query = self.quick_add.tag_input.read(cx).text().trim().to_owned();
-        let filtering = !query.is_empty();
-        let any_nested = crate::tag_picker::has_tag_hierarchy(&self.tags);
-        let options = if filtering {
-            crate::tag_picker::filter_tag_options(&self.tags, picked, &query)
-        } else {
-            crate::tag_picker::ordered_tag_options(&self.tags, picked, &self.quick_add.collapsed_tags)
-        };
-        let rows = options.into_iter().map(|opt| {
-            let name = opt.name.clone();
-            let lower = name.to_lowercase();
-            let ticked = picked.iter().any(|t| t.to_lowercase() == lower);
-            let is_collapsed = self.quick_add.collapsed_tags.contains(&lower);
-            let entity = cx.entity().downgrade();
-            let on_toggle: Option<crate::tag_picker::ToggleCollapseFn> = opt.has_children.then(|| {
-                let key = lower.clone();
-                Box::new(move |_window: &mut Window, cx: &mut App| {
-                    entity
-                        .update(cx, |this, cx| {
-                            if !this.quick_add.collapsed_tags.remove(&key) {
-                                this.quick_add.collapsed_tags.insert(key.clone());
-                            }
+                            .detach();
                             cx.notify();
-                        })
-                        .ok();
-                }) as crate::tag_picker::ToggleCollapseFn
-            });
-            ListItem::new(SharedString::from(format!("add-tag-{name}")))
-                .child(crate::tag_picker::tag_option_tree_label(
-                    &opt,
-                    ticked,
-                    any_nested,
-                    is_collapsed,
-                    filtering,
-                    IconSize::Small,
-                    LabelSize::Default,
-                    on_toggle,
-                    cx,
-                ))
-                .when(ticked, |item| item.end_slot(Icon::new(IconName::Check).size(IconSize::Small).color(Color::Accent)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(picked) = this.quick_add.tags.as_mut() {
-                        if let Some(i) = picked.iter().position(|t| t.to_lowercase() == name.to_lowercase()) {
-                            picked.remove(i);
-                        } else {
-                            picked.push(name.clone());
-                        }
-                    }
-                    cx.notify();
-                }))
-        });
-        let button = |id: &'static str, label: &'static str, primary: bool| {
-            div()
-                .id(id)
-                .flex_1()
-                .h(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .when(primary, |el| el.bg(theme.colors().accent))
-                .when(!primary, |el| el.border_1().border_color(theme.colors().border))
-                .child(Label::new(label).size(LabelSize::Small).when(primary, |label| label.color(Color::OnAccent)))
-        };
-        popover(cx)
-            .w(px(240.))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.quick_add.tags = None;
-                cx.notify();
-            }))
-            .child(
-                h_flex()
-                    .px_2()
-                    .pb_1()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme.colors().border_variant)
-                    .child(Icon::new(IconName::Search).size(IconSize::Small).color(Color::Muted))
-                    .child(div().flex_1().child(self.quick_add.tag_input.clone())),
-            )
-            .child(
-                v_scroll(
-                    "add-tag-list-scroll",
-                    v_flex().id("add-tag-list").py_1().children(rows),
+                        })),
                 )
-                .max_h(px(240.))
-                .compact(),
-            )
-            .child(
-                h_flex()
-                    .p_2()
-                    .gap_2()
-                    .child(button("add-tags-cancel", strings.cancel, false).on_click(cx.listener(|this, _, _, cx| {
-                        this.quick_add.tags = None;
-                        cx.notify();
-                    })))
-                    .child(button("add-tags-ok", strings.ok, true).on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(picked) = this.quick_add.tags.take() {
-                            this.quick_add.draft.tags = picked;
-                        }
-                        cx.notify();
-                    }))),
-            )
+                .child(
+                    ListItem::new("add-from-template").height(px(34.))
+                        .start_slot(Icon::new(IconName::LayoutTemplate).color(Color::Muted))
+                        .child(Label::new(strings.add_from_template))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.quick_add.menu_open = false;
+                            this.cached_templates = this.store.templates().unwrap_or_default();
+                            this.quick_add.templates_open = true;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    ListItem::new("add-as-note").height(px(34.))
+                        .start_slot(Icon::new(IconName::FileText).color(Color::Muted))
+                        .child(Label::new(if draft.note { strings.convert_to_task } else { strings.convert_to_note }))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.quick_add.draft.note = !this.quick_add.draft.note;
+                            this.quick_add.menu_open = false;
+                            cx.notify();
+                        })),
+                )
+                .child(div().py_1().child(Divider::horizontal()))
+                .child(
+                    ListItem::new("add-input-box").height(px(34.))
+                        .start_slot(Icon::new(IconName::Settings).color(Color::Muted))
+                        .child(Label::new(strings.input_box_setting))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.quick_add.menu_open = false;
+                            this.quick_add.input_box_open = true;
+                            cx.notify();
+                        })),
+                ))
             .into_any_element()
     }
 }

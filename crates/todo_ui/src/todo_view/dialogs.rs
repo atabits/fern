@@ -402,14 +402,6 @@ impl TodoView {
             self.close_sort_menu(window, cx);
             return true;
         }
-        if self.quick_add.tags.take().is_some() {
-            if self.quick_add.tag_input.focus_handle(cx).is_focused(window) {
-                window.focus(&self.quick_add.input.focus_handle(cx), cx);
-            }
-            cx.notify();
-            return true;
-        }
-
         if std::mem::take(&mut self.timeline.tz_menu) {
             if self.timeline.tz_input.focus_handle(cx).is_focused(window) {
                 window.focus(&self.list_focus, cx);
@@ -475,8 +467,13 @@ impl TodoView {
             || std::mem::take(&mut self.quick_add.menu_open)
             || self.quick_add.date_month.take().is_some();
         if dismissed_menu {
+            if self.quick_add.side == Some(AddSide::Tags) {
+                self.overlays.tag_menu.dismiss(&self.quick_add.input.focus_handle(cx), window, cx);
+            } else if self.overlays.context_side == Some(task_menu::MenuSide::Tags) {
+                self.overlays.tag_menu.dismiss(&self.list_focus, window, cx);
+            }
             self.overlays.context_side = None;
-            self.quick_add.list_side = false;
+            self.quick_add.side = None;
             self.quick_add.date_row = None;
             self.quick_add.range = None;
             cx.notify();

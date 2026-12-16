@@ -190,11 +190,13 @@ impl TodoView {
                     self.sync_input_placeholder(cx);
                 }
                 Some(("menu", "add-tags")) => {
-                    self.quick_add.tags = Some(vec!["home".to_owned()]);
+                    self.quick_add.menu_open = true;
+                    self.quick_add.side = Some(AddSide::Tags);
+                    self.quick_add.draft.tags = vec!["home".to_owned()];
                 }
                 Some(("menu", "add")) => {
                     self.quick_add.menu_open = true;
-                    self.quick_add.list_side = true;
+                    self.quick_add.side = Some(AddSide::Lists);
                 }
                 Some(("menu", "activity")) => self.open_list_activity(cx),
                 // `context=<title part>`: that task's right-click menu, opened beside its row.

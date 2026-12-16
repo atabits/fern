@@ -10,6 +10,32 @@ use crate::calendar;
 use crate::calendar_options_view::{CalendarOptionsDialog, OptionsEvent, Page};
 use crate::i18n;
 use crate::task_rows;
+use task_ui::tag_picker::{TagChange, TagMenuHost, TagSubmenu};
+
+impl TagMenuHost for CalendarView {
+    fn tag_menu(&mut self) -> &mut TagSubmenu {
+        &mut self.tag_menu
+    }
+
+    fn change_tag(&mut self, choice: TagChange, cx: &mut Context<Self>) {
+        if self.context_side != Some(crate::task_menu::MenuSide::Tags) {
+            return;
+        }
+        let Some(menu) = &self.context_menu else { return };
+        match choice.save(&self.store, menu.id) {
+            Ok(true) => {
+                crate::data_version::data_changed(cx.entity_id(), cx);
+                self.card_updated(cx);
+            }
+            Ok(false) => {}
+            Err(err) => desktop_common::logging::log_error("calendar_ui", format!("failed to change tags: {err:#}")),
+        }
+    }
+
+    fn dismiss_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.try_dismiss_transient(window, cx);
+    }
+}
 
 use super::{CARD_HEIGHT, CARD_WIDTH, CalendarMode, CalendarView, EventBar, OpenTaskPicker};
 
@@ -402,9 +428,12 @@ impl CalendarView {
 
     /// A choice in a task's right-click menu (see `task_menu`): edits apply here; the pickers
     /// open the task in the list.
-    fn context_action(&mut self, action: crate::task_menu::MenuAction, cx: &mut Context<Self>) {
+    fn context_action(&mut self, action: crate::task_menu::MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         use crate::task_menu::MenuAction;
         let Some(id) = self.context_menu.as_ref().map(|menu| menu.id) else { return };
+        if self.context_side == Some(crate::task_menu::MenuSide::Tags) {
+            self.tag_menu.dismiss(&self.focus_handle, window, cx);
+        }
         if let MenuAction::Side(side) = action {
             self.context_side = side;
             cx.notify();
@@ -435,7 +464,6 @@ impl CalendarView {
             MenuAction::Due(None) => cx.emit(OpenTaskPicker(id, "due")),
             MenuAction::Deadline(None) => cx.emit(OpenTaskPicker(id, "deadline")),
             MenuAction::LinkParent => cx.emit(OpenTaskPicker(id, "link-parent")),
-            MenuAction::Tags => cx.emit(OpenTaskPicker(id, "tags")),
             MenuAction::AddSubtask => cx.emit(OpenTaskPicker(id, "subtask")),
             MenuAction::Focus(stopwatch) => cx.emit(crate::task_detail::StartFocus(id, task.title, stopwatch)),
             MenuAction::CopyLink => cx.write_to_clipboard(gpui::ClipboardItem::new_string(fern_core::link::task_link(id))),
@@ -464,9 +492,11 @@ impl CalendarView {
             crate::task_menu::MenuKind::Calendar,
             state.nesting,
             self.context_side,
+            &self.tag_menu,
+            &self.tags,
             i18n::t(cx),
             cx,
-            Rc::new(|this: &mut Self, action, _, cx| this.context_action(action, cx)),
+            Rc::new(|this: &mut Self, action, window, cx| this.context_action(action, window, cx)),
         );
         Some(crate::task_menu::place(state.position, menu))
     }

@@ -12,6 +12,9 @@ use ui::prelude::*;
 
 use crate::lists_panel;
 
+mod submenu;
+pub use submenu::{TagChange, TagMenuHost, TagSubmenu};
+
 /// Maximum visual indent level before clamping (`6 * 14 px = 84 px`).
 pub const MAX_TAG_PICKER_INDENT_DEPTH: usize = 6;
 /// Horizontal indentation step per tree depth level in tag pickers.

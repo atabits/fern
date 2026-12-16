@@ -24,15 +24,45 @@ impl Store {
         raw.chars().filter(|c| !c.is_ascii_control()).collect::<String>().trim().to_owned()
     }
 
-    pub(super) fn replace_task_tags(&self, id: Id, tags: &[String]) -> Result<()> {
-        let mut by_lower: HashMap<String, String> = self
+    /// Change one membership without deleting and re-inserting unrelated sync rows.
+    /// The task can become read-only while a context menu is still open.
+    pub fn set_task_tag(&self, id: Id, raw: &str, selected: bool) -> Result<bool> {
+        let name = Self::sanitize_tag_name(raw);
+        if name.is_empty() {
+            return Ok(false);
+        }
+        self.in_tx(|| {
+            if self.is_task_read_only(id)? || self.task(id)?.is_none() {
+                return Ok(false);
+            }
+            let name = self.tag_names_by_lower()?.remove(&name.to_lowercase()).unwrap_or(name);
+            let id = id.to_string();
+            let changed = if selected {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO tags (name, created_at) VALUES (?1, ?2)",
+                    params![name, now_ms()],
+                )?;
+                self.conn.execute("INSERT OR IGNORE INTO task_tags (task_id, tag) VALUES (?1, ?2)", [&id, &name])?
+            } else {
+                self.conn.execute("DELETE FROM task_tags WHERE task_id = ?1 AND tag = ?2", [&id, &name])?
+            };
+            Ok(changed != 0)
+        })
+    }
+
+    fn tag_names_by_lower(&self) -> Result<HashMap<String, String>> {
+        Ok(self
             .conn
             .prepare_cached("SELECT name FROM tags")?
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .map(|name| (name.to_lowercase(), name))
-            .collect();
+            .collect())
+    }
+
+    pub(super) fn replace_task_tags(&self, id: Id, tags: &[String]) -> Result<()> {
+        let mut by_lower = self.tag_names_by_lower()?;
         let id = id.to_string();
         self.conn.execute("DELETE FROM task_tags WHERE task_id = ?1", [&id])?;
         for tag in tags.iter().map(|t| Self::sanitize_tag_name(t)).filter(|t| !t.is_empty()) {

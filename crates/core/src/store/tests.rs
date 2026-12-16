@@ -172,6 +172,28 @@ fn tags_are_shared_case_insensitive_and_counted() -> Result<()> {
 }
 
 #[test]
+fn tag_submenu_changes_only_one_membership_and_respects_read_only_tasks() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let task = store.add_task("Keep unrelated tags")?;
+    store.set_tags(task.id, &["remote".into()])?;
+    store.conn.execute_batch(
+        "CREATE TEMP TRIGGER keep_remote BEFORE DELETE ON task_tags WHEN OLD.tag = 'remote'
+         BEGIN SELECT RAISE(ABORT, 'unrelated tag was rewritten'); END;",
+    )?;
+    assert!(store.set_task_tag(task.id, "Élan", true)?);
+    assert!(!store.set_task_tag(task.id, "élan", true)?);
+    assert!(store.set_task_tag(task.id, "ÉLAN", false)?);
+    assert!(!store.set_task_tag(task.id, "missing", false)?);
+    let list = store.create_list("Archive")?;
+    store.set_list(task.id, Some(list.id))?;
+    store.set_list_archived(list.id, true)?;
+    assert!(!store.set_task_tag(task.id, "blocked", true)?);
+    assert_eq!(store.task(task.id)?.unwrap().tags, ["remote"]);
+    assert_eq!(store.tags()?.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn lists_scope_inbox_and_move_subtasks() -> Result<()> {
     let store = Store::open_in_memory()?;
     let today = d(2026, 10, 18);

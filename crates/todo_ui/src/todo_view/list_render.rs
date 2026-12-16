@@ -1966,7 +1966,7 @@ impl TodoView {
                                     .tooltip(Tooltip::text(strings.more))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.quick_add.menu_open = !this.quick_add.menu_open;
-                                        this.quick_add.list_side = false;
+                                        this.quick_add.side = None;
                                         cx.notify();
                                     })),
                             ))

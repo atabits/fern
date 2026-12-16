@@ -498,6 +498,8 @@ impl TodoView {
         if text.trim().is_empty() {
             return;
         }
+        self.set_add_side(None, window, cx);
+        self.quick_add.menu_open = false;
         if let Some(hooks) = desktop_common::plugin_bus::PluginHooksGlobal::global(cx)
             .filter(desktop_common::plugin_bus::PluginHooksGlobal::is_active)
         {
@@ -688,15 +690,12 @@ impl TodoView {
         }
     }
 
-    /// The popovers the add field's buttons open: the "▾" menu, its Tags and Input Box Setting,
+    /// The popovers the add field's buttons open: the "▾" menu, Input Box Setting,
     /// and the templates.
     pub(super) fn add_field_popovers(&self, el: Div, strings: &'static Strings, cx: &mut Context<Self>) -> Div {
         el.when(self.quick_add.menu_open, |el| {
             // As the original's, the menu hangs from the field's calendar button, opening rightwards.
             el.child(PopoverAttachment::new(Placement::BelowLeft, self.render_add_menu(strings, cx)))
-        })
-        .when_some(self.quick_add.tags.clone(), |el, picked| {
-            el.child(PopoverAttachment::new(Placement::BelowRight, self.render_add_tags(&picked, strings, cx)))
         })
         .when(self.quick_add.input_box_open, |el| {
             el.child(PopoverAttachment::new(Placement::BelowRight, self.render_input_box_setting(strings, cx)))

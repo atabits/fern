@@ -1,4 +1,31 @@
 use super::*;
+use crate::tag_picker::{TagChange, TagMenuHost, TagSubmenu};
+
+impl TagMenuHost for TodoView {
+    fn tag_menu(&mut self) -> &mut TagSubmenu {
+        &mut self.overlays.tag_menu
+    }
+
+    fn change_tag(&mut self, choice: TagChange, cx: &mut Context<Self>) {
+        if self.quick_add.menu_open && self.quick_add.side == Some(AddSide::Tags) {
+            choice.apply(&mut self.quick_add.draft.tags);
+            cx.notify();
+        } else if self.overlays.context_side == Some(task_menu::MenuSide::Tags)
+            && let Some((task, _, _)) = &self.overlays.context_menu
+        {
+            let id = task.id;
+            if self.check(choice.save(&self.store, id)) == Some(true) {
+                self.reload(cx);
+            } else {
+                cx.notify();
+            }
+        }
+    }
+
+    fn dismiss_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_transient(window, cx);
+    }
+}
 
 /// An open filter dropdown of the Completed and Won't Do views. The lists filter is edited as a
 /// draft until "OK", as in the original.
@@ -1065,6 +1092,9 @@ impl TodoView {
     pub(super) fn context_action(&mut self, action: task_menu::MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         use task_menu::MenuAction;
         let Some((id, _, _, _)) = self.overlays.context_menu.as_ref().map(|(t, p, n)| (t.id, *p, *n, t.title.clone())) else { return };
+        if self.overlays.context_side == Some(task_menu::MenuSide::Tags) {
+            self.overlays.tag_menu.dismiss(&self.list_focus, window, cx);
+        }
         if let MenuAction::Side(side) = action {
             self.overlays.context_side = side;
             cx.notify();
@@ -1101,7 +1131,6 @@ impl TodoView {
             MenuAction::Deadline(None) => self.start_detail(id, "deadline", window, cx),
             MenuAction::AddSubtask => self.start_detail(id, "subtask", window, cx),
             MenuAction::LinkParent => self.start_detail(id, "link-parent", window, cx),
-            MenuAction::Tags => self.start_detail(id, "tags", window, cx),
             MenuAction::Focus(stopwatch) => cx.emit(StartFocus(id, task.title, stopwatch)),
             MenuAction::CopyLink => cx.write_to_clipboard(gpui::ClipboardItem::new_string(fern_core::link::task_link(id))),
             MenuAction::StickyNote => crate::sticky_opener::open_sticky_note(self.store.clone(), id, cx),
@@ -1122,6 +1151,8 @@ impl TodoView {
             task_menu::MenuKind::List,
             *nesting,
             self.overlays.context_side,
+            &self.overlays.tag_menu,
+            &self.tags,
             strings,
             cx,
             std::rc::Rc::new(|this: &mut Self, action, window, cx| this.context_action(action, window, cx)),

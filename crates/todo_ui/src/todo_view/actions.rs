@@ -163,7 +163,7 @@ impl TodoView {
             return true;
         }
         if self.quick_add.input.focus_handle(cx).is_focused(window)
-            || self.quick_add.tag_input.focus_handle(cx).is_focused(window)
+            || self.overlays.tag_menu.focused(window, cx)
             || self.search_input.focus_handle(cx).is_focused(window)
             || self.timeline.tz_input.focus_handle(cx).is_focused(window)
         {

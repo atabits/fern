@@ -32,7 +32,7 @@ COMMANDS:
 GLOBAL OPTIONS:
     --json               Output machine-readable JSON to stdout
     --data-dir <PATH>    Override data directory (precedence over FERN_DATA_DIR)
-    -V, --version        Print version information and exit
+    -V, --version        Print version information and exit (with --json: name, version, json_schema)
     -h, --help           Print help information and exit
 
 ENVIRONMENT:
@@ -355,6 +355,9 @@ where
                 return Ok(CliArgs { json, data_dir, command: Command::Help(MAIN_USAGE) });
             }
             "-V" | "--version" => {
+                if iter.any(|rest| rest == "--json") {
+                    json = true;
+                }
                 return Ok(CliArgs { json, data_dir, command: Command::Version });
             }
             "help" => {
@@ -995,6 +998,17 @@ mod tests {
                 no_parse: false,
             })
         );
+    }
+
+    #[test]
+    fn parse_args_version_honours_json_after_or_before_flag() {
+        let after = parse_args(["--version", "--json"]).unwrap();
+        assert!(after.json);
+        assert_eq!(after.command, Command::Version);
+
+        let before = parse_args(["--json", "-V"]).unwrap();
+        assert!(before.json);
+        assert_eq!(before.command, Command::Version);
     }
 
     #[test]

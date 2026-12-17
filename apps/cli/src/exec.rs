@@ -9,7 +9,7 @@ use fern_core::quick_add::{Recognition, list_match_candidates, parse_quick_add_w
 use fern_core::{Id, Kind, List, Store, Task, TaskDraft, TaskPatch, View};
 
 use crate::args::{CliArgs, Command, NotesInput};
-use crate::dto::{DeleteResult, DoneResult, TaskSummary};
+use crate::dto::{DeleteResult, DoneResult, JSON_SCHEMA_VERSION, TaskSummary, VersionInfo};
 use crate::error::{CliError, IdCandidate};
 use crate::ipc;
 use crate::render::{format_task_line, write_tasks_output};
@@ -270,7 +270,17 @@ pub fn run_with_data_dir(
             Ok(())
         }
         Command::Version => {
-            writeln!(out, "fern-cli {}", env!("CARGO_PKG_VERSION"))?;
+            if json {
+                let info = VersionInfo {
+                    name: "fern-cli",
+                    version: env!("CARGO_PKG_VERSION"),
+                    json_schema: JSON_SCHEMA_VERSION,
+                };
+                serde_json::to_writer_pretty(&mut *out, &info)?;
+                writeln!(out)?;
+            } else {
+                writeln!(out, "fern-cli {}", env!("CARGO_PKG_VERSION"))?;
+            }
             Ok(())
         }
         Command::Add(opts) => {

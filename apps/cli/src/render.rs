@@ -44,11 +44,14 @@ pub fn write_error(err: &CliError, json: bool, out: &mut impl Write) -> std::io:
 }
 
 pub(crate) fn format_task_line(task: &TaskSummary, prefix_len: usize) -> String {
-    let check = match task.status {
-        "completed" => "[x]",
-        "wont_do" => "[-]",
-        "in_progress" => "[~]",
-        _ => "[ ]",
+    let check = match task.kind {
+        "note" => "[n]",
+        _ => match task.status {
+            "completed" => "[x]",
+            "wont_do" => "[-]",
+            "in_progress" => "[~]",
+            _ => "[ ]",
+        },
     };
     let short_id = &task.id[..prefix_len.min(task.id.len())];
     let mut parts = vec![format!("{check} {short_id}  {}", task.title)];

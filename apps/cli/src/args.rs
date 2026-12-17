@@ -213,6 +213,19 @@ fn take_value(
         .ok_or_else(|| usage_error(format!("{flag} requires a value")))
 }
 
+/// Returns true when `--json` appears before the first bare `--`.
+pub fn wants_json(args: &[String]) -> bool {
+    for arg in args {
+        if arg == "--" {
+            return false;
+        }
+        if arg == "--json" {
+            return true;
+        }
+    }
+    false
+}
+
 /// Parses command-line arguments (excluding `argv[0]`).
 pub fn parse_args<I, S>(args: I) -> Result<CliArgs, CliError>
 where
@@ -538,6 +551,14 @@ fn parse_search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wants_json_respects_bare_double_dash() {
+        let on: Vec<String> = ["list", "--json"].iter().map(|s| s.to_string()).collect();
+        assert!(wants_json(&on));
+        let off: Vec<String> = ["add", "--", "--json"].iter().map(|s| s.to_string()).collect();
+        assert!(!wants_json(&off));
+    }
 
     #[test]
     fn parse_args_supports_global_flags_before_and_after_subcommand() {

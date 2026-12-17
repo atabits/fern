@@ -405,3 +405,70 @@ fn done_ambiguous_prefix_exits_with_ambiguous_id_code() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("ambiguous"), "unexpected stderr: {stderr}");
 }
+
+fn parse_json_error_stderr(output: &Output) -> Value {
+    assert!(
+        output.stdout.is_empty(),
+        "expected empty stdout on error, got: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 1, "expected one JSON line on stderr, got: {stderr}");
+    assert!(stderr.ends_with('\n'), "JSON error line must end with newline");
+    serde_json::from_str(lines[0])
+        .unwrap_or_else(|err| panic!("stderr is not valid JSON ({err}): {stderr}"))
+}
+
+#[test]
+fn bogus_command_with_json_emits_structured_usage_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_cli(dir.path(), &["bogus", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    let value = parse_json_error_stderr(&out);
+    assert_eq!(value["json_schema"], 1);
+    assert_eq!(value["error"]["code"], "usage");
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(!message.contains("USAGE:"), "message must omit usage text: {message}");
+    assert!(value["error"]["details"].is_null());
+}
+
+#[test]
+fn done_missing_task_with_json_emits_structured_not_found_error() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        store.add_task("Only task").unwrap();
+    }
+    let out = run_cli(dir.path(), &["done", "ffffffff", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let value = parse_json_error_stderr(&out);
+    assert_eq!(value["json_schema"], 1);
+    assert_eq!(value["error"]["code"], "not_found");
+    assert!(value["error"]["details"].is_null());
+}
+
+#[test]
+fn done_ambiguous_prefix_with_json_emits_structured_ambiguous_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let first_id = {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let first = store.add_task("First task").unwrap();
+        let _second = store.add_task("Second task").unwrap();
+        first.id.to_string()
+    };
+    let prefix = &first_id[..6];
+    let out = run_cli(dir.path(), &["--json", "done", prefix]);
+    assert_eq!(out.status.code(), Some(4));
+    let value = parse_json_error_stderr(&out);
+    assert_eq!(value["json_schema"], 1);
+    assert_eq!(value["error"]["code"], "ambiguous_id");
+    assert_eq!(value["error"]["details"]["prefix"], prefix);
+    let candidates = value["error"]["details"]["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2);
+    for candidate in candidates {
+        assert!(candidate["id"].is_string());
+        assert!(candidate["title"].is_string());
+        assert_eq!(candidate["kind"], "task");
+    }
+}

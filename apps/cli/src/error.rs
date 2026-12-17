@@ -48,6 +48,16 @@ impl CliError {
         }
     }
 
+    pub fn details(&self) -> serde_json::Value {
+        match self {
+            Self::AmbiguousId { prefix, candidates } => serde_json::json!({
+                "prefix": prefix,
+                "candidates": candidates,
+            }),
+            _ => serde_json::Value::Null,
+        }
+    }
+
     pub fn message(&self) -> String {
         match self {
             Self::Usage { message, .. }

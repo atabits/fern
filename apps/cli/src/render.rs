@@ -3,7 +3,7 @@ use std::io::Write;
 use anyhow::Context as _;
 use fern_core::{Priority, Store};
 
-use crate::dto::TaskSummary;
+use crate::dto::{ErrorBody, ErrorOutput, JSON_SCHEMA_VERSION, TaskSummary};
 use crate::error::CliError;
 
 /// Computes a compact display ID prefix (at least 8 chars) that uniquely distinguishes every task
@@ -23,6 +23,24 @@ fn unique_display_prefix_len(ids: &[String]) -> usize {
         len = (len + 4).min(max_len);
     }
     len
+}
+
+pub fn write_error(err: &CliError, json: bool, out: &mut impl Write) -> std::io::Result<()> {
+    if json {
+        let payload = ErrorOutput {
+            error: ErrorBody {
+                code: err.code(),
+                message: err.message(),
+                details: err.details(),
+            },
+            json_schema: JSON_SCHEMA_VERSION,
+        };
+        serde_json::to_writer(&mut *out, &payload)
+            .map_err(std::io::Error::other)?;
+        writeln!(out)?;
+        return Ok(());
+    }
+    writeln!(out, "error: {err}")
 }
 
 pub(crate) fn format_task_line(task: &TaskSummary, prefix_len: usize) -> String {

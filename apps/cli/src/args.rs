@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use fern_core::{Priority, Task};
+use fern_core::{Kind, Priority, Task};
 
 use crate::error::CliError;
 
@@ -20,11 +20,11 @@ USAGE:
 
 COMMANDS:
     add <text...>        Create a task (supports quick-add syntax: #tag, ^list, !1, tomorrow)
-    list                 List tasks (default: open tasks across visible lists)
+    list                 List tasks and notes (default: open tasks across visible lists)
     today                List tasks due today or overdue
     inbox                List tasks in Inbox
     done <id-or-prefix>  Mark a task completed (advances repeating tasks)
-    search <query...>    Search tasks by title, notes, location, or tags
+    search <query...>    Search tasks and notes by title, notes, location, or tags
 
 GLOBAL OPTIONS:
     --json               Output machine-readable JSON to stdout
@@ -56,6 +56,7 @@ OPTIONS:
     -l, --list <NAME>       Filter by list name/path (or 'inbox')
     -s, --status <STATUS>   Status filter: open (default), completed, all
     -t, --tag <TAG>         Filter by tag (case-insensitive)
+    -k, --kind <KIND>       Item kind: all (default), task, note
     --limit <N>             Maximum number of tasks to return
     --json                  Output tasks as JSON array";
 
@@ -90,6 +91,7 @@ USAGE:
 
 OPTIONS:
     -s, --status <STATUS>   Status filter: all (default), open, completed
+    -k, --kind <KIND>       Item kind: all (default), task, note
     --limit <N>             Maximum number of tasks to return
     --json                  Output matching tasks as JSON array";
 
@@ -121,6 +123,34 @@ impl StatusFilter {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KindFilter {
+    Task,
+    Note,
+    All,
+}
+
+impl KindFilter {
+    fn parse(raw: &str) -> Result<Self, CliError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "task" => Ok(Self::Task),
+            "note" => Ok(Self::Note),
+            "all" => Ok(Self::All),
+            other => Err(usage_error(format!(
+                "invalid --kind value {other:?} (expected task, note, or all)"
+            ))),
+        }
+    }
+
+    pub(crate) fn matches(self, kind: Kind) -> bool {
+        match self {
+            Self::Task => kind == Kind::Task,
+            Self::Note => kind == Kind::Note,
+            Self::All => true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddOptions {
     pub text: String,
@@ -136,6 +166,7 @@ pub struct AddOptions {
 pub struct ListOptions {
     pub list: Option<String>,
     pub status: StatusFilter,
+    pub kind: KindFilter,
     pub tag: Option<String>,
     pub limit: Option<usize>,
 }
@@ -150,6 +181,7 @@ pub struct SimpleListOptions {
 pub struct SearchOptions {
     pub query: String,
     pub status: StatusFilter,
+    pub kind: KindFilter,
     pub limit: Option<usize>,
 }
 
@@ -369,6 +401,7 @@ fn parse_list(
 ) -> Result<Command, CliError> {
     let mut list = None;
     let mut status = StatusFilter::Open;
+    let mut kind = KindFilter::All;
     let mut tag = None;
     let mut limit = None;
 
@@ -397,6 +430,10 @@ fn parse_list(
                 }
                 tag = Some(cleaned.to_owned());
             }
+            "-k" | "--kind" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                kind = KindFilter::parse(&raw)?;
+            }
             "--all" => status = StatusFilter::All,
             "--limit" => {
                 let raw = take_value(flag, inline, &mut iter)?;
@@ -411,7 +448,7 @@ fn parse_list(
         }
     }
 
-    Ok(Command::List(ListOptions { list, status, tag, limit }))
+    Ok(Command::List(ListOptions { list, status, kind, tag, limit }))
 }
 
 fn parse_simple_list(
@@ -499,6 +536,7 @@ fn parse_search(
     data_dir: &mut Option<PathBuf>,
 ) -> Result<Command, CliError> {
     let mut status = StatusFilter::All;
+    let mut kind = KindFilter::All;
     let mut limit = None;
     let mut words = Vec::new();
     let mut literal = false;
@@ -527,6 +565,10 @@ fn parse_search(
                 let raw = take_value(flag, inline, &mut iter)?;
                 status = StatusFilter::parse(&raw)?;
             }
+            "-k" | "--kind" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                kind = KindFilter::parse(&raw)?;
+            }
             "--limit" => {
                 let raw = take_value(flag, inline, &mut iter)?;
                 limit = Some(parse_limit_flag(&raw)?);
@@ -545,7 +587,7 @@ fn parse_search(
     if query.is_empty() {
         return Err(usage_error_with("search query cannot be empty", SEARCH_USAGE));
     }
-    Ok(Command::Search(SearchOptions { query, status, limit }))
+    Ok(Command::Search(SearchOptions { query, status, kind, limit }))
 }
 
 #[cfg(test)]
@@ -602,5 +644,28 @@ mod tests {
                 no_parse: false,
             })
         );
+    }
+
+    #[test]
+    fn parse_args_supports_kind_filter() {
+        let list = parse_args(["list", "--kind", "note"]).unwrap();
+        assert_eq!(list.command, Command::List(ListOptions {
+            list: None,
+            status: StatusFilter::Open,
+            kind: KindFilter::Note,
+            tag: None,
+            limit: None,
+        }));
+
+        let search = parse_args(["search", "--kind=task", "foo"]).unwrap();
+        assert_eq!(search.command, Command::Search(SearchOptions {
+            query: "foo".into(),
+            status: StatusFilter::All,
+            kind: KindFilter::Task,
+            limit: None,
+        }));
+
+        let err = parse_args(["list", "--kind", "bogus"]).unwrap_err();
+        assert!(err.to_string().contains("invalid --kind value \"bogus\""));
     }
 }

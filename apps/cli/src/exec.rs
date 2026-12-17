@@ -362,7 +362,7 @@ pub fn run_with_data_dir(
                 None => View::All,
             };
             let mut tasks = store.tasks_in(&view, today)?;
-            tasks.retain(|t| opts.status.matches(t));
+            tasks.retain(|t| opts.status.matches(t) && opts.kind.matches(t.kind));
             if let Some(tag_filter) = opts.tag.as_deref() {
                 let needle = tag_filter.to_lowercase();
                 tasks.retain(|t| t.tags.iter().any(|tag| tag.to_lowercase() == needle));
@@ -474,7 +474,7 @@ pub fn run_with_data_dir(
             };
             let lists = store.lists()?;
             let mut tasks = store.tasks_in(&View::Search(opts.query), today)?;
-            tasks.retain(|t| opts.status.matches(t));
+            tasks.retain(|t| opts.status.matches(t) && opts.kind.matches(t.kind));
             if let Some(limit) = opts.limit {
                 tasks.truncate(limit);
             }

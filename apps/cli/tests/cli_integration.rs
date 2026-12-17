@@ -472,3 +472,46 @@ fn done_ambiguous_prefix_with_json_emits_structured_ambiguous_error() {
         assert_eq!(candidate["kind"], "task");
     }
 }
+
+#[test]
+fn kind_is_exposed_and_list_and_search_can_filter_by_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        store.add_task("Regular task").unwrap();
+        store
+            .create_task(
+                fern_core::TaskDraft {
+                    title: "Body note".into(),
+                    kind: fern_core::Kind::Note,
+                    notes: "# Heading\nbody".into(),
+                    ..fern_core::TaskDraft::default()
+                },
+                true,
+            )
+            .unwrap();
+    }
+
+    let all = parse_json_stdout(&run_cli(dir.path(), &["list", "--json"]));
+    let items = all.as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    for item in items {
+        assert!(item["kind"].is_string(), "missing kind: {item}");
+    }
+
+    let notes = parse_json_stdout(&run_cli(dir.path(), &["list", "--kind", "note", "--json"]));
+    let notes = notes.as_array().unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["kind"], "note");
+    assert_eq!(notes[0]["notes"], "# Heading\nbody");
+
+    let search_note =
+        parse_json_stdout(&run_cli(dir.path(), &["search", "body", "--kind", "note", "--json"]));
+    let search_note = search_note.as_array().unwrap();
+    assert_eq!(search_note.len(), 1);
+    assert_eq!(search_note[0]["kind"], "note");
+
+    let search_task =
+        parse_json_stdout(&run_cli(dir.path(), &["search", "body", "--kind", "task", "--json"]));
+    assert_eq!(search_task, serde_json::json!([]));
+}

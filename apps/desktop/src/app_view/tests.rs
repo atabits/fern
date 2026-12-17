@@ -561,6 +561,9 @@ fn format_sync_error_localizes_protocol_and_e2ee_and_redacts_secrets() {
     });
     for locale in [i18n::Locale::En, i18n::Locale::Ru, i18n::Locale::ZhCn] {
         let strings = locale.strings();
+        let locked = anyhow::Error::new(desktop_common::sync::CloudApiError::NotSignedIn)
+            .context("background Cloud sync");
+        assert_eq!(format_sync_error(&locked, strings), strings.cloud_reauth_hint);
         let msg = format_sync_error(&mismatch, strings);
         assert!(msg.contains("v2") && msg.contains("v5"), "{locale:?}: {msg}");
         assert!(!msg.contains("{client}") && !msg.contains("{server}"));

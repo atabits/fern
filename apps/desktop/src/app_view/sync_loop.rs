@@ -17,6 +17,9 @@ use super::AppView;
 const CLOUD_PUSH_DEBOUNCE: Duration = Duration::from_secs(2);
 
 pub(super) fn format_sync_error(err: &anyhow::Error, strings: &i18n::Strings) -> String {
+    if desktop_common::sync::needs_cloud_sign_in(err) {
+        return strings.cloud_reauth_hint.to_owned();
+    }
     if let Some(mismatch) = desktop_common::sync::is_incompatible_protocol(err) {
         return strings
             .sync_incompatible_protocol
@@ -47,7 +50,7 @@ enum SyncTarget {
 enum SseSignal {
     Status(RealtimeStatus),
     RemoteChange(fern_core::cloud::SyncEventNotification),
-    SessionExpired(String),
+    SessionExpired,
 }
 
 /// Computes `base_secs + uniform_random(0..base_secs)` in milliseconds using CSPRNG bytes from
@@ -61,6 +64,11 @@ fn jittered_backoff_ms(base_secs: u64) -> u64 {
 }
 
 impl AppView {
+    pub(super) fn cloud_needs_sign_in(cx: &App) -> bool {
+        cx.try_global::<LiveCloudSnapshot>()
+            .is_some_and(|g| g.0.signed_in && g.0.realtime == RealtimeStatus::SessionExpired)
+    }
+
     pub(super) fn refresh_cloud_snapshot_from_store(&self, cx: &mut Context<Self>) {
         let prev = cx
             .try_global::<LiveCloudSnapshot>()
@@ -69,7 +77,7 @@ impl AppView {
         let next = match self.store.cloud_meta().ok().flatten() {
             Some(meta) => {
                 let mut snap = CloudSyncSnapshot::from_meta(&meta);
-                if prev.signed_in && prev.user_id == snap.user_id {
+                if prev.signed_in && prev.user_id == snap.user_id && prev.server_url == snap.server_url {
                     snap.realtime = prev.realtime;
                     snap.storage_used_bytes = prev.storage_used_bytes;
                     snap.storage_quota_bytes = prev.storage_quota_bytes;
@@ -97,7 +105,7 @@ impl AppView {
     }
 
     pub(super) fn schedule_cloud_push_debounce(&mut self, cx: &mut Context<Self>) {
-        if desktop_common::is_dev_state() {
+        if desktop_common::is_dev_state() || Self::cloud_needs_sign_in(cx) {
             return;
         }
         let is_cloud = cx
@@ -124,20 +132,18 @@ impl AppView {
         self.set_cloud_realtime_status(RealtimeStatus::Disconnected, cx);
     }
 
-    /// Handles permanent cloud revocation (`401` on refresh or SSE `event: revoked`): stops the
-    /// SSE reconnect loop (mirroring Zed's `request_sign_out()`), clears the dead local vault,
-    /// and surfaces a clear `SessionExpired` status instead of hammering the server forever.
-    pub(super) fn handle_cloud_session_expired(&mut self, message: String, cx: &mut Context<Self>) {
+    /// Pause until sign-in. Only the coordinator may clear revoked credentials,
+    /// never a delayed UI callback that might outlive the session.
+    pub(super) fn handle_cloud_session_expired(&mut self, cx: &mut Context<Self>) {
         if let Some(flag) = self.cloud_sse_stop.take() {
             flag.store(true, Ordering::Relaxed);
         }
         self.cloud_sse_task = None;
+        self.sync_task = None;
+        self.cloud_push_debounce = None;
         self.set_cloud_realtime_status(RealtimeStatus::SessionExpired, cx);
+        let message = i18n::t(cx).cloud_reauth_hint.to_owned();
         self.set_sync_status(crate::sync::SyncStatus::Failed(message), cx);
-        cx.background_spawn(async move {
-            let _ = desktop_sync::cloud::clear_local_session();
-        })
-        .detach();
     }
 
     /// Maintains a lightweight Server-Sent Events push stream while signed into Fern Cloud so
@@ -163,66 +169,33 @@ impl AppView {
                 let mut backoff_secs = 2u64;
                 while !thread_stop.load(Ordering::Relaxed) {
                     let _ = tx.unbounded_send(SseSignal::Status(RealtimeStatus::Connecting));
-                    let ticket_res =
-                        desktop_sync::cloud::request_events_ticket_current(&expected_user_id);
-
-                    let mut rate_limit_wait: Option<u64> = None;
-                    match ticket_res {
-                        Ok((server_url, ticket)) => {
-                            let connected_tx = tx.clone();
-                            let event_tx = tx.clone();
-                            let became_live = AtomicBool::new(false);
-                            let stream_res = desktop_sync::cloud::stream_events_once(
-                                &server_url,
-                                &ticket,
-                                &thread_stop,
-                                || {
-                                    became_live.store(true, Ordering::Relaxed);
-                                    let _ = connected_tx
-                                        .unbounded_send(SseSignal::Status(RealtimeStatus::Live));
-                                },
-                                |notif| {
-                                    let _ = event_tx.unbounded_send(SseSignal::RemoteChange(notif));
-                                },
-                            );
-                            if became_live.load(Ordering::Relaxed) {
-                                backoff_secs = 2;
-                            }
-                            if let Err(err) = stream_res {
-                                if desktop_common::sync::is_session_expired(&err) {
-                                    let _ = desktop_sync::cloud::clear_local_session();
-                                    let _ = tx.unbounded_send(SseSignal::SessionExpired(
-                                        desktop_common::diagnostics::redact_sensitive(&format!(
-                                            "{err:#}"
-                                        )),
-                                    ));
-                                    break;
-                                }
-                                rate_limit_wait = desktop_common::sync::rate_limit_retry_after(&err);
-                            }
-                        }
-                        Err(err) => {
-                            if desktop_common::sync::is_session_expired(&err) {
-                                let _ = desktop_sync::cloud::clear_local_session();
-                                let _ = tx.unbounded_send(SseSignal::SessionExpired(
-                                    desktop_common::diagnostics::redact_sensitive(&format!(
-                                        "{err:#}"
-                                    )),
-                                ));
-                                break;
-                            }
-                            rate_limit_wait = desktop_common::sync::rate_limit_retry_after(&err);
-                            desktop_common::diagnostics::log_event(
-                                "cloud",
-                                desktop_common::diagnostics::redact_sensitive(&format!(
-                                    "realtime stream connect failed: {err:#}"
-                                )),
-                            );
-                        }
+                    let connected_tx = tx.clone();
+                    let event_tx = tx.clone();
+                    let became_live = AtomicBool::new(false);
+                    let stream_res = desktop_sync::cloud::stream_events_current(
+                        &expected_user_id,
+                        &thread_stop,
+                        || {
+                            became_live.store(true, Ordering::Relaxed);
+                            let _ = connected_tx.unbounded_send(SseSignal::Status(RealtimeStatus::Live));
+                        },
+                        |notif| {
+                            let _ = event_tx.unbounded_send(SseSignal::RemoteChange(notif));
+                        },
+                    );
+                    if became_live.load(Ordering::Relaxed) {
+                        backoff_secs = 2;
                     }
-
                     if thread_stop.load(Ordering::Relaxed) {
                         break;
+                    }
+                    let mut rate_limit_wait = None;
+                    if let Err(err) = stream_res {
+                        if desktop_common::sync::needs_cloud_sign_in(&err) {
+                            let _ = tx.unbounded_send(SseSignal::SessionExpired);
+                            break;
+                        }
+                        rate_limit_wait = desktop_common::sync::rate_limit_retry_after(&err);
                     }
                     let _ = tx.unbounded_send(SseSignal::Status(RealtimeStatus::Disconnected));
                     let wait_ms = match rate_limit_wait {
@@ -242,10 +215,20 @@ impl AppView {
             .ok();
 
         self.cloud_sse_task = Some(cx.spawn(async move |this, cx| {
+            let mut reconnecting = false;
             while let Some(signal) = rx.next().await {
                 let alive = this
                     .update(cx, |this, cx| match signal {
-                        SseSignal::Status(status) => this.set_cloud_realtime_status(status, cx),
+                        SseSignal::Status(status) => {
+                            this.set_cloud_realtime_status(status, cx);
+                            if status == RealtimeStatus::Disconnected {
+                                reconnecting = true;
+                            } else if status == RealtimeStatus::Live && reconnecting {
+                                // The stream doesn't replay notifications missed while offline.
+                                reconnecting = false;
+                                this.sync_now(cx);
+                            }
+                        }
                         SseSignal::RemoteChange(notif) => {
                             if notif.from_device != my_device_id {
                                 let seen = this.store.sync_seen_position().unwrap_or(0);
@@ -254,9 +237,7 @@ impl AppView {
                                 }
                             }
                         }
-                        SseSignal::SessionExpired(msg) => {
-                            this.handle_cloud_session_expired(msg, cx);
-                        }
+                        SseSignal::SessionExpired => this.handle_cloud_session_expired(cx),
                     })
                     .is_ok();
                 if !alive {
@@ -270,6 +251,10 @@ impl AppView {
     /// other devices' changes. Screenshots of the debug build do not sync.
     pub(super) fn start_sync(&mut self, cx: &mut Context<Self>) {
         self.refresh_cloud_snapshot_from_store(cx);
+        if Self::cloud_needs_sign_in(cx) {
+            self.handle_cloud_session_expired(cx);
+            return;
+        }
         if desktop_common::is_dev_state() || !self.has_sync_config {
             self.sync_task = None;
             self.stop_cloud_realtime(cx);
@@ -358,6 +343,10 @@ impl AppView {
     /// One sync with Fern Cloud or self-hosted `fern-server`: sends local changes, applies
     /// remote changes, transfers E2EE attachments, and refreshes active views.
     pub fn sync_now(&mut self, cx: &mut Context<Self>) {
+        if Self::cloud_needs_sign_in(cx) {
+            self.handle_cloud_session_expired(cx);
+            return;
+        }
         if self.sync == crate::sync::SyncStatus::Running {
             return;
         }
@@ -467,9 +456,8 @@ impl AppView {
                             this.sync_files(target, cx);
                         }
                         Err(err) => {
-                            if desktop_common::sync::is_session_expired(&err) {
-                                let msg = format_sync_error(&err, i18n::t(cx));
-                                this.handle_cloud_session_expired(msg, cx);
+                            if desktop_common::sync::needs_cloud_sign_in(&err) {
+                                this.handle_cloud_session_expired(cx);
                             } else {
                                 this.complete_sync(Err(err), cx);
                             }
@@ -732,7 +720,7 @@ impl AppView {
                 RealtimeStatus::Live => strings.cloud_live_badge,
                 RealtimeStatus::Connecting => strings.cloud_connecting_badge,
                 RealtimeStatus::Disconnected => strings.cloud_offline_badge,
-                RealtimeStatus::SessionExpired => strings.cloud_offline_badge,
+                RealtimeStatus::SessionExpired => strings.cloud_sign_in_again,
             };
             format!("{} ({}) · {rt}\n{status}", strings.cloud_title, strings.cloud_e2ee_badge)
         } else {

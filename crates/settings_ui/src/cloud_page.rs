@@ -47,6 +47,7 @@ pub(super) struct CloudSettingsState {
     pub account_profile: Option<AccountProfile>,
     pub devices: Vec<DeviceSessionInfo>,
     pub devices_loading: bool,
+    details_generation: u64,
     pub security_action: Option<CloudSecurityAction>,
 }
 
@@ -82,7 +83,7 @@ impl CloudSettingsState {
         let new_password_confirm = mk_input(strings.cloud_confirm_password, true, cx);
 
         cx.subscribe(&password, |this: &mut SettingsWindow, _, _: &Submitted, cx| {
-            if this.cloud.auth_tab == CloudAuthTab::SignIn {
+            if this.cloud.auth_tab == CloudAuthTab::SignIn || this.store.cloud_meta().ok().flatten().is_some() {
                 this.submit_cloud_auth(cx);
             }
         })
@@ -113,6 +114,7 @@ impl CloudSettingsState {
             account_profile: None,
             devices: Vec::new(),
             devices_loading: false,
+            details_generation: 0,
             security_action: None,
         }
     }
@@ -185,24 +187,44 @@ impl SettingsWindow {
         if self.cloud.devices_loading {
             return;
         }
-        let signed_in = self.store.cloud_meta().ok().flatten().is_some();
-        if !signed_in {
+        let Ok(Some(meta)) = self.store.cloud_meta() else {
+            return;
+        };
+        if cx.try_global::<LiveCloudSnapshot>().is_some_and(|g| g.0.realtime == RealtimeStatus::SessionExpired) {
             return;
         }
         self.cloud.devices_loading = true;
+        let generation = self.cloud.details_generation;
         cx.notify();
+        let expected = meta.clone();
         let bg = cx.background_spawn(async move {
-            desktop_sync::cloud::fetch_account_and_devices_current()
+            desktop_sync::cloud::fetch_account_and_devices_current(&expected)
         });
         cx.spawn(async move |this, cx| {
             let result = bg.await;
             let _ = this.update(cx, |this, cx| {
+                if this.cloud.details_generation != generation {
+                    return;
+                }
                 this.cloud.devices_loading = false;
+                if this.cloud.busy || this.store.cloud_meta().ok().flatten().as_ref() != Some(&meta) {
+                    return;
+                }
+                if matches!(&result, Ok(None))
+                    || result.as_ref().is_err_and(desktop_common::sync::needs_cloud_sign_in)
+                {
+                    let mut snap = CloudSyncSnapshot::from_meta(&meta);
+                    snap.realtime = RealtimeStatus::SessionExpired;
+                    cx.set_global(LiveCloudSnapshot(snap));
+                    this.cloud.status_message = None;
+                    cx.notify();
+                    return;
+                }
                 match result {
                     Ok(Some((session, account, devices))) => {
                         this.cloud.account_profile = Some(account.clone());
                         this.cloud.devices = devices;
-                        this.update_live_cloud_snapshot(&session, Some(&account), cx);
+                        this.update_live_cloud_snapshot(&session, &account, false, cx);
                     }
                     Ok(None) => {}
                     Err(err) => {
@@ -221,23 +243,20 @@ impl SettingsWindow {
     fn update_live_cloud_snapshot(
         &self,
         session: &fern_core::cloud::CloudSessionState,
-        account: Option<&AccountProfile>,
+        account: &AccountProfile,
+        new_session: bool,
         cx: &mut Context<Self>,
     ) {
-        let prev_rt = cx
-            .try_global::<LiveCloudSnapshot>()
-            .map(|g| g.0.realtime)
-            .unwrap_or_default();
         let meta = session.meta();
         let mut snap = CloudSyncSnapshot::from_meta(&meta);
-        snap.realtime = prev_rt;
-        if let Some(acc) = account {
-            snap.storage_used_bytes = acc.storage_used_bytes;
-            snap.storage_quota_bytes = acc.storage_quota_bytes;
-            snap.synced_rows_count = acc.synced_rows_count;
-            snap.max_rows_quota = acc.max_rows_quota;
-            snap.device_count = acc.device_count;
+        if !new_session && let Some(live) = cx.try_global::<LiveCloudSnapshot>() {
+            snap.realtime = live.0.realtime;
         }
+        snap.storage_used_bytes = account.storage_used_bytes;
+        snap.storage_quota_bytes = account.storage_quota_bytes;
+        snap.synced_rows_count = account.synced_rows_count;
+        snap.max_rows_quota = account.max_rows_quota;
+        snap.device_count = account.device_count;
         cx.set_global(LiveCloudSnapshot(snap));
     }
 
@@ -246,9 +265,27 @@ impl SettingsWindow {
             return;
         }
         let strings = i18n::t(cx);
-        let tab = self.cloud.auth_tab;
         let server_url = cloud_server_url();
-        let email_raw = self.cloud.email.read(cx).text().to_owned();
+        let expected = match self.store.cloud_meta() {
+            Ok(meta) => meta,
+            Err(err) => {
+                self.cloud.status_message = Some((format!("{err:#}"), true));
+                cx.notify();
+                return;
+            }
+        };
+        // A locked profile may only reauthenticate its original account.
+        // Never send a password to an arbitrary URL from a restored database.
+        let (tab, email_raw) = if let Some(meta) = &expected {
+            if meta.server_url != server_url {
+                self.cloud.status_message = Some((desktop_common::sync::CloudApiError::AccountMismatch.to_string(), true));
+                cx.notify();
+                return;
+            }
+            (CloudAuthTab::SignIn, meta.email.clone())
+        } else {
+            (self.cloud.auth_tab, self.cloud.email.read(cx).text().to_owned())
+        };
         let email = match validate_email(&email_raw) {
             Ok(e) => e,
             Err(err) => {
@@ -302,6 +339,7 @@ impl SettingsWindow {
                         &password,
                         device_id,
                         device_name,
+                        expected.as_ref(),
                     )?;
                     Ok::<_, anyhow::Error>((session, account, None))
                 }
@@ -346,26 +384,26 @@ impl SettingsWindow {
                 match result {
                     Ok((session, account, recovery_key)) => {
                         let meta = session.meta();
-                        let switched_user = this
-                            .store
-                            .cloud_meta()
-                            .ok()
-                            .flatten()
-                            .is_some_and(|prev| prev.user_id != meta.user_id);
-                        let prep_res = if switched_user {
-                            this.store.clear_synced_user_data()
-                        } else {
-                            Ok(())
-                        };
-                        if let Err(err) = prep_res.and_then(|()| this.store.set_cloud_meta(Some(&meta))) {
+                        let save = this.store.cloud_meta().and_then(|previous| {
+                            if previous.is_some_and(|prev| prev.user_id != meta.user_id || prev.server_url != meta.server_url) {
+                                return Err(desktop_common::sync::CloudApiError::AccountMismatch.into());
+                            }
+                            this.store.set_cloud_meta(Some(&meta))
+                        });
+                        if let Err(err) = save {
                             this.cloud.status_message = Some((format!("{err:#}"), true));
                         } else {
                             this.cloud.clear_sensitive_inputs(cx);
-                            this.cloud.pending_recovery_key = recovery_key;
+                            if recovery_key.is_some() {
+                                this.cloud.pending_recovery_key = recovery_key;
+                            }
                             this.cloud.copied_recovery = false;
                             this.cloud.account_profile = Some(account.clone());
                             this.cloud.status_message = None;
-                            this.update_live_cloud_snapshot(&session, Some(&account), cx);
+                            this.cloud.details_generation = this.cloud.details_generation.wrapping_add(1);
+                            this.cloud.devices_loading = false;
+                            this.cloud.devices.clear();
+                            this.update_live_cloud_snapshot(&session, &account, true, cx);
                             cx.emit(SettingsEvent::Changed);
                             this.load_cloud_details_if_signed_in(cx);
                         }
@@ -397,6 +435,8 @@ impl SettingsWindow {
             let _ = this.update(cx, |this, cx| {
                 this.cloud.busy = false;
                 let _ = this.store.set_cloud_meta(None);
+                this.cloud.details_generation = this.cloud.details_generation.wrapping_add(1);
+                this.cloud.devices_loading = false;
                 this.cloud.account_profile = None;
                 this.cloud.devices.clear();
                 this.cloud.pending_recovery_key = None;
@@ -584,7 +624,7 @@ impl SettingsWindow {
                 RealtimeStatus::Live => Some((strings.cloud_live_badge, status.success)),
                 RealtimeStatus::Connecting => Some((strings.cloud_connecting_badge, status.warning)),
                 RealtimeStatus::Disconnected => Some((strings.cloud_e2ee_badge, status.success)),
-                RealtimeStatus::SessionExpired => Some((strings.cloud_offline_badge, status.error)),
+                RealtimeStatus::SessionExpired => Some((strings.cloud_sign_in_again, status.error)),
             };
             (meta.email, rt_chip, strings.cloud_manage_account)
         } else {
@@ -851,11 +891,58 @@ impl SettingsWindow {
 
         if let Some(meta) = meta {
             // ==================== SIGNED-IN ACCOUNT DASHBOARD ====================
+            let pending = self.store.has_unsent_changes().unwrap_or(false).then(|| {
+                div()
+                    .debug_selector(|| "cloud-changes-pending".to_owned())
+                    .text_size(px(13.))
+                    .text_color(status.warning)
+                    .child(strings.cloud_pending_changes)
+            });
+            if live_snap.realtime == RealtimeStatus::SessionExpired {
+                return body.child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(540.))
+                        .mx_auto()
+                        .gap_3()
+                        .children(recovery_banner)
+                        .child(Label::new(meta.email).weight(FontWeight::SEMIBOLD).truncate())
+                        .children(pending)
+                        .child(div().text_size(px(13.)).child(strings.cloud_reauth_hint))
+                        .child(v_field(
+                            "cloud-reauth-password",
+                            strings.cloud_password,
+                            self.cloud.password.clone(),
+                            true,
+                            cx,
+                        ))
+                        .children(status_banner)
+                        .child(
+                            h_flex().flex_wrap().gap_2()
+                                .child(
+                                    Button::new("cloud-sign-in-again", if self.cloud.busy {
+                                        strings.cloud_working
+                                    } else {
+                                        strings.cloud_sign_in_again
+                                    })
+                                    .variant(ButtonVariant::Primary)
+                                    .disabled(self.cloud.busy)
+                                    .on_click(cx.listener(|this, _, _, cx| this.submit_cloud_auth(cx))),
+                                )
+                                .child(
+                                    Button::new("cloud-sign-out", strings.cloud_sign_out)
+                                        .variant(ButtonVariant::Ghost)
+                                        .disabled(self.cloud.busy)
+                                        .on_click(cx.listener(|this, _, _, cx| this.sign_out_cloud(cx))),
+                                ),
+                        ),
+                ).into_any_element();
+            }
             let rt_label_color = match live_snap.realtime {
                 RealtimeStatus::Live => (strings.cloud_live_badge, status.success),
                 RealtimeStatus::Connecting => (strings.cloud_connecting_badge, status.warning),
                 RealtimeStatus::Disconnected => (strings.cloud_offline_badge, colors.text_muted),
-                RealtimeStatus::SessionExpired => (strings.cloud_offline_badge, status.error),
+                RealtimeStatus::SessionExpired => (strings.cloud_sign_in_again, status.error),
             };
             let display_title = if meta.display_name.trim().is_empty() {
                 meta.email.split('@').next().unwrap_or("Fern").to_owned()
@@ -873,15 +960,14 @@ impl SettingsWindow {
                 .account_profile
                 .as_ref()
                 .map(|a| a.storage_quota_bytes)
-                .unwrap_or(live_snap.storage_quota_bytes)
-                .max(1);
+                .unwrap_or(live_snap.storage_quota_bytes);
             let rows_count = self
                 .cloud
                 .account_profile
                 .as_ref()
                 .map(|a| a.synced_rows_count)
                 .unwrap_or(live_snap.synced_rows_count);
-            let pct = ((used as f64 / quota as f64).clamp(0.0, 1.0) * 100.0) as f32;
+            let pct = ((used as f64 / quota.max(1) as f64).clamp(0.0, 1.0) * 100.0) as f32;
             let has_other_devices = self.cloud.devices.iter().any(|d| !d.is_current);
 
             let sec_form = self.cloud.security_action.map(|action| {
@@ -1022,6 +1108,7 @@ impl SettingsWindow {
                         .mx_auto()
                         .gap_4()
                         .children(recovery_banner)
+                        .children(pending)
                         // Profile Hero Card
                         .child(
                             v_flex()
@@ -1123,8 +1210,9 @@ impl SettingsWindow {
                                 ),
                         )
                         // Storage & Vault Stats Card
-                        .child(
+                        .children((quota > 0).then(|| {
                             v_flex()
+                                .debug_selector(|| "cloud-storage-summary".to_owned())
                                 .p_4()
                                 .gap_2p5()
                                 .rounded(px(10.))
@@ -1184,13 +1272,13 @@ impl SettingsWindow {
                                             Label::new(format!(
                                                 "{}: {}",
                                                 strings.cloud_devices_title,
-                                                self.cloud.devices.len().max(1)
+                                                self.cloud.devices.len().max(live_snap.device_count as usize)
                                             ))
                                             .size(LabelSize::XSmall)
                                             .color(Color::Muted),
                                         ),
-                                ),
-                        )
+                                )
+                        }))
                         // Connected Devices Card
                         .child(
                             v_flex()

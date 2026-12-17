@@ -226,6 +226,62 @@ mod tests {
     }
 
     #[test]
+    fn cloud_edits_survive_failed_auth_restart_and_same_account_sign_in() -> Result<()> {
+        use desktop_common::sync::CloudApiError;
+        use fern_core::cloud::CloudMeta;
+
+        let meta = CloudMeta {
+            server_url: "https://cloud.example.org".into(),
+            user_id: "original-user".into(),
+            email: "local@example.org".into(),
+            ..Default::default()
+        };
+        let key = E2eeKey::from_raw_bytes([42; 32]);
+        let mut server = Server::open_in_memory()?;
+        let dir = std::env::temp_dir().join(format!("fern-reauth-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir(&dir)?;
+        let path = dir.join("tasks.db");
+        let local = Store::open(&path)?;
+        local.set_cloud_meta(Some(&meta))?;
+        let id = local.add_task("Already synced")?.id;
+        run_sync_exchange(&local, SyncPeer::Cloud, Some(&key), |b| server.sync(b), |_| true)?;
+        let seen = local.sync_seen_position()?;
+        assert!(seen > 0);
+        assert!(!local.has_unsent_changes()?);
+
+        local.set_notes(id, "Offline edit")?;
+        let new_id = local.add_task("Offline task")?.id;
+        let failed = run_sync_exchange(
+            &local, SyncPeer::Cloud, Some(&key),
+            |_| Err(CloudApiError::NotSignedIn.into()), |_| true,
+        );
+        assert!(failed.is_err());
+        assert!(local.has_unsent_changes()?);
+        drop(local);
+
+        let reopened = Store::open(&path)?;
+        reopened.set_cloud_meta(Some(&meta))?;
+        assert_eq!(reopened.sync_seen_position()?, seen);
+        assert!(reopened.has_unsent_changes()?);
+        run_sync_exchange(&reopened, SyncPeer::Cloud, Some(&key), |body| {
+            assert_eq!(body["since"], seen);
+            assert!(reopened.has_unsent_changes()?);
+            assert!(!body.to_string().contains("Offline"));
+            server.sync(body)
+        }, |_| true)?;
+        assert!(!reopened.has_unsent_changes()?);
+        drop(reopened);
+        std::fs::remove_dir_all(dir)?;
+
+        let second = Store::open_in_memory()?;
+        run_sync_exchange(&second, SyncPeer::Cloud, Some(&key), |b| server.sync(b), |_| true)?;
+        assert_eq!(second.tasks()?.len(), 2);
+        assert_eq!(second.task(id)?.unwrap().notes, "Offline edit");
+        assert_eq!(second.task(new_id)?.unwrap().title, "Offline task");
+        Ok(())
+    }
+
+    #[test]
     fn cloud_preserves_an_encrypted_overwritten_note_if_the_next_page_fails() -> Result<()> {
         let key = E2eeKey::from_raw_bytes([17; 32]);
         let local = Store::open_in_memory()?;

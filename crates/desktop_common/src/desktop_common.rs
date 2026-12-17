@@ -36,7 +36,7 @@ pub mod sync {
         CloudApiError, CloudAttachmentBridge, CloudAttachmentOpenFn, CloudAttachmentUploadFn,
         CloudSyncSnapshot, LiveCloudSnapshot, RealtimeStatus, SyncStatus, attachment_error,
         cloud_api_error, is_e2ee_error, is_grace_conflict, is_incompatible_protocol,
-        is_session_expired, rate_limit_retry_after,
+        is_session_expired, needs_cloud_sign_in, rate_limit_retry_after,
     };
 }
 pub mod task_ops;

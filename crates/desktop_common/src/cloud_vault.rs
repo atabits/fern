@@ -244,6 +244,22 @@ pub fn bootstrap_os_keychain(cx: &mut gpui::App) {
     .detach();
 }
 
+/// Derive a per-rotation verifier from the local session wrapping key. A restart
+/// after a lost response must produce the same verifier without a journal. The
+/// account password and the E2EE data key are deliberately not involved.
+pub fn refresh_verifier(refresh_token: &str) -> Result<Zeroizing<[u8; KEY_LEN]>> {
+    wait_for_keychain_ready(KEYCHAIN_BOOTSTRAP_WAIT_TIMEOUT);
+    let key = match cached_keychain_key() {
+        Some(key) => key,
+        None => read_key_file(&crate::paths::cloud_session_key_path()?)?,
+    };
+    Ok(Zeroizing::new(fern_core::cloud::hkdf_sha256_32(
+        &*key,
+        b"fern-desktop-refresh-verifier-v1",
+        refresh_token.as_bytes(),
+    )))
+}
+
 /// Loads the active Fern Cloud session from the default app data directory, if present.
 pub fn load_default() -> Result<Option<CloudSessionState>> {
     wait_for_keychain_ready(KEYCHAIN_BOOTSTRAP_WAIT_TIMEOUT);

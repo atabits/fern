@@ -228,6 +228,61 @@ fn format_bytes_produces_human_readable_units() {
 }
 
 #[gpui::test]
+fn locked_cloud_shows_relogin_and_keeps_offline_edits(cx: &mut gpui::TestAppContext) {
+    use desktop_common::sync::{CloudSyncSnapshot, LiveCloudSnapshot, RealtimeStatus};
+    use fern_core::cloud::{CloudMeta, DEFAULT_CLOUD_URL};
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let meta = CloudMeta {
+        server_url: DEFAULT_CLOUD_URL.into(),
+        email: "local@example.org".into(),
+        user_id: "original-user".into(),
+        ..Default::default()
+    };
+    store.set_cloud_meta(Some(&meta)).unwrap();
+    let task = store.add_task("Pending local task").unwrap();
+    let mut snapshot = CloudSyncSnapshot::from_meta(&meta);
+    snapshot.realtime = RealtimeStatus::SessionExpired;
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(Locale::Ru));
+        cx.set_global(LiveCloudSnapshot(snapshot.clone()));
+    });
+    let (settings, cx) = cx.add_window_view(|window, cx| {
+        let mut settings = SettingsWindow::new(store.clone(), SettingsHost::noop(cx), cx);
+        settings.set_page(Page::Cloud, cx);
+        window.focus(&settings.focus_handle, cx);
+        settings
+    });
+    cx.simulate_resize(gpui::size(px(900.), px(720.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("cloud-reauth-password").is_some());
+    assert!(cx.debug_bounds("cloud-changes-pending").is_some());
+    assert!(cx.debug_bounds("cloud-storage-summary").is_none());
+    settings.update(cx, |settings, cx| {
+        settings.submit_cloud_auth(cx);
+        assert_eq!(
+            settings.cloud.status_message.as_ref().unwrap().0,
+            i18n::t(cx).cloud_enter_password
+        );
+    });
+    assert_eq!(store.cloud_meta().unwrap(), Some(meta));
+    assert!(store.has_unsent_changes().unwrap());
+    assert!(store.task(task.id).unwrap().is_some());
+
+    // Neither a transient disconnection nor missing statistics mean signed out.
+    snapshot.realtime = RealtimeStatus::Disconnected;
+    cx.update(|_, cx| cx.set_global(LiveCloudSnapshot(snapshot.clone())));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("cloud-reauth-password").is_none());
+    assert!(cx.debug_bounds("cloud-storage-summary").is_none());
+    snapshot.storage_quota_bytes = 1024;
+    cx.update(|_, cx| cx.set_global(LiveCloudSnapshot(snapshot)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("cloud-storage-summary").is_some());
+}
+
+#[gpui::test]
 fn sync_page_saves_and_reloads_e2ee_passphrase(cx: &mut gpui::TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     cx.update(|cx| {

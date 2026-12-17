@@ -468,6 +468,9 @@ pub fn build_diagnostic_report(store: &Store, input: &DiagnosticInput<'_>) -> St
         }
     }
     let _ = writeln!(out, "protocol_version: {SYNC_PROTOCOL_VERSION}");
+    if let Ok(pending) = store.has_unsent_changes() {
+        let _ = writeln!(out, "unsent_changes: {pending}");
+    }
     let status_text = match input.sync_status {
         SyncStatus::Off => "off".to_owned(),
         SyncStatus::Running => "running".to_owned(),

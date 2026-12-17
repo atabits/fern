@@ -190,10 +190,14 @@ impl AppView {
                 .child(
                     ListItem::new("account-cloud-sync-now")
                         .start_slot(Icon::new(IconName::RefreshCw).color(Color::Icon))
-                        .child(Label::new(strings.cloud_sync_now))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .child(Label::new(if Self::cloud_needs_sign_in(cx) {
+                            strings.cloud_sign_in_again
+                        } else {
+                            strings.cloud_sync_now
+                        }))
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.account_menu_open = false;
-                            this.sync_now(cx);
+                            this.sync_or_sign_in(window, cx);
                         })),
                 )
                 .child(

@@ -410,7 +410,13 @@ impl AppView {
             this.schedule_cloud_push_debounce(cx);
         })
         .detach();
-        cx.observe_global::<desktop_common::sync::LiveCloudSnapshot>(|_, cx| {
+        cx.observe_global::<desktop_common::sync::LiveCloudSnapshot>(|this, cx| {
+            // Settings can discover a missing vault before the sync worker does.
+            if Self::cloud_needs_sign_in(cx)
+                && (this.cloud_sse_task.is_some() || this.sync_task.is_some() || this.cloud_push_debounce.is_some())
+            {
+                this.handle_cloud_session_expired(cx);
+            }
             cx.notify();
         })
         .detach();
@@ -865,6 +871,14 @@ impl AppView {
         self.open_settings_at(notes, None, window, cx);
     }
 
+    fn sync_or_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if Self::cloud_needs_sign_in(cx) {
+            self.open_settings_page(settings_window::Page::Cloud, window, cx);
+        } else {
+            self.sync_now(cx);
+        }
+    }
+
     pub(crate) fn open_settings_page(
         &mut self,
         page: settings_window::Page,
@@ -1154,7 +1168,7 @@ impl Render for AppView {
             confirmed: sync_finished,
             tooltip: self.sync_tooltip(i18n::t(cx), cx),
             failed: matches!(self.sync, crate::sync::SyncStatus::Failed(_)),
-            on_click: Box::new(cx.listener(|this, _, _, cx| this.sync_now(cx))),
+            on_click: Box::new(cx.listener(|this, _, window, cx| this.sync_or_sign_in(window, cx))),
         });
         let bell_panel = if self.notices_open {
             Some(self.render_notices(cx))
@@ -1232,7 +1246,7 @@ impl Render for AppView {
             .on_action(cx.listener(Self::toggle_fullscreen))
             .on_action(cx.listener(Self::new_task))
             .on_action(cx.listener(Self::search))
-            .on_action(cx.listener(|this, _: &SyncNow, _, cx| this.sync_now(cx)))
+            .on_action(cx.listener(|this, _: &SyncNow, window, cx| this.sync_or_sign_in(window, cx)))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
                 this.open_settings_page(settings_window::Page::Shortcuts, window, cx)

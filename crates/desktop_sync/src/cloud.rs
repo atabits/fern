@@ -8,14 +8,15 @@
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock, RwLock};
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use desktop_common::sync::{CloudApiError, is_grace_conflict};
+use desktop_common::cloud_vault;
+use desktop_common::sync::{CloudApiError, is_grace_conflict, is_session_expired};
 use fern_core::attachment::{MAX_ATTACHMENT_BYTES, check_attachment_size, save_download};
 use fern_core::cloud::{
-    AccountProfile, AuthResponse, CLOUD_API_PREFIX, CloudSessionState, DeleteAccountRequest,
+    AccountProfile, AuthResponse, CLOUD_API_PREFIX, CloudMeta, CloudSessionState, DeleteAccountRequest,
     DeviceMetadata, DeviceSessionInfo, EventsTicketResponse, LoginRequest, PreloginRequest,
     PreloginResponse, RecoverInitRequest, RecoverInitResponse, RecoveryKey, RefreshRequest,
     RefreshResponse, SyncEventNotification, UpdateRecoveryKeyRequest, derive_login_material,
@@ -29,6 +30,7 @@ use fern_core::sync::{
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use sha2::{Digest as _, Sha256};
 
 use crate::sync::FileTransfers;
 
@@ -76,23 +78,66 @@ fn sse_agent() -> &'static ureq::Agent {
     })
 }
 
-/// Process-wide single-flight Fern Cloud session & refresh coordinator (Zed `Client` pattern).
-///
-/// All callers (`sync_now`, `sync_files`, `fern-cloud-sse`, and `settings_ui`) read the live
-/// session from this single in-memory source of truth and serialize token rotations through
-/// `refresh_lock` with double-checked locking so concurrent workers never race on rotating
-/// refresh tokens or trigger false-positive server-side reuse revocation.
+/// Only background workers access the coordinator. Keep credential reads,
+/// rotation, persistence and revocation under one lock. Normal API calls and
+/// long-running SSE streams only hold a cloned session, never the lock.
 pub struct CloudSessionCoordinator {
-    cached: RwLock<Option<CloudSessionState>>,
-    refresh_lock: Mutex<()>,
+    cache: Mutex<SessionCache>,
+}
+
+#[derive(Default)]
+struct SessionCache {
+    session: Option<CloudSessionState>,
+    state: VaultState,
+}
+
+#[derive(Default)]
+enum VaultState {
+    #[default]
+    Ready,
+    // Rotation succeeded remotely. Retrying the old token would revoke the login.
+    PendingSave,
+    // A competing refresh already consumed the token. Wait for its vault write.
+    AwaitingRotation(Instant),
+}
+
+impl SessionCache {
+    fn load(
+        &mut self,
+        read: impl FnOnce() -> Result<Option<CloudSessionState>>,
+        save: impl FnOnce(&CloudSessionState) -> Result<()>,
+    ) -> Result<Option<CloudSessionState>> {
+        match (&self.session, &self.state) {
+            (None, _) => self.session = read()?,
+            (Some(current), VaultState::PendingSave) => save(current)?,
+            (Some(current), VaultState::AwaitingRotation(started)) => {
+                let latest = read()?.ok_or(CloudApiError::NotSignedIn)?;
+                ensure_same_session(current, &latest)?;
+                if latest.refresh_token == current.refresh_token {
+                    // After a lost response the successor might never arrive.
+                    // Prompt without deleting the vault or replaying a spent token.
+                    if started.elapsed() >= Duration::from_secs(15) {
+                        return Err(CloudApiError::NotSignedIn.into());
+                    }
+                    return Err(CloudApiError::GraceConflict.into());
+                }
+                self.session = Some(latest);
+            }
+            (Some(_), VaultState::Ready) => {}
+        }
+        self.state = VaultState::Ready;
+        Ok(self.session.clone())
+    }
+
+    fn clear(&mut self) -> Result<()> {
+        *self = Self::default();
+        cloud_vault::clear_default()
+    }
 }
 
 impl CloudSessionCoordinator {
     fn new() -> Self {
-        Self {
-            cached: RwLock::new(None),
-            refresh_lock: Mutex::new(()),
-        }
+        Self { cache: Mutex::default() }
     }
 
     pub fn global() -> &'static Self {
@@ -100,45 +145,41 @@ impl CloudSessionCoordinator {
         INSTANCE.get_or_init(CloudSessionCoordinator::new)
     }
 
+    fn cache(&self) -> std::sync::MutexGuard<'_, SessionCache> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn load_session(&self) -> Result<Option<CloudSessionState>> {
-        if let Ok(guard) = self.cached.read()
-            && let Some(session) = guard.as_ref()
-        {
-            return Ok(Some(session.clone()));
-        }
-        let _lock = self.refresh_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Ok(guard) = self.cached.read()
-            && let Some(session) = guard.as_ref()
-        {
-            return Ok(Some(session.clone()));
-        }
-        let loaded = desktop_common::cloud_vault::load_default()?;
-        if let Ok(mut guard) = self.cached.write() {
-            *guard = loaded.clone();
-        }
-        Ok(loaded)
+        self.cache().load(cloud_vault::load_default, cloud_vault::save_default)
     }
 
     pub fn store_session(&self, session: CloudSessionState) -> Result<()> {
-        let _lock = self.refresh_lock.lock().unwrap_or_else(|e| e.into_inner());
-        desktop_common::cloud_vault::save_default(&session)?;
-        if let Ok(mut guard) = self.cached.write() {
-            *guard = Some(session);
-        }
+        let mut cache = self.cache();
+        cloud_vault::save_default(&session)?;
+        cache.session = Some(session);
+        cache.state = VaultState::Ready;
         Ok(())
     }
 
     pub fn clear_session(&self) -> Result<()> {
-        let _lock = self.refresh_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Ok(mut guard) = self.cached.write() {
-            *guard = None;
+        self.cache().clear()
+    }
+
+    // A previous SSE stream may deliver a final event after a new login.
+    fn clear_revoked_session(&self, revoked: &CloudSessionState) -> Result<bool> {
+        let mut cache = self.cache();
+        let Some(current) = &cache.session else {
+            return Ok(false);
+        };
+        if !same_session(current, revoked) {
+            return Ok(false);
         }
-        desktop_common::cloud_vault::clear_default()
+        cache.clear()?;
+        Ok(true)
     }
 
     fn update_cached_profile(&self, session_id: &str, email: &str, display_name: &str) {
-        if let Ok(mut guard) = self.cached.write()
-            && let Some(s) = guard.as_mut()
+        if let Some(s) = self.cache().session.as_mut()
             && s.session_id == session_id
         {
             s.email = email.to_owned();
@@ -148,53 +189,44 @@ impl CloudSessionCoordinator {
 
     fn refresh_singleflight_with(
         &self,
-        failed_access: Option<&str>,
+        previous: &CloudSessionState,
+        force: bool,
         now_secs: i64,
-        mut do_refresh: impl FnMut(&CloudSessionState) -> Result<CloudSessionState>,
+        do_refresh: impl FnOnce(&CloudSessionState) -> Result<CloudSessionState>,
         persist: impl FnOnce(&CloudSessionState) -> Result<()>,
     ) -> Result<CloudSessionState> {
-        let _lock = self.refresh_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let current = {
-            let guard = self.cached.read().unwrap_or_else(|e| e.into_inner());
-            guard.clone()
-        };
-        let current = match current {
-            Some(s) => s,
-            None => desktop_common::cloud_vault::load_default()?
-                .ok_or_else(|| anyhow::Error::new(CloudApiError::NotSignedIn))?,
-        };
-
-        // Double-check: another concurrent worker may have already rotated the token while we
-        // waited on `refresh_lock`. Reuse the fresh session without hitting `/auth/refresh` twice!
-        if let Some(old_tok) = failed_access {
-            if current.access_token != old_tok {
-                return Ok(current);
-            }
-        } else if !current.is_access_expiring(now_secs, TOKEN_REFRESH_LEEWAY_SECS) {
+        let mut cache = self.cache();
+        let current = cache.load(cloud_vault::load_default, cloud_vault::save_default)?
+            .ok_or(CloudApiError::NotSignedIn)?;
+        // A cached credential can change while an API request is in flight.
+        // Retry only within the original session, including after a forced 401.
+        ensure_same_session(previous, &current)?;
+        if current.access_token != previous.access_token
+            || current.refresh_token != previous.refresh_token
+            || (!force && !current.is_access_expiring(now_secs, TOKEN_REFRESH_LEEWAY_SECS))
+        {
             return Ok(current);
         }
-
         let updated = match do_refresh(&current) {
             Ok(next) => next,
             Err(err) if is_grace_conflict(&err) => {
-                // Benign concurrent rotation (e.g. another local process); reload vault and retry once.
+                cache.state = VaultState::AwaitingRotation(Instant::now());
                 std::thread::sleep(Duration::from_millis(150));
-                let reloaded = desktop_common::cloud_vault::load_default()?
-                    .unwrap_or_else(|| current.clone());
-                if reloaded.access_token != current.access_token {
-                    if let Ok(mut guard) = self.cached.write() {
-                        *guard = Some(reloaded.clone());
-                    }
-                    return Ok(reloaded);
-                }
-                do_refresh(&reloaded)?
+                return cache.load(cloud_vault::load_default, cloud_vault::save_default)?
+                    .ok_or_else(|| CloudApiError::NotSignedIn.into());
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                if is_session_expired(&err) {
+                    cache.clear().context("could not clear revoked Cloud session")?;
+                }
+                return Err(err);
+            }
         };
+        ensure_same_session(&current, &updated)?;
+        cache.session = Some(updated.clone());
+        cache.state = VaultState::PendingSave;
         persist(&updated)?;
-        if let Ok(mut guard) = self.cached.write() {
-            *guard = Some(updated.clone());
-        }
+        cache.state = VaultState::Ready;
         Ok(updated)
     }
 
@@ -216,10 +248,11 @@ impl CloudSessionCoordinator {
             return Ok(session);
         }
         let updated = self.refresh_singleflight_with(
-            None,
+            &session,
+            false,
             now,
             |cur| Ok(refresh_session_with_agent(agent, cur)?.0),
-            desktop_common::cloud_vault::save_default,
+            cloud_vault::save_default,
         )?;
         if let Some(uid) = expected_user_id
             && updated.user_id != uid
@@ -239,13 +272,13 @@ impl CloudSessionCoordinator {
         match op(agent, &session) {
             Ok(val) => Ok((val, session)),
             Err((401, _)) => {
-                let failed_tok = session.access_token.clone();
                 let now = chrono::Utc::now().timestamp();
                 let updated = self.refresh_singleflight_with(
-                    Some(&failed_tok),
+                    &session,
+                    true,
                     now,
                     |cur| Ok(refresh_session_with_agent(agent, cur)?.0),
-                    desktop_common::cloud_vault::save_default,
+                    cloud_vault::save_default,
                 )?;
                 let val = op(agent, &updated).map_err(|(_, err)| err)?;
                 Ok((val, updated))
@@ -253,6 +286,15 @@ impl CloudSessionCoordinator {
             Err((_, err)) => Err(err),
         }
     }
+}
+
+fn same_session(a: &CloudSessionState, b: &CloudSessionState) -> bool {
+    a.user_id == b.user_id && a.server_url == b.server_url && a.session_id == b.session_id
+}
+
+fn ensure_same_session(previous: &CloudSessionState, current: &CloudSessionState) -> Result<()> {
+    anyhow::ensure!(same_session(previous, current), "Fern Cloud session changed during request");
+    Ok(())
 }
 
 fn user_agent() -> String {
@@ -333,7 +375,6 @@ fn classify_api_error(
 ) -> anyhow::Error {
     let (code, message) = parse_error_parts(status, body);
     match status {
-        401 => CloudApiError::Unauthorized(message).into(),
         409 if code.as_deref() == Some("refresh_race") => CloudApiError::GraceConflict.into(),
         429 => {
             let from_hdr = retry_after_header.and_then(|s| s.trim().parse::<u64>().ok());
@@ -481,6 +522,17 @@ fn send_json_request<B: Serialize, R: DeserializeOwned>(
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
         let error_text = read_body_limited(&mut response, MAX_ERROR_BODY_BYTES);
+        // A 401 elsewhere rejects only the presented credential (e.g. the SSE ticket).
+        if matches!(status, 401 | 409) && url.ends_with("/auth/refresh") {
+            let (code, message) = parse_error_parts(status, &error_text);
+            match (status, code.as_deref()) {
+                (401, Some("unauthorized" | "token_reuse_detected")) => {
+                    return Err((status, CloudApiError::Unauthorized(message).into()));
+                }
+                (409, Some("refresh_proof_required")) => return Err((status, ProofRequired.into())),
+                _ => {}
+            }
+        }
         return Err((
             status,
             classify_api_error(status, retry_after.as_deref(), &error_text),
@@ -595,26 +647,68 @@ fn login_raw(
     Ok((session, auth.account))
 }
 
+#[derive(Debug)]
+struct ProofRequired;
+
+impl std::fmt::Display for ProofRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Fern Cloud needs proof of a pending token rotation")
+    }
+}
+
+impl std::error::Error for ProofRequired {}
+
+#[derive(Serialize)]
+struct NativeRefresh<'a> {
+    refresh_token: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_challenge: Option<[u8; 32]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_verifier: Option<&'a [u8; 32]>,
+}
+
+fn request_rotation(
+    agent: &ureq::Agent,
+    server_url: &str,
+    refresh_token: &str,
+    verifier: &[u8; 32],
+) -> Result<RefreshResponse> {
+    let url = api_url(server_url, "/auth/refresh");
+    let post = |body: NativeRefresh<'_>| {
+        send_json_request(agent, "POST", &url, None, Some(&body)).map_err(|(_, err)| err)
+    };
+    // Older servers ignore the additional field. Only a committed, matching
+    // rotation asks for the verifier. Never resend it on a generic 409 or 401.
+    let result = post(NativeRefresh {
+        refresh_token,
+        retry_challenge: Some(Sha256::digest(verifier).into()),
+        retry_verifier: None,
+    });
+    if result.as_ref().is_err_and(|e| e.is::<ProofRequired>()) {
+        return post(NativeRefresh {
+            refresh_token,
+            retry_challenge: None,
+            retry_verifier: Some(verifier),
+        });
+    }
+    result
+}
+
 fn refresh_session_with_agent(
     agent: &ureq::Agent,
     session: &CloudSessionState,
 ) -> Result<(CloudSessionState, AccountProfile)> {
-    let refresh_token = session.refresh_token.clone().ok_or_else(|| {
+    let refresh_token = session.refresh_token.as_deref().ok_or_else(|| {
         anyhow::Error::new(CloudApiError::Unauthorized(
             "Missing refresh token — please sign in again.".into(),
         ))
     })?;
-    let resp: RefreshResponse = send_json_request(
-        agent,
-        "POST",
-        &api_url(&session.server_url, "/auth/refresh"),
-        None,
-        Some(&RefreshRequest {
-            refresh_token: Some(refresh_token),
-        }),
-    )
-    .map_err(|(_, err)| err)?;
+    let verifier = cloud_vault::refresh_verifier(refresh_token)?;
+    let resp = request_rotation(agent, &session.server_url, refresh_token, &verifier)?;
 
+    if resp.account.user_id != session.user_id {
+        return Err(CloudApiError::AccountMismatch.into());
+    }
     let mut updated = session.clone();
     updated.session_id = resp.session_id;
     updated.email = resp.account.email.clone();
@@ -754,10 +848,21 @@ pub fn login_and_store(
     password: &str,
     device_id: String,
     device_name: String,
+    expected: Option<&CloudMeta>,
 ) -> Result<(CloudSessionState, AccountProfile)> {
     let (session, account) = login_raw(server_url, email, password, device_id, device_name)?;
+    if let Some(meta) = expected {
+        verify_relogin(meta, &session)?;
+    }
     CloudSessionCoordinator::global().store_session(session.clone())?;
     Ok((session, account))
+}
+
+fn verify_relogin(meta: &CloudMeta, session: &CloudSessionState) -> Result<()> {
+    if meta.server_url != session.server_url || meta.user_id != session.user_id {
+        return Err(CloudApiError::AccountMismatch.into());
+    }
+    Ok(())
 }
 
 /// Zero-knowledge password reset using a saved Recovery Key, storing the new session.
@@ -790,18 +895,14 @@ pub fn logout_and_clear() -> Result<()> {
     coord.clear_session()
 }
 
-/// Clears the local encrypted session vault without contacting the server (used on `401` revocation).
-pub fn clear_local_session() -> Result<()> {
-    CloudSessionCoordinator::global().clear_session()
-}
-
-pub fn fetch_account_and_devices_current()
+pub fn fetch_account_and_devices_current(expected: &CloudMeta)
 -> Result<Option<(CloudSessionState, AccountProfile, Vec<DeviceSessionInfo>)>> {
     let coord = CloudSessionCoordinator::global();
-    if coord.load_session()?.is_none() {
+    let Some(current) = coord.load_session()? else {
         return Ok(None);
-    }
-    let (acct_val, session) = coord.execute_authed(None, api_agent(), |agent, s| {
+    };
+    verify_relogin(expected, &current)?;
+    let (acct_val, session) = coord.execute_authed(Some(&expected.user_id), api_agent(), |agent, s| {
         send_json_request::<(), serde_json::Value>(
             agent,
             "GET",
@@ -815,7 +916,7 @@ pub fn fetch_account_and_devices_current()
     )
     .context("malformed account profile response")?;
     coord.update_cached_profile(&session.session_id, &account.email, &account.display_name);
-    let (devices, latest_session) = coord.execute_authed(None, api_agent(), |agent, s| {
+    let (devices, latest_session) = coord.execute_authed(Some(&expected.user_id), api_agent(), |agent, s| {
         send_json_request::<(), Vec<DeviceSessionInfo>>(
             agent,
             "GET",
@@ -824,6 +925,7 @@ pub fn fetch_account_and_devices_current()
             None,
         )
     })?;
+    ensure_same_session(&session, &latest_session)?;
     Ok(Some((latest_session, account, devices)))
 }
 
@@ -1155,9 +1257,18 @@ pub fn delete_remote_files_current(expected_user_id: &str, names: &[String]) {
     }
 }
 
-pub fn request_events_ticket_current(expected_user_id: &str) -> Result<(String, String)> {
+/// One authenticated subscription attempt. Only an explicit revocation frame
+/// belongs to the login that issued the ticket. An HTTP 401 during the handshake
+/// just means we must obtain another single-use ticket.
+pub fn stream_events_current(
+    expected_user_id: &str,
+    stop_flag: &AtomicBool,
+    on_connected: impl Fn(),
+    on_sync_event: impl Fn(SyncEventNotification),
+) -> Result<()> {
+    let coordinator = CloudSessionCoordinator::global();
     let (resp, session): (EventsTicketResponse, CloudSessionState) =
-        CloudSessionCoordinator::global().execute_authed(
+        coordinator.execute_authed(
             Some(expected_user_id),
             api_agent(),
             |agent, s| {
@@ -1170,7 +1281,17 @@ pub fn request_events_ticket_current(expected_user_id: &str) -> Result<(String, 
                 )
             },
         )?;
-    Ok((session.server_url.clone(), resp.ticket))
+    if stop_flag.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let result = stream_events_once(&session.server_url, &resp.ticket, stop_flag, on_connected, on_sync_event);
+    if let Err(err) = &result
+        && is_session_expired(err)
+        && (stop_flag.load(Ordering::Relaxed) || !coordinator.clear_revoked_session(&session)?)
+    {
+        return Ok(());
+    }
+    result
 }
 
 /// Connects to `GET /api/v1/events?ticket=...` and blocks reading SSE frames until EOF, error,
@@ -1267,7 +1388,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use desktop_common::sync::{is_session_expired, rate_limit_retry_after};
+    use desktop_common::sync::rate_limit_retry_after;
     use fern_core::cloud::{KdfParams, VaultKey};
 
     use super::*;
@@ -1293,7 +1414,7 @@ mod tests {
         let key = session.e2ee_key()?;
         // A private coordinator avoids touching the OS keychain or global session.
         let coordinator = CloudSessionCoordinator::new();
-        *coordinator.cached.write().unwrap() = Some(session);
+        coordinator.cache().session = Some(session);
 
         let remote = Store::open_in_memory()?;
         remote.add_task("Page one")?;
@@ -1338,11 +1459,10 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn single_flight_refresh_coalesces_concurrent_rotations() {
+    fn sample_session() -> CloudSessionState {
         let vk = VaultKey::generate().unwrap();
-        let initial = CloudSessionState {
-            server_url: "https://fern.atabits.com".into(),
+        CloudSessionState {
+            server_url: "https://cloud.example.org".into(),
             user_id: "usr-sf-1".into(),
             email: "sf@example.com".into(),
             display_name: "SF".into(),
@@ -1352,15 +1472,153 @@ mod tests {
             refresh_token: Some("rt-1".into()),
             vault_key_b64: vk.to_base64().to_string(),
             kdf: KdfParams::generate_default().unwrap(),
+        }
+    }
+
+    #[test]
+    fn late_revocation_and_retry_cannot_touch_a_new_login() -> Result<()> {
+        let coord = CloudSessionCoordinator::new();
+        let previous = sample_session();
+        let mut next = previous.clone();
+        next.session_id = "replacement".into();
+        next.access_token = "new-login".into();
+        verify_relogin(&previous.meta(), &next)?;
+        coord.cache().session = Some(next.clone());
+        assert!(!coord.clear_revoked_session(&previous)?);
+        let err = coord.refresh_singleflight_with(
+            &previous, true, 200,
+            |_| panic!("must not rotate another login"),
+            |_| panic!("must not persist another login"),
+        ).unwrap_err();
+        assert!(!is_session_expired(&err));
+        assert_eq!(coord.load_session()?.unwrap().access_token, "new-login");
+        next.user_id = "other".into();
+        assert!(verify_relogin(&previous.meta(), &next).is_err());
+        next.user_id.clone_from(&previous.user_id);
+        next.server_url = "https://different.example.org".into();
+        assert!(verify_relogin(&previous.meta(), &next).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_vault_write_retries_persistence_without_reusing_a_spent_token() -> Result<()> {
+        let coord = CloudSessionCoordinator::new();
+        let initial = sample_session();
+        coord.cache().session = Some(initial.clone());
+        let result = coord.refresh_singleflight_with(
+            &initial, false, 200,
+            |cur| {
+                let mut next = cur.clone();
+                next.refresh_token = Some("rotated".into());
+                Ok(next)
+            },
+            |_| bail!("simulated write failure"),
+        );
+        assert!(result.is_err());
+        let mut cache = coord.cache();
+        assert!(matches!(cache.state, VaultState::PendingSave));
+        let recovered = cache.load(
+            || panic!("must not load stale credentials"),
+            |session| {
+                assert_eq!(session.refresh_token.as_deref(), Some("rotated"));
+                Ok(())
+            },
+        )?.unwrap();
+        assert_eq!(recovered.refresh_token.as_deref(), Some("rotated"));
+        assert!(matches!(cache.state, VaultState::Ready));
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_race_waits_for_the_same_sessions_successor() -> Result<()> {
+        let initial = sample_session();
+        let mut cache = SessionCache {
+            session: Some(initial.clone()),
+            state: VaultState::AwaitingRotation(Instant::now()),
         };
+        let err = cache.load(|| Ok(Some(initial.clone())), |_| unreachable!()).unwrap_err();
+        assert!(is_grace_conflict(&err));
+        let mut newer = initial.clone();
+        newer.user_id = "another-user".into();
+        newer.refresh_token = Some("rotated".into());
+        assert!(cache.load(|| Ok(Some(newer.clone())), |_| unreachable!()).is_err());
+        newer.user_id.clone_from(&initial.user_id);
+        let loaded = cache.load(|| Ok(Some(newer)), |_| unreachable!())?.unwrap();
+        assert_eq!(loaded.refresh_token.as_deref(), Some("rotated"));
+        assert!(matches!(cache.state, VaultState::Ready));
+        Ok(())
+    }
+
+    #[test]
+    fn rotation_discloses_verifier_only_on_explicit_proof_request() -> Result<()> {
+        let http = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", http.server_addr());
+        let verifier = [42u8; 32];
+        let server = std::thread::spawn(move || -> Result<()> {
+            for step in 0..3 {
+                let mut req = http.recv_timeout(Duration::from_secs(5))?.expect("refresh");
+                assert_eq!(req.url(), "/api/v1/auth/refresh");
+                let body: serde_json::Value = serde_json::from_reader(req.as_reader())?;
+                assert_eq!(body["refresh_token"], "test-rt");
+                let (status, reply) = if step == 2 {
+                    assert!(body.get("retry_challenge").is_none());
+                    assert_eq!(body["retry_verifier"], serde_json::json!(verifier));
+                    (429, r#"{"error":"rate_limited","retry_after_secs":17}"#)
+                } else {
+                    assert!(body.get("retry_verifier").is_none());
+                    assert_eq!(body["retry_challenge"], serde_json::json!(Sha256::digest(verifier).as_slice()));
+                    if step == 0 {
+                        (409, r#"{"error":"refresh_race"}"#)
+                    } else {
+                        (409, r#"{"error":"refresh_proof_required"}"#)
+                    }
+                };
+                req.respond(tiny_http::Response::from_string(reply).with_status_code(status))?;
+            }
+            Ok(())
+        });
+        let request = || request_rotation(api_agent(), &url, "test-rt", &verifier).unwrap_err();
+        assert!(is_grace_conflict(&request()));
+        assert_eq!(rate_limit_retry_after(&request()), Some(17));
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn only_a_structured_refresh_rejection_is_terminal() -> Result<()> {
+        let http = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let mut session = sample_session();
+        session.server_url = format!("http://{}", http.server_addr());
+        let server = std::thread::spawn(move || -> Result<()> {
+            for body in [
+                "<html>proxy authentication</html>",
+                r#"{"error":"unauthorized","message":"invalid or expired refresh token"}"#,
+                r#"{"error":"token_reuse_detected","message":"session revoked"}"#,
+            ] {
+                let req = http.recv_timeout(Duration::from_secs(5))?.expect("refresh");
+                assert_eq!(req.url(), "/api/v1/auth/refresh");
+                req.respond(tiny_http::Response::from_string(body).with_status_code(401))?;
+            }
+            Ok(())
+        });
+        for expected in [false, true, true] {
+            let err = request_rotation(api_agent(), &session.server_url, "test-rt", &[7; 32]).unwrap_err();
+            assert_eq!(is_session_expired(&err), expected);
+        }
+        server.join().unwrap()
+    }
+
+    #[test]
+    fn single_flight_refresh_coalesces_concurrent_rotations() {
+        let initial = sample_session();
 
         let coord = Arc::new(CloudSessionCoordinator::new());
-        *coord.cached.write().unwrap() = Some(initial);
+        coord.cache().session = Some(initial.clone());
 
         let calls = Arc::new(AtomicUsize::new(0));
         let barrier = Arc::new(std::sync::Barrier::new(8));
         let mut handles = Vec::new();
         for _ in 0..8 {
+            let initial = initial.clone();
             let coord = Arc::clone(&coord);
             let calls = Arc::clone(&calls);
             let barrier = Arc::clone(&barrier);
@@ -1368,7 +1626,8 @@ mod tests {
                 barrier.wait();
                 coord
                     .refresh_singleflight_with(
-                        Some("tok-old"),
+                        &initial,
+                        true,
                         200,
                         |cur| {
                             calls.fetch_add(1, Ordering::SeqCst);
@@ -1399,9 +1658,9 @@ mod tests {
         let e401 = classify_api_error(
             401,
             None,
-            r#"{"error":"token_reuse_detected","message":"Session revoked"}"#,
+            r#"{"error":"unauthorized","message":"invalid or expired access token"}"#,
         );
-        assert!(is_session_expired(&e401));
+        assert!(!is_session_expired(&e401));
 
         let e409 = classify_api_error(
             409,
@@ -1417,6 +1676,34 @@ mod tests {
             r#"{"error":"rate_limited","message":"Slow down"}"#,
         );
         assert_eq!(rate_limit_retry_after(&e429), Some(17));
+    }
+
+    #[test]
+    fn expired_ticket_reconnects_without_expiring_the_cloud_session() -> Result<()> {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.server_addr());
+        let worker = std::thread::spawn(move || -> Result<()> {
+            let first = server.recv_timeout(Duration::from_secs(5))?.expect("first ticket");
+            assert_eq!(first.url(), "/api/v1/events?ticket=old");
+            first.respond(tiny_http::Response::from_string(
+                r#"{"error":"unauthorized","message":"invalid or expired realtime ticket"}"#,
+            ).with_status_code(401))?;
+            let retry = server.recv_timeout(Duration::from_secs(5))?.expect("new ticket");
+            assert_eq!(retry.url(), "/api/v1/events?ticket=fresh");
+            retry.respond(tiny_http::Response::from_string("event: connected\ndata: {}\n\n"))?;
+            Ok(())
+        });
+        let stop = AtomicBool::new(false);
+        let connected = AtomicBool::new(false);
+        let connect = |ticket| stream_events_once(
+            &url, ticket, &stop, || connected.store(true, Ordering::SeqCst), |_| {},
+        );
+        let err = connect("old").expect_err("expired single-use ticket");
+        assert!(!connected.load(Ordering::SeqCst));
+        assert!(!is_session_expired(&err), "ticket failure would wipe the vault: {err:#}");
+        connect("fresh")?;
+        assert!(connected.load(Ordering::SeqCst));
+        worker.join().unwrap()
     }
 
     #[test]

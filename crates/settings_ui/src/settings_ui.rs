@@ -394,6 +394,12 @@ impl SettingsWindow {
         let tray_sub = (host.observe_tray)(cx);
         cx.observe_global::<desktop_common::sync::LiveCloudSnapshot>(|_, cx| cx.notify())
             .detach();
+        cx.observe_global::<desktop_sync::LiveSyncStatus>(|this, cx| {
+            if this.page == Page::Cloud {
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe_global::<desktop_common::data_version::DataVersion>(|this, cx| {
             this.refresh_cached_collections(cx);
         })

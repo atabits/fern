@@ -49,7 +49,7 @@ pub enum CloudApiError {
     },
     /// Transport/connectivity error (DNS, TCP, TLS, timeout).
     Network(String),
-    /// Non-success HTTP response other than 401/409-grace/426/429.
+    /// HTTP error, including rejection of a short-lived access token or SSE ticket.
     Server { status: u16, message: String },
     /// Malformed JSON or unexpected payload from server.
     InvalidResponse(String),
@@ -91,6 +91,14 @@ pub fn cloud_api_error(err: &anyhow::Error) -> Option<&CloudApiError> {
 /// Returns `true` when `err` represents a permanently revoked/expired cloud session (`401` after refresh).
 pub fn is_session_expired(err: &anyhow::Error) -> bool {
     matches!(cloud_api_error(err), Some(CloudApiError::Unauthorized(_)))
+}
+
+/// Missing credentials also require a login, but do not authorize wiping any vault.
+pub fn needs_cloud_sign_in(err: &anyhow::Error) -> bool {
+    matches!(
+        cloud_api_error(err),
+        Some(CloudApiError::Unauthorized(_) | CloudApiError::NotSignedIn | CloudApiError::AccountMismatch)
+    )
 }
 
 /// Returns `true` when `err` is a benign server-side refresh grace conflict (`409 refresh_race`).

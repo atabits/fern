@@ -3,7 +3,7 @@ use gpui::{
     div, prelude::FluentBuilder as _, px,
 };
 
-use crate::{Color, LabelText};
+use crate::{Color, LabelText, Tooltip};
 
 #[derive(Debug, Default, PartialEq, Clone, Copy)]
 pub enum LabelSize {
@@ -38,6 +38,7 @@ pub struct Label {
     weight: Option<FontWeight>,
     strikethrough: bool,
     truncate: bool,
+    overflow_tip: Option<&'static str>,
     centered: bool,
 }
 
@@ -50,6 +51,7 @@ impl Label {
             weight: None,
             strikethrough: false,
             truncate: false,
+            overflow_tip: None,
             centered: false,
         }
     }
@@ -79,6 +81,13 @@ impl Label {
         self
     }
 
+    /// Show the full label only if the rendered text actually lost characters.
+    pub fn truncate_with_tooltip(mut self, id: &'static str) -> Self {
+        self.truncate = true;
+        self.overflow_tip = Some(id);
+        self
+    }
+
     /// Center the visible text horizontally as well, for a badge or a date cell.
     pub fn centered(mut self) -> Self {
         self.centered = true;
@@ -95,6 +104,19 @@ impl RenderOnce for Label {
             .when(self.strikethrough, |el| el.line_through())
             .when(self.truncate, |el| el.min_w_0().truncate())
             .when(self.centered, |el| el.text_center())
-            .child(LabelText::new(self.text))
+            .map(|el| match self.overflow_tip {
+                Some(id) => el.child(text_with_overflow_tooltip(id, self.text)),
+                None => el.child(LabelText::new(self.text)),
+            })
     }
+}
+
+/// Use the actual shaped text, including any ellipsis, instead of guessing its
+/// width from the character count. The comparison only runs on a tooltip request.
+pub fn text_with_overflow_tooltip(id: &'static str, text: SharedString) -> gpui::InteractiveText {
+    let styled = gpui::StyledText::new(text.clone());
+    let layout = styled.layout().clone();
+    gpui::InteractiveText::new(id, styled).tooltip(move |_, window, cx| {
+        (layout.text().as_str() != &*text).then(|| Tooltip::text(text.clone())(window, cx))
+    })
 }

@@ -160,9 +160,58 @@ impl TodoView {
         rows.into_any_element()
     }
 
+    fn add_picker_button(
+        id: &'static str,
+        label: &'static str,
+        primary: bool,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let theme = cx.theme();
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .flex_1()
+            .h(px(28.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .cursor_pointer()
+            .when(primary, |el| el.bg(theme.colors().accent))
+            .when(!primary, |el| el.border_1().border_color(theme.colors().border))
+            .child(Label::new(label).size(LabelSize::Small).when(primary, |label| label.color(Color::OnAccent)))
+    }
+
+    /// Keep the tabs and action buttons reachable even with a calendar or repeat
+    /// menu open. Give each tab its own scroll position.
+    fn add_picker_frame(
+        scroll_id: &'static str,
+        tabs: impl IntoElement,
+        content: Div,
+        actions: ui::HorizontalStack,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let available = ui::PopoverAttachment::available_size(window);
+        popover(cx)
+            .w(px(260.).min(available.width.max(px(0.))))
+            .max_h(available.height.max(px(0.)))
+            .p_2()
+            .gap_1()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.quick_add.date_month = None;
+                this.quick_add.range = None;
+                cx.notify();
+            }))
+            .child(tabs)
+            .child(ui::v_scroll(scroll_id, v_flex().id("add-picker-content").child(content)).compact())
+            .child(actions)
+            .into_any_element()
+    }
+
     /// The add field's date picker: the original's quick picks (today, tomorrow, next week, next
     /// month) and the month; a pick applies to the next task added. Clear drops it.
-    pub(super) fn render_add_date(&self, month: NaiveDate, strings: &'static Strings, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_add_date(&self, month: NaiveDate, window: &Window, strings: &'static Strings, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let today = Self::today();
         let picked = self.quick_add.draft.date;
@@ -213,13 +262,14 @@ impl TodoView {
                 }))
         };
         let tabs = h_flex()
+            .flex_none()
             .p(px(2.))
             .rounded(px(7.))
             .bg(theme.colors().element_hover)
             .child(tab("add-tab-date", strings.date_tab, false, cx))
             .child(tab("add-tab-duration", strings.duration_tab, true, cx));
         if let Some(range) = self.quick_add.range.clone() {
-            return self.render_add_range(range, tabs, strings, cx);
+            return self.render_add_range(range, tabs, window, strings, cx);
         }
         let [d_today, d_tomorrow, d_week, d_month] = crate::due_picker::quick_dates(today, cx);
         let quick = |id: &'static str, icon: IconName, tip: &'static str, date: NaiveDate| {
@@ -248,30 +298,9 @@ impl TodoView {
                 cx.notify();
             });
         });
-        let button = |id: &'static str, label: &'static str, primary: bool| {
-            div()
-                .id(id)
-                .flex_1()
-                .h(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .when(primary, |el| el.bg(theme.colors().accent))
-                .when(!primary, |el| el.border_1().border_color(theme.colors().border))
-                .child(Label::new(label).size(LabelSize::Small).when(primary, |label| label.color(Color::OnAccent)))
-        };
-        popover(cx)
-            .w(px(260.))
-            .p_2()
+        let content = v_flex()
+            .flex_none()
             .gap_1()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.quick_add.date_month = None;
-                this.quick_add.range = None;
-                cx.notify();
-            }))
-            .child(tabs)
             .child(
                 h_flex()
                     .child(quick("add-date-today", IconName::Sun, strings.today, d_today))
@@ -370,26 +399,26 @@ impl TodoView {
             .children(weeks)
             // As the original's, no line between the month and the Time, Reminder and Repeat rows.
             .child(div().h(px(8.)))
-            .child(self.render_add_date_rows(strings, cx))
-            .child(
-                h_flex()
-                    .pt_1()
-                    .gap_2()
-                    .child(button("add-date-clear", strings.clear, false).on_click(cx.listener(pick(None))))
-                    .child(button("add-date-ok", strings.ok, true).on_click(cx.listener(|this, _, _, cx| {
-                        this.quick_add.date_month = None;
-                        cx.notify();
-                    }))),
-            )
-            .into_any_element()
+            .child(self.render_add_date_rows(strings, cx));
+        let actions = h_flex()
+            .flex_none()
+            .pt_1()
+            .gap_2()
+            .child(Self::add_picker_button("add-date-clear", strings.clear, false, cx).on_click(cx.listener(pick(None))))
+            .child(Self::add_picker_button("add-date-ok", strings.ok, true, cx).on_click(cx.listener(|this, _, _, cx| {
+                this.quick_add.date_month = None;
+                cx.notify();
+            })));
+        Self::add_picker_frame("add-date-scroll", tabs, content, actions, window, cx)
     }
 
     /// The add field's date picker on the original's Duration tab: Start and End, each a date and
     /// a time picked from a month or a list, All Day, the reminder and repeat rows, Clear and OK.
-    pub(super) fn render_add_range(
+    fn render_add_range(
         &self,
         range: crate::due_picker::DueDraft,
         tabs: impl IntoElement,
+        window: &Window,
         strings: &'static Strings,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -425,7 +454,7 @@ impl TodoView {
         let start_time_s = (!all_day).then(|| time(range.time));
         let end_time_s = (!all_day).then(|| time(range.end_time));
         let line = |label: &'static str, date_chip: AnyElement, time_chip: Option<AnyElement>| {
-            h_flex().gap_2().child(div().w(px(40.)).child(Label::new(label).size(LabelSize::Small))).child(date_chip).children(time_chip)
+            h_flex().gap_2().child(div().w(px(64.)).flex_none().child(Label::new(label).size(LabelSize::Small).truncate())).child(date_chip).children(time_chip)
         };
         let start = line(
             strings.range_start,
@@ -494,30 +523,9 @@ impl TodoView {
             }
             None => None,
         };
-        let button = |id: &'static str, label: &'static str, primary: bool| {
-            div()
-                .id(id)
-                .flex_1()
-                .h(px(28.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .cursor_pointer()
-                .when(primary, |el| el.bg(theme.colors().accent))
-                .when(!primary, |el| el.border_1().border_color(theme.colors().border))
-                .child(Label::new(label).size(LabelSize::Small).when(primary, |label| label.color(Color::OnAccent)))
-        };
-        popover(cx)
-            .w(px(260.))
-            .p_2()
+        let content = v_flex()
+            .flex_none()
             .gap_2()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.quick_add.date_month = None;
-                this.quick_add.range = None;
-                cx.notify();
-            }))
-            .child(tabs)
             .child(start)
             .child(end)
             .children(picker)
@@ -536,31 +544,30 @@ impl TodoView {
                         cx.notify();
                     })),
             )
-            .child(self.render_add_date_rows(strings, cx))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(button("add-range-clear", strings.clear, false).on_click(cx.listener(|this, _, _, cx| {
-                        this.quick_add.draft.date = None;
-                        this.quick_add.draft.time = None;
-                        this.quick_add.draft.end = None;
-                        this.quick_add.draft.reminders = None;
-                        this.quick_add.draft.repeat = None;
-                        this.quick_add.range = None;
-                        this.quick_add.date_month = None;
-                        cx.notify();
-                    })))
-                    .child(button("add-range-ok", strings.ok, true).on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(range) = this.quick_add.range.take() {
-                            this.quick_add.draft.date = range.date;
-                            this.quick_add.draft.time = range.time;
-                            this.quick_add.draft.end = range.end();
-                        }
-                        this.quick_add.date_month = None;
-                        cx.notify();
-                    }))),
-            )
-            .into_any_element()
+            .child(self.render_add_date_rows(strings, cx));
+        let actions = h_flex()
+            .flex_none()
+            .gap_2()
+            .child(Self::add_picker_button("add-range-clear", strings.clear, false, cx).on_click(cx.listener(|this, _, _, cx| {
+                this.quick_add.draft.date = None;
+                this.quick_add.draft.time = None;
+                this.quick_add.draft.end = None;
+                this.quick_add.draft.reminders = None;
+                this.quick_add.draft.repeat = None;
+                this.quick_add.range = None;
+                this.quick_add.date_month = None;
+                cx.notify();
+            })))
+            .child(Self::add_picker_button("add-range-ok", strings.ok, true, cx).on_click(cx.listener(|this, _, _, cx| {
+                if let Some(range) = this.quick_add.range.take() {
+                    this.quick_add.draft.date = range.date;
+                    this.quick_add.draft.time = range.time;
+                    this.quick_add.draft.end = range.end();
+                }
+                this.quick_add.date_month = None;
+                cx.notify();
+            })));
+        Self::add_picker_frame("add-range-scroll", tabs, content, actions, window, cx)
     }
 
     /// The original's "Input Box Setting": a preview of the Simple and the Detailed add field;
@@ -666,12 +673,92 @@ impl TodoView {
             .into_any_element()
     }
 
+    /// Keep a usable edit area when dates and deadlines are recognized while typing.
+    /// Both field styles can move the badges below the text on narrower panes.
+    pub(super) fn render_add_input(&self, strings: &'static Strings, cx: &App) -> ui::HorizontalStack {
+        let theme = cx.theme();
+        h_flex()
+            .min_w_0()
+            .flex_wrap()
+            .gap_x(px(8.))
+            .gap_y(px(3.))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_grow(1.)
+                    .flex_basis(px(180.))
+                    .debug_selector(|| "quick-add-input".to_owned())
+                    .child(self.quick_add.input.clone()),
+            )
+            .children(self.shown_add_due().map(|(date, time)| {
+                let (label, _) = task_rows::due_label(date, time, Self::today(), strings, cx);
+                // A picked duration shows its span, as the original's "Today, 22:00 - 23:00".
+                let label = match self.quick_add.draft.end.filter(|_| self.quick_add.due.is_none()) {
+                    Some((end, end_time)) => crate::due_picker::range_label(date, time, end, end_time, strings, cx),
+                    None => label,
+                };
+                let has_repeat = self.quick_add.repeat || self.quick_add.draft.repeat.is_some();
+                let badge = h_flex()
+                    .min_w_0()
+                    .max_w_full()
+                    .id("quick-add-date")
+                    .tooltip(Tooltip::text(label.clone()))
+                    .gap_1()
+                    .child(Icon::new(IconName::CalendarDays).size(IconSize::Small).color(Color::Accent))
+                    .when(has_repeat, |el| {
+                        el.child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Accent))
+                    })
+                    .child(Label::new(label).size(LabelSize::Small).color(Color::Accent).truncate());
+                ui::motion::appear("inline-date", badge, -4., 0.)
+            }))
+            .when(self.shown_add_due().is_none(), |el| {
+                el.when_some(self.shown_add_horizon(cx), |el, h| {
+                    el.child(
+                        div()
+                            .min_w_0().max_w_full()
+                            .px(px(6.))
+                            .py(px(1.))
+                            .rounded(px(4.))
+                            .bg(theme.colors().accent.opacity(0.12))
+                            .child(
+                                Label::new(crate::calendar::format_horizon_badge(h, strings))
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Accent).truncate(),
+                            ),
+                    )
+                })
+            })
+            .when(self.shown_add_due().is_none() && (self.quick_add.repeat || self.quick_add.draft.repeat.is_some()), |el| {
+                el.child(Icon::new(IconName::Repeat).size(IconSize::Small).color(Color::Accent))
+            })
+            .when_some(self.shown_add_deadline(), |el, dl| {
+                let today = Self::today();
+                let (label, overdue) = task_rows::due_label(dl, None, today, strings, cx);
+                let conflict = self.shown_add_due().is_some_and(|(d, _)| d > dl)
+                    || self.shown_add_horizon(cx).is_some_and(|h| h.conflicts_with_deadline(dl));
+                let color = if overdue {
+                    Color::Error
+                } else if conflict {
+                    Color::Warning
+                } else {
+                    Color::Muted
+                };
+                el.child(
+                    h_flex()
+                        .min_w_0().max_w_full()
+                        .gap_1()
+                        .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(color))
+                        .child(Label::new(label).size(LabelSize::Small).color(color).truncate()),
+                )
+            })
+    }
+
     /// The original's "Detailed" add field: the text on top, a toolbar under it — priority, list
     /// and "…" open the options menu — and an "Add" button.
-    pub(super) fn render_detailed_add(&self, strings: &'static Strings, expanded: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_detailed_add(&self, strings: &'static Strings, expanded: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let input_focus = self.quick_add.input.read(cx).focus_handle(cx);
-        let date_button = self.add_date_button(Placement::BelowLeft, strings, cx);
+        let date_button = self.add_date_button(Placement::BelowLeft, window, strings, cx);
         let open_menu = |side: bool| {
             cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                 this.quick_add.menu_open = !this.quick_add.menu_open;
@@ -697,41 +784,7 @@ impl TodoView {
             .border_color(theme.colors().border)
             .bg(theme.colors().surface_background)
             .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&input_focus, cx))
-            .child(h_flex().gap_2().child(div().flex_1().min_w_0().debug_selector(|| "quick-add-input".to_owned()).child(self.quick_add.input.clone())).children(
-                self.shown_add_due().map(|(date, time)| {
-                    let (label, _) = task_rows::due_label(date, time, Self::today(), strings, cx);
-                    let label = match self.quick_add.draft.end.filter(|_| self.quick_add.due.is_none()) {
-                        Some((end, end_time)) => crate::due_picker::range_label(date, time, end, end_time, strings, cx),
-                        None => label,
-                    };
-                    Label::new(label).size(LabelSize::Small).color(Color::Accent)
-                }),
-            ).children(
-                self.shown_add_horizon(cx).map(|h| {
-                    Label::new(crate::calendar::format_horizon_badge(h, strings))
-                        .size(LabelSize::Small)
-                        .color(Color::Accent)
-                }),
-            ).children(
-                self.shown_add_deadline().map(|dl| {
-                    let today = Self::today();
-                    let (label, overdue) = task_rows::due_label(dl, None, today, strings, cx);
-                    let conflict = self.shown_add_due().is_some_and(|(d, _)| d > dl)
-                        || self.shown_add_horizon(cx).is_some_and(|h| h.conflicts_with_deadline(dl));
-                    let color = if overdue {
-                        Color::Error
-                    } else if conflict {
-                        Color::Warning
-                    } else {
-                        Color::Muted
-                    };
-                    h_flex()
-                        .flex_none()
-                        .gap_1()
-                        .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(color))
-                        .child(Label::new(label).size(LabelSize::Small).color(color))
-                }),
-            ))
+            .child(self.render_add_input(strings, cx))
             .child(
                 h_flex()
                     .h(px(24. * expanded))

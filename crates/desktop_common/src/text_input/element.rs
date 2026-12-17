@@ -17,8 +17,9 @@ pub(super) struct TextLayout {
     pub(super) paragraphs: Vec<Paragraph>,
     pub(super) line_height: Pixels,
     pub(super) bounds: Bounds<Pixels>,
-    /// Horizontal viewport position. Text coordinates remain independent of scrolling.
+    /// Text coordinates remain independent of the visible part of the editor.
     pub(super) scroll_left: Pixels,
+    scroll_top: Pixels,
     /// The layout is of the placeholder, so its positions do not map to the text.
     pub(super) is_placeholder: bool,
     pub(super) markdown: Option<Rc<MarkdownLayout>>,
@@ -32,7 +33,7 @@ pub(super) struct Paragraph {
 
 impl TextLayout {
     pub(super) fn origin(&self) -> Point<Pixels> {
-        self.bounds.origin - point(self.scroll_left, px(0.))
+        self.bounds.origin - point(self.scroll_left, self.scroll_top)
     }
 
     /// The caret position for a byte offset in unscrolled text coordinates.
@@ -274,6 +275,7 @@ impl Element for TextElement {
         }
 
         // The height depends on the width, so it is measured during layout.
+        let max_height = input.max_visible_lines.map(|lines| line_height * lines as f32);
         let display = prepare(input, window, cx);
         let measured = display.clone();
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
@@ -288,7 +290,7 @@ impl Element for TextElement {
                 .map(|line| line.size(line_height).height)
                 .fold(px(0.), |a, b| a + b)
                 .max(line_height);
-            size(width.unwrap_or_default(), height)
+            size(width.unwrap_or_default(), max_height.map_or(height, |limit| height.min(limit)))
         });
         (layout_id, Some(display))
     }
@@ -305,12 +307,21 @@ impl Element for TextElement {
         let theme = cx.theme().clone();
         let input = self.input.read(cx);
         let line_height = window.line_height();
-        let display = request_layout.take().unwrap_or_else(|| prepare(input, window, cx));
+        let mut display = request_layout.take().unwrap_or_else(|| prepare(input, window, cx));
         let paint_backgrounds = display.runs.iter().any(|run| run.background_color.is_some());
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let wrap_width = input.mode.wraps().then_some(text_width(bounds.size.width));
-        let lines = display.shape(font_size, line_height, wrap_width, window);
+        let mut lines = display.shape(font_size, line_height, wrap_width, window);
         let is_placeholder = display.is_placeholder;
+        if is_placeholder && wrap_width.is_none()
+            && let Some(short) = &input.compact_placeholder
+            && lines.first().is_some_and(|line| line.size(line_height).width > text_width(bounds.size.width))
+        {
+            // The empty field has one plain style run. Preserve its font and color.
+            display.text = short.clone();
+            Rc::make_mut(&mut display.runs)[0].len = short.len();
+            lines = display.shape(font_size, line_height, None, window);
+        }
         let text_y_offset = if !input.mode.wraps()
             && let [line] = lines.as_slice()
         {
@@ -333,6 +344,7 @@ impl Element for TextElement {
             line_height,
             bounds,
             scroll_left: px(0.),
+            scroll_top: px(0.),
             is_placeholder,
             markdown: display.markdown,
         };
@@ -358,7 +370,16 @@ impl Element for TextElement {
             window.notify_text_selection_changed(&focus_handle);
         }
         let input = self.input.read(cx);
-        if !input.mode.wraps() && !is_placeholder {
+        if input.mode.wraps() && input.max_visible_lines.is_some() && top > bounds.size.height {
+            // Scroll the minimum distance needed. Keep the whole shaped document so
+            // mouse hit-testing, selection and IME positions use the same coordinates.
+            let caret_y = layout.position_for_offset(input.display_offset(input.cursor_offset())).y;
+            layout.scroll_top = input.last_layout.as_ref()
+                .map_or(px(0.), |previous| previous.scroll_top)
+                .max(caret_y + line_height - bounds.size.height)
+                .min(caret_y)
+                .clamp(px(0.), top - bounds.size.height);
+        } else if !input.mode.wraps() && !is_placeholder {
             let viewport_width = text_width(bounds.size.width);
             let content_width = layout.paragraphs.iter()
                 .map(|paragraph| paragraph.line.width())

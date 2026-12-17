@@ -17,6 +17,7 @@ pub struct EmptyState {
     title: Option<SharedString>,
     message: SharedString,
     max_width: Pixels,
+    compact: bool,
     action: Option<(ElementId, SharedString, ClickHandler)>,
 }
 
@@ -27,6 +28,7 @@ impl EmptyState {
             title: None,
             message: message.into(),
             max_width: px(320.),
+            compact: false,
             action: None,
         }
     }
@@ -40,6 +42,12 @@ impl EmptyState {
     /// Maximum text column width before wrapping (defaults to 320px).
     pub fn max_width(mut self, max_width: Pixels) -> Self {
         self.max_width = max_width;
+        self
+    }
+
+    /// Omit the decorative badge when there is only room for the message and action.
+    pub fn compact(mut self) -> Self {
+        self.compact = true;
         self
     }
 
@@ -82,13 +90,15 @@ impl RenderOnce for EmptyState {
             .items_center()
             .justify_center()
             .p_6()
+            .when(self.compact, |col| col.p_1())
             .child(
                 crate::v_flex()
                     .w_full()
                     .max_w(self.max_width)
                     .items_center()
                     .gap_3()
-                    .child(badge)
+                    .when(self.compact, |col| col.gap_1p5())
+                    .when(!self.compact, |col| col.child(badge))
                     .when_some(self.title, |col, title| {
                         col.child(
                             div()

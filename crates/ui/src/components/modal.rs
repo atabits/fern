@@ -11,6 +11,7 @@ use crate::traits::ClickHandler;
 const DEFAULT_WIDTH: Pixels = px(420.);
 const DEFAULT_PADDING: Pixels = px(20.);
 const DEFAULT_GAP: Pixels = px(12.);
+const BACKDROP_PADDING: Pixels = px(16.);
 
 /// A full-screen modal backdrop with a centered elevated card shell.
 ///
@@ -65,10 +66,27 @@ impl Modal {
         self
     }
 
-    /// Sets the maximum height for the modal card.
+    /// Height left for the card after the window shadow and backdrop padding.
+    pub fn available_height(window: &Window) -> Pixels {
+        let inset = window.client_inset().unwrap_or_default() + BACKDROP_PADDING;
+        (window.viewport_size().height - inset * 2.).max(px(0.))
+    }
+
+    /// Sets the maximum height for a card with scrollable content.
     pub fn max_height(mut self, max_height: Pixels) -> Self {
         self.max_height = Some(max_height);
         self
+    }
+
+    /// Keep the header and action buttons in place when fields exceed the card's max height.
+    pub fn scrollable_body(self, fields: impl IntoElement) -> Self {
+        // Put the scrollbar in the card padding so fields line up with the fixed rows.
+        let gutter = self.padding.min(px(10.));
+        let viewport = div().id((self.id.clone(), "fields")).pr(gutter).child(fields);
+        let body = crate::v_scroll((self.id.clone(), "fields-scroll"), viewport)
+            .mr(-gutter)
+            .compact();
+        self.child(body)
     }
 
     /// Clips overflowing child content inside the modal card's rounded bounds.
@@ -133,7 +151,7 @@ impl RenderOnce for Modal {
                 (None, None) => el.w(DEFAULT_WIDTH).max_w_full(),
             })
             .when_some(self.height, |el, h| el.h(h))
-            .when_some(self.max_height, |el, mh| el.max_h(mh))
+            .when_some(self.max_height, |el, mh| el.max_h(mh.min(Self::available_height(window))))
             .when(self.overflow_hidden, |el| el.overflow_hidden())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
@@ -143,7 +161,7 @@ impl RenderOnce for Modal {
             .id(self.id)
             .absolute()
             .inset_0()
-            .p_4()
+            .p(BACKDROP_PADDING)
             .flex()
             .items_center()
             .justify_center()

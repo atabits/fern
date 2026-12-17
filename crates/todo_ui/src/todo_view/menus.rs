@@ -1517,12 +1517,7 @@ impl TodoView {
     pub(super) fn render_header_menu(&self, strings: &'static Strings, cx: &mut Context<Self>) -> AnyElement {
         let in_list = matches!(self.view, View::List(_));
         let in_trash = self.view == View::Trash;
-        popover(cx)
-            .min_w(px(236.))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.overlays.header_menu_open = false;
-                cx.notify();
-            }))
+        let items = v_flex()
             .when_some(match self.view {
                 View::List(id) => Some(id),
                 _ => None,
@@ -1678,7 +1673,13 @@ impl TodoView {
             })
             .when(!in_list && !in_trash && matches!(self.view, View::Completed | View::WontDo | View::Search(_)), |el| {
                 el.child(div().px_2().py_1().child(Label::new(strings.no_actions).color(Color::Muted)))
-            })
+            });
+        ui::scrollable_popover("view-menu-items", items, None, cx)
+            .min_w(px(236.))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.overlays.header_menu_open = false;
+                cx.notify();
+            }))
             .into_any_element()
     }
 }

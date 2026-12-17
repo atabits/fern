@@ -269,6 +269,8 @@ impl TodoView {
                     .id(SharedString::from(format!("card-title-edit-{id}")))
                     .flex_1()
                     .min_w_0()
+                    .text_size(px(14.))
+                    .line_height(px(20.))
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(input)

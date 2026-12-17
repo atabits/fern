@@ -54,7 +54,7 @@ impl TaskDetail {
         let line = |label: &'static str, date_chip: AnyElement, time_chip: Option<AnyElement>| {
             h_flex()
                 .gap_2()
-                .child(div().w(px(40.)).child(Label::new(label).size(LabelSize::Small)))
+                .child(div().w(px(64.)).flex_none().child(Label::new(label).size(LabelSize::Small).truncate()))
                 .child(date_chip)
                 .children(time_chip)
         };
@@ -104,7 +104,7 @@ impl TaskDetail {
     }
 
     pub(super) fn render_due_popup(&self, strings: &'static Strings, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        self.render_due_popup_in(window.viewport_size() - gpui::size(px(16.), px(16.)), strings, cx)
+        self.render_due_popup_in(ui::PopoverAttachment::available_size(window), strings, cx)
     }
 
     pub(super) fn render_due_popup_in(&self, available: gpui::Size<Pixels>, strings: &'static Strings, cx: &mut Context<Self>) -> AnyElement {
@@ -793,7 +793,7 @@ impl TaskDetail {
     }
 
     pub(super) fn render_deadline_popup(&self, strings: &'static Strings, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        self.render_deadline_popup_in(window.viewport_size() - gpui::size(px(16.), px(16.)), strings, cx)
+        self.render_deadline_popup_in(ui::PopoverAttachment::available_size(window), strings, cx)
     }
 
     pub(super) fn render_deadline_popup_in(&self, available: gpui::Size<Pixels>, strings: &'static Strings, cx: &mut Context<Self>) -> AnyElement {
@@ -969,7 +969,7 @@ impl TaskDetail {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.render_completed_at_popup_in(window.viewport_size() - gpui::size(px(16.), px(16.)), strings, cx)
+        self.render_completed_at_popup_in(ui::PopoverAttachment::available_size(window), strings, cx)
     }
 
     pub(super) fn render_completed_at_popup_in(

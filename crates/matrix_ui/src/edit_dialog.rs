@@ -53,7 +53,7 @@ impl MatrixView {
                 .gap_2()
                 .items_start()
                 .child(div().w(px(74.)).flex_none().pt_1().child(Label::new(label).size(LabelSize::Small).color(Color::Muted)))
-                .child(div().flex_1().flex().flex_wrap().gap_1p5().children(chips))
+                .child(div().flex_1().min_w_0().flex().flex_wrap().gap_1p5().children(chips))
         };
         let all = |id: &'static str, empty: bool, clear: Box<dyn Fn(&mut QuadrantRule)>| {
             chip(id.into(), strings.filter_all.into(), empty, clear)
@@ -170,6 +170,7 @@ impl MatrixView {
             .max_height(px(600.))
             .child(
                 h_flex()
+                    .flex_none()
                     .justify_between()
                     .child(Label::new(strings.edit_matrix).size(LabelSize::Large).weight(FontWeight::SEMIBOLD))
                     .child(
@@ -184,6 +185,7 @@ impl MatrixView {
             // Name row + emoji picker
             .child(
                 v_flex()
+                    .flex_none()
                     .gap_1()
                     .child(
                         h_flex()
@@ -264,24 +266,18 @@ impl MatrixView {
                         el.child(Label::new(strings.matrix_invalid_name).size(LabelSize::XSmall).color(Color::Error))
                     }),
             )
-            .child(
-                v_scroll(
-                    "matrix-edit-rows",
-                    v_flex()
-                        .id("matrix-edit-rows-inner")
-                        .gap_3()
-                        .child(row(strings.filter_lists, list_chips))
-                        .child(row(strings.tags, tag_chips))
-                        .child(row(strings.filter_date, date_chips))
-                        .child(row(strings.filter_priority, priority_chips))
-                        .child(row(strings.matrix_kind_label, kind_chips)),
-                )
-                .min_h_0()
-                .max_h(px(380.))
-                .compact(),
+            .scrollable_body(
+                v_flex()
+                    .gap_3()
+                    .child(row(strings.filter_lists, list_chips))
+                    .child(row(strings.tags, tag_chips))
+                    .child(row(strings.filter_date, date_chips))
+                    .child(row(strings.filter_priority, priority_chips))
+                    .child(row(strings.matrix_kind_label, kind_chips)),
             )
             .child(
                 h_flex()
+                    .flex_none()
                     .gap_2()
                     .pt_1()
                     .child(

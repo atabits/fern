@@ -236,7 +236,7 @@ pub struct TodoView {
     list_focus: FocusHandle,
     list_state: ListState,
     list_entries: Vec<ListEntry>,
-    list_entry_ctx: Vec<list_render::EntryProjectCtx>,
+    list_entry_ctx: Vec<list_render::EntryContext>,
     list_rows: Rc<Vec<Row>>,
     rows_version: u64,
     cached_rows: RefCell<Option<(RowsCacheKey, Rc<Vec<Row>>)>>,
@@ -939,14 +939,21 @@ impl Render for TodoView {
         let today = Self::today();
         // The original's "too narrow" window: the details then follow View Options' layout.
         let popup_details = self.uses_popup_details();
+        let kanban_view = self.uses_board_layout();
+        let timeline_view = kanban_view && self.timeline.enabled && !self.kanban.enabled;
+        let detail_open = !popup_details
+            && (!kanban_view || (self.selected.is_some() && !self.is_multi_selecting()) || self.list_activity.is_some());
         // The dragged width, narrowed while the window leaves the task list too little room.
-        let view_width = f32::from(window.viewport_size().width) - crate::sidebar::WIDTH;
+        let client_width = window.viewport_size().width - window.client_inset().unwrap_or_default() * 2.;
+        let view_width = f32::from(client_width) - crate::sidebar::WIDTH;
         let detail_width = self.detail_width.min(self.max_detail_width(view_width)).max(DETAIL_MIN_WIDTH);
-        let timeline_view = self.timeline.enabled
-            && !self.kanban.enabled
-            && !matches!(self.view, View::Trash | View::Completed | View::WontDo | View::Search(_));
-        let kanban_view = (self.kanban.enabled || timeline_view)
-            && !matches!(self.view, View::Trash | View::Completed | View::WontDo | View::Search(_));
+        // A wide sidebar saved on a larger screen must not squeeze the editor out
+        // of a three-column window. Keep the saved width for when it fits again.
+        let lists_width = if detail_open || self.view == View::Summary {
+            self.lists_width.min((view_width - DETAIL_MIN_WIDTH - LIST_MIN_WIDTH).max(lists_panel::MIN_WIDTH))
+        } else {
+            self.lists_width
+        };
         // The original's kanban and timeline have no add field on top: a kanban column has its
         // own "+".
         let kanban_only = kanban_view && !timeline_view;
@@ -1008,8 +1015,6 @@ impl Render for TodoView {
         } else {
             list
         };
-        let detail_open = !popup_details && (!(timeline_view || kanban_only)
-            || (self.selected.is_some() && !self.is_multi_selecting()) || self.list_activity.is_some());
         let detail_t = ui::motion::value("detail-open", f32::from(detail_open), ui::motion::PANEL, window, cx);
         let undo_label = self.undo.as_ref().map(|(_, label, _)| label.clone());
         let undo_change = ui::motion::change("undo-label", undo_label.clone(), ui::motion::NORMAL, window, cx);
@@ -1053,7 +1058,7 @@ impl Render for TodoView {
                 let active_drag = self.panel_dnd.panel_drag.as_ref().map(|d| &d.item);
                 let highlight_target = self.panel_dnd.panel_drag.as_ref().and_then(|d| d.highlight.as_ref());
                 el.child(div().relative().flex_none().h_full()
-                    .ml(px(-self.lists_width * (1. - lists_t))).opacity(lists_t)
+                    .ml(px(-lists_width * (1. - lists_t))).opacity(lists_t)
                     .child(lists_panel::render(
                     lists_panel::Props {
                         filters: &self.filters,
@@ -1071,7 +1076,7 @@ impl Render for TodoView {
                         collapsed_tags: &self.collapsed_tags,
                         tags_collapsed: self.tags_collapsed,
                         mini: lists_panel::MiniCalendar { expanded: self.mini_expanded, month: self.mini_month, busy: &self.busy_days },
-                        width: self.lists_width,
+                        width: lists_width,
                         scroll_handle: &self.panel_dnd.lists_scroll,
                         rows_out: &self.panel_dnd.lists_rows,
                         active_drag,

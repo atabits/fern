@@ -31,7 +31,7 @@ fn label_button(
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .child(div().flex_none().flex().items_center().child(Icon::new(icon).size(IconSize::Large).color(color)))
-        .child(Label::new(label).color(color).truncate())
+        .child(Label::new(label).color(color).truncate_with_tooltip("control-label"))
 }
 
 pub(super) struct DueBadge {
@@ -323,10 +323,10 @@ impl TaskDetail {
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .flex_wrap()
                     .items_center()
                     .gap_x_2()
                     .gap_y_1()
+                    .when(in_progress, |el| el.flex_wrap())
                     .child(if read_only {
                         h_flex()
                             .id("due-date")
@@ -341,7 +341,7 @@ impl TaskDetail {
                             .rounded(px(6.))
                             .opacity(0.75)
                             .child(div().flex_none().flex().items_center().child(Icon::new(due.icon).color(due.color)))
-                            .child(Label::new(due.text.clone()).color(due.color).truncate())
+                            .child(Label::new(due.text.clone()).color(due.color).truncate_with_tooltip("due-text"))
                             .when(due.repeats, |el| {
                                 el.child(
                                     div()
@@ -408,7 +408,7 @@ impl TaskDetail {
                                 .py_0p5()
                                 .rounded(px(6.))
                                 .child(Icon::new(IconName::Target).size(IconSize::Small).color(color))
-                                .child(Label::new(label).size(LabelSize::Small).color(color).truncate())
+                                .child(Label::new(label).size(LabelSize::Small).color(color).truncate_with_tooltip("deadline-text"))
                                 .when(read_only, |el| el.opacity(0.75))
                                 .when(!read_only, |el| {
                                     el.cursor_pointer()
@@ -444,7 +444,11 @@ impl TaskDetail {
                                 })
                                 .into_any_element(),
                         };
-                        el.child(trigger)
+                        // Only badges with text need another line. Keep the
+                        // empty deadline action next to the date.
+                        el.when(deadline.is_some(), |el| el.flex_wrap())
+                            .when(deadline.is_none() && !in_progress, |el| el.gap_x_1())
+                            .child(trigger)
                     })
                     .when(in_progress, |el| {
                         el.child(
@@ -785,7 +789,7 @@ impl TaskDetail {
                                 .py_1()
                                 .opacity(0.75)
                                 .child(div().flex_none().flex().items_center().child(Icon::new(list_icon).color(muted)))
-                                .child(Label::new(list_name).color(muted).truncate()),
+                                .child(Label::new(list_name).color(muted).truncate_with_tooltip("list-name")),
                         )
                     })
                     .child(div().flex_1().min_w_0())

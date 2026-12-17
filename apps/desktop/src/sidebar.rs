@@ -281,12 +281,18 @@ pub fn visible_rail_items(
 
 pub use desktop_common::layout::SIDEBAR_WIDTH as WIDTH;
 
-/// Height of one rail icon slot (`40 px` icon + `5 px` vertical padding on each side, zero dead gap),
-/// matching TickTick's `px-[4px] py-[5px]` + `w-[40px] h-[40px]` rail entries.
-pub const SLOT_HEIGHT: f32 = 50.;
-
-/// Distance from the top of the sidebar to the first rail icon slot (`avatar 32 + mb 7 + gap 4`).
-pub const SECTIONS_TOP_OFFSET: f32 = 43.;
+/// Hit-test the rendered slots so dragging follows the actual padding, inset
+/// and scroll offset even when the viewport is too short for full spacing.
+pub fn rail_slot_at(scroll: &ScrollHandle, count: usize, pointer_y: gpui::Pixels) -> Option<usize> {
+    let y = pointer_y - scroll.offset().y;
+    for slot in 0..count {
+        // The selection background is the first child of sidebar-sections.
+        if y < scroll.bounds_for_item(slot + 1)?.bottom() || slot + 1 == count {
+            return Some(slot);
+        }
+    }
+    None
+}
 
 type ClickCallback = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -358,7 +364,8 @@ pub fn render(
     };
     let entries = resolve_rail_entries(order, features, &plugin_views, strings);
     let selection = ui::motion::Indicator::default();
-    let mut rail_rows: Vec<AnyElement> = Vec::with_capacity(entries.len());
+    let active_index = entries.iter().position(|entry| &entry.section == active);
+    let mut rail_rows = Vec::with_capacity(entries.len());
     for entry in entries {
         let section = entry.section;
         let is_active = &section == active;
@@ -391,17 +398,15 @@ pub fn render(
         let hover_section = section.clone();
         let click_section = section.clone();
         let drag_section = section.clone();
-        // Each entry occupies a contiguous 50 px slot (40 px icon + 5 px top/bottom)
-        // with zero dead gaps; while dragged, it leaves a vacant slot as neighbors slide.
+        // During drag the empty slot participates in layout just like its neighbors.
         let slot = div()
             .id(section_id)
             .debug_selector(move || section_id_dbg.to_string())
             .relative()
-            .flex_none()
             .w(px(48.))
-            .h(px(SLOT_HEIGHT))
+            .flex_none()
             .when(is_active && !is_dragged, |el| el.child(
-                div().absolute().size(px(38.)).left(px(5.)).top(px(6.)).child(selection.marker())
+                div().absolute().size(px(38.)).child(selection.marker())
             ))
             .on_hover(move |hovered: &bool, _, cx| {
                 on_hover(hover_section.clone(), *hovered, cx)
@@ -481,12 +486,13 @@ pub fn render(
                     )
                     .into_any_element()
             }))
-            .children(tooltip_el)
-            .into_any_element();
+            .children(tooltip_el);
         rail_rows.push(slot);
     }
 
     let top_inset = crate::title_bar::sidebar_top_inset(window, cx);
+    let rail_scroll = rail_scroll.clone();
+    let accent = colors.sidebar_icon;
 
     v_flex()
         .debug_selector(|| "sidebar".to_owned())
@@ -567,24 +573,44 @@ pub fn render(
                 })
                 .children(account_menu),
         )
-        // Scroll the section icons in a short window so the controls below stay reachable.
+        // Fit whole icons between the account and the fixed bottom buttons.
         .child(
-            v_scroll(
-                "sidebar-sections-scroll",
-                v_flex()
-                    .id("sidebar-sections")
-                    .relative()
-                    .child(selection.background("section-indicator".into(), colors.sidebar_icon.opacity(0.09), None, px(11.)))
-                    .items_center()
-                    .children(rail_rows),
-            )
+            gpui::container_query(move |size, window, _| {
+                let capacity = (f32::from(size.height) / 40.).floor() as usize;
+                let slots = capacity.min(rail_rows.len()).max(1);
+                let height = (size.height / slots as f32).clamp(px(40.), px(50.));
+                // Rounding each edge, not the height, keeps the last row flush.
+                let edge = move |index: usize| (height * index as f32).round();
+                // Reveal a newly selected section, but leave manual scroll and drag alone.
+                window.with_global_id("rail-viewport".into(), |key, window| {
+                    window.with_element_state(key, |previous, _| {
+                        let current = (active_index, size.height, rail_rows.len());
+                        if previous != Some(current) && !active_drag && let Some(index) = active_index {
+                            // The scroll handle has no previous bounds on the first frame.
+                            let mut offset = rail_scroll.offset();
+                            offset.y = offset.y.max(-edge(index)).min(size.height - edge(index + 1));
+                            rail_scroll.set_offset(offset);
+                        }
+                        ((), current)
+                    })
+                });
+                v_scroll(
+                    "sidebar-sections-scroll",
+                    v_flex()
+                        .id("sidebar-sections")
+                        .relative()
+                        .child(selection.background("section-indicator".into(), accent.opacity(0.09), None, px(11.)))
+                        .items_center()
+                        .children(rail_rows.into_iter().enumerate().map(|(i, row)| row.h(edge(i + 1) - edge(i)))),
+                )
+                .size_full()
+                .track_scroll(&rail_scroll)
+                .color(accent)
+                .inset(px(1.))
+                .compact()
+            })
             .flex_1()
-            .min_h_0()
-            .w_full()
-            .track_scroll(rail_scroll)
-            .color(colors.sidebar_icon)
-            .inset(px(1.))
-            .compact(),
+            .min_h_0(),
         )
         .children(sync.map(|sync| {
             button("sync", if sync.confirmed { IconName::Check } else { IconName::RefreshCw })

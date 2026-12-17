@@ -1061,7 +1061,13 @@ impl Render for MatrixView {
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
         let today = Local::now().date_naive();
-        let [q0, q1, q2, q3] = self.quadrant_order.map(|quadrant| self.render_quadrant(quadrant, today, cx));
+        let [q0, q1, q2, q3] = self.quadrant_order.map(|quadrant| {
+            let render = cx.processor(move |this, size, _, cx| this.render_quadrant(quadrant, today, size, cx));
+            gpui::container_query(render)
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+        });
 
         let edit_modal = self
             .editing

@@ -54,7 +54,7 @@ pub fn render<V: 'static>(id: &'static str, headings_open: bool, attach: bool, c
             view.update(cx, |this, cx| on_action(this, action, window, cx)).ok();
         }
     };
-    let separator = || div().w(px(1.)).h(px(16.)).when(attach, |el| el.mx_0p5()).when(!attach, |el| el.mx_1()).bg(colors.border_variant);
+    let separator = || div().w(px(1.)).h(px(16.)).mx_0p5().bg(colors.border_variant);
     let heading_menu = headings_open.then(|| {
         let close = {
             let (on_action, view) = (on_action.clone(), cx.entity().downgrade());
@@ -72,7 +72,10 @@ pub fn render<V: 'static>(id: &'static str, headings_open: bool, attach: bool, c
             .collect();
         PopoverAttachment::new(Placement::BelowLeft, popover(cx).min_w(px(170.)).on_mouse_down_out(close).children(items))
     });
-    let mut row = h_flex().when(!attach, |el| el.gap_0p5()).child(
+    // Let the report toolbar wrap between related groups of tools.
+    let group = || h_flex().flex_none().when(!attach, |el| el.gap_0p5());
+    let mut row = h_flex().when(!attach, |el| el.gap_x_3().gap_y_0p5());
+    let mut tools_group = group().child(
         div()
             .relative()
             .child(
@@ -87,13 +90,14 @@ pub fn render<V: 'static>(id: &'static str, headings_open: bool, attach: bool, c
     for (i, (format, icon, sample, keys)) in tools.into_iter().enumerate() {
         // The original groups its buttons: text, lists, styles and lines, then inserts.
         if [2, 5, 10].contains(&i) {
-            row = row.child(separator());
+            row = row.child(tools_group);
+            tools_group = group().when(attach, |el| el.child(separator()));
         }
         let tooltip = match keys {
             Some(keys) => format!("{sample} ({})", crate::keymap::display_keys(keys)),
             None => sample,
         };
-        row = row.child(
+        tools_group = tools_group.child(
             IconButton::new((id, i), icon)
                 .size(size)
                 .icon_color(if format == Some(Format::Highlight) { Color::Warning } else { Color::Muted })
@@ -101,6 +105,7 @@ pub fn render<V: 'static>(id: &'static str, headings_open: bool, attach: bool, c
                 .on_click(listener(ToolbarAction::Format(format), cx)),
         );
     }
+    row = row.child(tools_group);
     if attach {
         row = row.child(separator()).child(
             IconButton::new(SharedString::from(format!("{id}-attach")), IconName::Paperclip)

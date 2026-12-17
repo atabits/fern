@@ -931,9 +931,12 @@ fn quadrant_row_preserves_readable_title_width_with_dense_badges(cx: &mut gpui::
             "task title must stay within row bounds at {width}px: title={title:?}, row={row:?}"
         );
         assert!(
-            due.right() <= row.right(),
+            due.size.width >= px(100.) && due.right() <= row.right() && due.bottom() <= row.bottom(),
             "due badge must stay within row bounds at {width}px: due={due:?}, row={row:?}"
         );
+        if width == 900. {
+            assert!(due.top() >= title.bottom(), "the date should move below the title: {due:?}, {title:?}");
+        }
     }
 
     // Clicking the due toggle still switches countdown_dates cleanly without opening detail card.

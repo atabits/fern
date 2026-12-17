@@ -1,6 +1,7 @@
 use super::*;
 
 use gpui::{ListAlignment, ListState, list};
+use task_ui::row_layout;
 use ui::VerticalScrollbar;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -91,15 +92,16 @@ impl ListEntry {
 /// all nested subproject headers align on one left edge, while their contents sit cleanly under the title).
 pub(super) const SUBPROJECT_CONTENT_INDENT: f32 = 12.0;
 
-/// Inline subproject ownership & nesting metadata precomputed per `list_entries` row.
+/// Project nesting and the exact day (if any) named by the current group header.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct EntryProjectCtx {
+pub(super) struct EntryContext {
     pub(super) owner: Option<Id>,
     pub(super) subproject_depth: usize,
     pub(super) is_subproject_header: bool,
+    day: Option<NaiveDate>,
 }
 
-impl EntryProjectCtx {
+impl EntryContext {
     pub(super) fn indent_px(self) -> f32 {
         if self.subproject_depth > 0 && !self.is_subproject_header {
             SUBPROJECT_CONTENT_INDENT
@@ -109,32 +111,31 @@ impl EntryProjectCtx {
     }
 }
 
-fn compute_entry_project_ctx(entries: &[ListEntry]) -> Vec<EntryProjectCtx> {
+fn compute_entry_context(entries: &[ListEntry]) -> Vec<EntryContext> {
     let mut ctx = Vec::with_capacity(entries.len());
-    let mut cur_owner: Option<Id> = None;
-    let mut cur_depth: usize = 0;
+    let mut current = EntryContext::default();
     for entry in entries {
+        current.is_subproject_header = false;
         match entry {
             ListEntry::Row(Row::Subproject { list, depth, .. }) => {
-                cur_owner = Some(list.id);
-                cur_depth = *depth;
-                ctx.push(EntryProjectCtx {
+                current = EntryContext {
                     owner: Some(list.id),
                     subproject_depth: *depth,
                     is_subproject_header: true,
-                });
+                    day: None,
+                };
             }
-            ListEntry::Row(_) => {
-                ctx.push(EntryProjectCtx {
-                    owner: cur_owner,
-                    subproject_depth: cur_depth,
-                    is_subproject_header: false,
-                });
+            ListEntry::Row(Row::Day { drop, .. }) => {
+                current.day = match drop {
+                    Some(DropTarget::Due(date)) => *date,
+                    _ => None,
+                };
             }
-            _ => {
-                ctx.push(EntryProjectCtx::default());
-            }
+            ListEntry::Row(Row::Section { .. }) => current.day = None,
+            ListEntry::Row(Row::Task { .. }) => {}
+            _ => current = EntryContext::default(),
         }
+        ctx.push(current);
     }
     ctx
 }
@@ -149,7 +150,7 @@ impl TodoView {
     /// GPUI moves the viewport to the start of a replaced range if it contains the top
     /// visible row. Remeasure retained rows in place and splice just the gaps between them.
     pub(super) fn sync_list(&mut self, entries: Vec<ListEntry>, rows: Rc<Vec<Row>>) {
-        let new_ctx = compute_entry_project_ctx(&entries);
+        let new_ctx = compute_entry_context(&entries);
         let old = &self.list_entries;
         let old_ctx = &self.list_entry_ctx;
         let splice = |ix: usize, remove: usize, insert: usize| {
@@ -246,7 +247,18 @@ impl TodoView {
         rows_empty
     }
 
-    pub(super) fn render_entry(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// Measure against the list viewport itself, including during sidebar animations.
+    fn task_list(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let state = self.list_state.clone();
+        let render = cx.processor(|this, (ix, width), _, cx| this.render_entry(ix, width, cx));
+        gpui::container_query(move |size, _, _| {
+            list(state, move |ix, window, cx| render((ix, size.width), window, cx))
+                .size_full()
+                .pb_4()
+        })
+    }
+
+    fn render_entry(&mut self, ix: usize, pane_width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         // Each entry spans the list's width, as in the column the list replaced.
         let entry_bounds = self.list_entry_bounds.clone();
         let ctx = self.list_entry_ctx.get(ix).copied().unwrap_or_default();
@@ -267,12 +279,12 @@ impl TodoView {
                 div()
                     .w_full()
                     .when(indent_px > 0., |el| el.pl(px(indent_px)))
-                    .child(ui::motion::nudge(("drop-space", ix), self.render_entry_content(ix, ctx, cx), 0., gap)),
+                    .child(ui::motion::nudge(("drop-space", ix), self.render_entry_content(ix, ctx, pane_width, cx), 0., gap)),
             );
         self.animate_entry(ix, row, cx)
     }
 
-    pub(super) fn render_entry_content(&mut self, ix: usize, ctx: EntryProjectCtx, cx: &mut Context<Self>) -> AnyElement {
+    fn render_entry_content(&mut self, ix: usize, ctx: EntryContext, pane_width: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
         let empty = || div().into_any_element();
         match self.list_entries.get(ix).cloned() {
@@ -341,8 +353,7 @@ impl TodoView {
                     .into_any_element()
             }
             Some(ListEntry::Row(Row::Task { task, depth, has_children, collapsed })) => {
-                let tag_colors = Rc::clone(&self.tag_colors);
-                self.render_task(&task, depth, ctx.indent_px(), has_children, collapsed, &tag_colors, Self::today(), strings, cx)
+                self.render_task(&task, depth, ctx, has_children, collapsed, pane_width, Self::today(), strings, cx)
             }
             None => empty(),
         }
@@ -932,11 +943,15 @@ impl TodoView {
         self.finish_title_edit(true, cx);
         let Some(task) = self.tasks.iter().find(|task| task.id == id && !self.is_task_read_only(task)) else { return };
         let title = task.title.clone();
-        if !self.uses_board_layout() {
+        let in_list = !self.uses_board_layout();
+        if in_list {
             self.select(id, cx);
         }
         let input = cx.new(|cx| {
-            let mut input = TextInput::new(Mode::SingleLine, "", cx).with_title_links();
+            let mut input = TextInput::new(Mode::Wrapped, "", cx).with_title_links();
+            if in_list {
+                input = input.with_max_visible_lines(row_layout::TITLE_LINES);
+            }
             input.set_text(title, cx);
             if let Some(position) = click {
                 input.place_cursor_at(position, cx);
@@ -978,10 +993,10 @@ impl TodoView {
         &self,
         task: &Task,
         depth: usize,
-        project_indent: f32,
+        entry: EntryContext,
         has_children: bool,
         collapsed: bool,
-        tag_colors: &HashMap<String, Hsla>,
+        pane_width: Pixels,
         today: NaiveDate,
         strings: &Strings,
         cx: &mut Context<Self>,
@@ -1091,6 +1106,249 @@ impl TodoView {
             .then(|| self.panel_dnd.task_drop.as_ref().filter(|plan| plan.target_id == id).cloned())
             .flatten();
 
+        let title = v_flex()
+            .id("task-title-field")
+            .w_full()
+            .min_w_0()
+            .min_h(px(24.))
+            .justify_center()
+            .debug_selector(|| format!("task-title-field-{id}"))
+            .when(!read_only && title_input.is_none(), |el| {
+                el.cursor(gpui::CursorStyle::IBeam).on_click(cx.listener(
+                    move |this, event: &gpui::ClickEvent, window, cx| {
+                        if cx.has_active_drag() {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        if event.modifiers().shift || event.modifiers().secondary() {
+                            this.handle_row_click(id, event.modifiers(), window, cx);
+                            return;
+                        }
+                        this.start_title_edit(id, Some(event.position()), window, cx);
+                    },
+                ))
+            })
+            .child(if let Some(input) = title_input {
+                div()
+                    .text_size(LabelSize::Default.pixels())
+                    .line_height(row_layout::TITLE_LINE_HEIGHT)
+                    .child(input)
+                    .into_any_element()
+            } else {
+                div()
+                    .id("task-title")
+                    .max_w_full()
+                    .min_w_0()
+                    .self_start()
+                    .relative()
+                    .when(done || wont_do, |el| el.text_color(theme.colors().text_muted))
+                    .child(if !fern_core::title_links::links(&task.title).is_empty() {
+                        let view = cx.entity().downgrade();
+                        desktop_common::title_links::render(
+                            format!("list-title-links-{id}").into(),
+                            &task.title,
+                            read_only,
+                            false,
+                            Rc::new(move |original, updated, cx| {
+                                view.update(cx, |this, cx| {
+                                    if this.tasks.iter().any(|task| task.id == id
+                                        && task.title == original && !this.is_task_read_only(task)) {
+                                        let result = this.store.set_title(id, &updated);
+                                        if this.check(result).is_some() {
+                                            this.reload(cx);
+                                        }
+                                    }
+                                }).ok();
+                            }),
+                        ).into_any_element()
+                    } else {
+                        let label = Label::new(if task.title.is_empty() {
+                            SharedString::new_static(strings.untitled)
+                        } else {
+                            task.title.clone().into()
+                        })
+                        .color(if let Some((_, mute)) = completion {
+                            Color::from(ui::motion::tint(theme.colors().text, theme.colors().text_muted, mute))
+                        } else if done || wont_do || task.title.is_empty() { Color::Muted } else { Color::Default });
+                        row_layout::title(label).into_any_element()
+                    })
+                    .when_some(completion, |el, (line, _)| el.child(ui::motion::strike(line, theme.colors().text_muted)))
+                    .debug_selector(|| format!("task-title-{id}"))
+                    .into_any_element()
+            })
+            // "Show Details": the first line of the notes under the title.
+            .when_some(details.then(|| task.notes.lines().find(|l| !l.trim().is_empty())).flatten(), |el, line| {
+                el.child(Label::new(line.trim().to_owned()).size(LabelSize::XSmall).color(Color::Muted).truncate())
+            });
+        let timezone = || {
+            crate::due_picker::short_timezone_label(task.timezone.as_deref(), task.is_floating, strings).map(|name| {
+                div()
+                    .min_w_0()
+                    .max_w(px(104.))
+                    .child(Label::new(name).size(LabelSize::XSmall).color(Color::Muted).truncate())
+            })
+        };
+        let indent = depth.min(task_rows::MAX_VISUAL_TASK_INDENT) as f32 * INDENT;
+        let menu_width = if read_only && !task.is_deleted() { 0. } else { 30. };
+        let row_width = pane_width - px(
+            LIST_COLUMN_INSET * 2. + entry.indent_px() + indent + GUTTER + 16. + ROW_ICON_GAP + menu_width,
+        );
+        let widths = row_layout::label_widths(row_width, !task.tags.is_empty());
+        let metadata = row_layout::metadata()
+            .when(!task.tags.is_empty(), |row| {
+                let tags = row_layout::tags(&task.tags, widths.tags, |name| {
+                    self.tag_colors.get(name).copied().unwrap_or(theme.colors().text_muted)
+                });
+                row.child(div().min_w_0().max_w_full().when(closed_view, |el| el.opacity(0.45)).child(tags))
+            })
+            // As the original's, a view across lists names each task's list after its tags.
+            .when(self.view.shows_list_names(), |el| {
+                let list = task
+                    .list_id
+                    .and_then(|id| self.lists.iter().find(|l| l.id == id))
+                    .map_or(SharedString::new_static(strings.inbox), |l| l.name.clone().into());
+                el.child(row_layout::project(list, widths.project))
+            })
+            .when_some(task.location.as_deref().filter(|s| !s.trim().is_empty()), |el, loc| {
+                el.child(
+                    h_flex()
+                        .min_w_0()
+                        .max_w(px(120.))
+                        .gap_1()
+                        .child(Icon::new(IconName::MapPin).size(IconSize::XSmall).color(Color::Muted))
+                        .child(Label::new(loc.trim().to_owned()).size(LabelSize::XSmall).color(Color::Muted).truncate()),
+                )
+            })
+            .when_some(task.checklist, |el, (done_items, total)| {
+                el.child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1()
+                        .child(Icon::new(IconName::ListChecks).size(IconSize::XSmall))
+                        .child(
+                            Label::new(format!("{done_items}/{total}"))
+                                .size(LabelSize::Small)
+                                .color(Color::Muted),
+                        ),
+                )
+            })
+            .when_some(due, |el, (label, overdue)| {
+                let schedule = row_layout::schedule(task, closed_view);
+                if closed_view {
+                    return el.child(schedule.child(
+                        div()
+                            .min_w_0()
+                            .max_w(px(170.))
+                            .child(Label::new(label).size(LabelSize::Small).color(Color::Muted).truncate()),
+                    ));
+                }
+                let color = if overdue && !done {
+                    match due_tone {
+                        task_rows::DeadlineTone::Warning => Color::Warning,
+                        _ => Color::Error,
+                    }
+                } else {
+                    Color::Accent
+                };
+                let button_id = SharedString::from(format!("due-toggle-{id}"));
+                // Only shorten a date the user can read in the header. Overdue, completed,
+                // deadline-only and multi-day groups may all contain other dates.
+                let header_day = match self.view {
+                    View::Today => Some(today),
+                    View::Tomorrow => today.succ_opt(),
+                    _ => entry.day.filter(|day| !self.preferences.countdown_dates || (*day - today).num_days() <= 1),
+                };
+                let button = row_layout::due_button(button_id, task, label, header_day, color, strings, cx)
+                    .debug_selector(move || format!("task-due-{id}"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.save_preferences(|p| p.countdown_dates = !p.countdown_dates, cx);
+                    }));
+                el.child(schedule.children(timezone()).child(button))
+            })
+            .when_some(horizon_badge, |el, (label, past)| {
+                let badge = row_layout::horizon(label, past, done || wont_do || closed_view, cx);
+                el.child(
+                    h_flex().min_w_0().max_w_full().gap_0p5()
+                        .when(task.repeat.is_some(), |el| {
+                            el.child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Muted))
+                        })
+                        .child(badge),
+                )
+            })
+            .when_some(deadline_badge, |el, badge| {
+                let badge_id = SharedString::from(format!("deadline-badge-{id}"));
+                let deadline = row_layout::deadline(badge_id, task, badge, strings, cx)
+                    .when(!closed_view && !read_only, |el| {
+                        el.cursor_pointer()
+                            .hover(|s| s.bg(theme.colors().element_hover))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.start_detail(id, "deadline", window, cx);
+                            }))
+                    });
+                if merge_same_day {
+                    el.child(row_layout::schedule(task, closed_view).children(timezone()).child(deadline))
+                } else {
+                    el.child(deadline)
+                }
+            })
+            // As the original's, a note with text shows a small page at the row's end.
+            .when(task.kind == fern_core::Kind::Note && !task.notes.trim().is_empty(), |el| {
+                el.child(Icon::new(IconName::FileText).size(IconSize::XSmall).color(Color::Muted))
+            })
+            // And a task with subtasks a small tree + progress count, open or folded.
+            .when(has_children, |el| {
+                let (done_subs, total_subs) = self.subtask_progress.get(&id).copied().unwrap_or((0, 0));
+                el.child(
+                    h_flex()
+                        .gap_0p5()
+                        .child(Icon::new(IconName::ListTree).size(IconSize::XSmall).color(Color::Muted))
+                        .when(total_subs > 0, |row| {
+                            row.child(
+                                ui::motion::Counter::new("subtask-progress", format!("{done_subs}/{total_subs}"))
+                                    .size(LabelSize::XSmall)
+                                    .color(Color::Muted),
+                            )
+                        }),
+                )
+            })
+            .when(self.view == View::Trash, |el| {
+                el.child(
+                    h_flex()
+                        .id(SharedString::from(format!("trash-actions-{id}")))
+                        .flex_none()
+                        .gap_1()
+                        .opacity(if crate::touch::active() { 1. } else { 0. })
+                        .group_hover(group.clone(), |s| s.opacity(1.))
+                        .child(
+                            IconButton::new(SharedString::from(format!("restore-button-{id}")), IconName::RotateCcw)
+                                .size(px(20.))
+                                .icon_size(IconSize::Small)
+                                .icon_color(Color::Muted)
+                                .hover_icon_color(Color::Icon)
+                                .tooltip(Tooltip::text(strings.restore))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.restore(id, cx);
+                                })),
+                        )
+                        .child(
+                            IconButton::new(SharedString::from(format!("purge-button-{id}")), IconName::Trash)
+                                .size(px(20.))
+                                .icon_size(IconSize::Small)
+                                .icon_color(Color::Muted)
+                                .hover_icon_color(theme.status().error)
+                                .tooltip(Tooltip::text(strings.delete_forever))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.request_purge_task(id, cx);
+                                })),
+                        ),
+                )
+            });
+
         // The separator starts at the checkbox; the gutter to its left holds the chevron.
         div()
             .id(ElementId::Uuid(id))
@@ -1108,7 +1366,7 @@ impl TodoView {
                             .iter()
                             .position(|e| matches!(e, ListEntry::Row(Row::Task { task, .. }) if task.id == dragged_id))
                             .and_then(|ix| this.list_entry_bounds.borrow().get(&ix).copied())
-                            .map_or(fallback_x, |area| area.left() + px(LIST_COLUMN_INSET + project_indent) + cursor_offset.x);
+                            .map_or(fallback_x, |area| area.left() + px(LIST_COLUMN_INSET + entry.indent_px()) + cursor_offset.x);
                         this.panel_dnd.task_drag_origin = Some((dragged_id, start_x));
                         this.panel_dnd.task_drop = None;
                         cx.notify();
@@ -1123,9 +1381,9 @@ impl TodoView {
             .when_some(drop_indicator, |el, plan| {
                 el.child(Self::render_drop_indicator(&plan, GUTTER, accent, theme.colors().background))
             })
-            .h(px(if details { ROW_HEIGHT + 14. } else { ROW_HEIGHT }))
+            .min_h(px(if details { ROW_HEIGHT + 14. } else { ROW_HEIGHT }))
             .flex()
-            .pl(px(depth.min(task_rows::MAX_VISUAL_TASK_INDENT) as f32 * INDENT))
+            .pl(px(indent))
             .rounded(px(6.))
             .cursor_pointer()
             .when(selected, |el| el.bg(theme.colors().ghost_element_selected))
@@ -1149,7 +1407,7 @@ impl TodoView {
                 div()
                     .id("toggle-children")
                     .w(px(GUTTER))
-                    .h_full()
+                    .h(px(ROW_HEIGHT))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -1169,15 +1427,17 @@ impl TodoView {
                     .when(cfg!(test), |el| el.debug_selector(move || format!("task-row-content-{id}")))
                     .flex_1()
                     .min_w_0()
-                    .h_full()
+                    .self_stretch()
                     .gap(px(ROW_ICON_GAP))
                     // Reserve the menu button's width and gap even when it is hidden.
-                    .pr(px(36.))
+                    .pr(px(menu_width))
                     .border_b_1()
                     .border_color(theme.colors().border_variant)
                     .child(
-                        div()
+                        h_flex()
                             .flex_none()
+                            .self_start()
+                            .h(px(ROW_HEIGHT - 2.))
                             .when(cfg!(test), |el| el.debug_selector(move || format!("task-marker-{id}")))
                             .child(marker),
                     )
@@ -1191,325 +1451,7 @@ impl TodoView {
                     .when(task.pinned_at.is_some() && !closed_view, |el| {
                         el.child(ui::motion::Pin { size: IconSize::XSmall, color: Color::Accent })
                     })
-                    .child(
-                        v_flex()
-                            .id("task-title-field")
-                            .flex_1()
-                            .min_w(px(108.))
-                            .h_full()
-                            .justify_center()
-                            .debug_selector(|| format!("task-title-field-{id}"))
-                            .when(!read_only && title_input.is_none(), |el| {
-                                el.cursor(gpui::CursorStyle::IBeam).on_click(cx.listener(
-                                    move |this, event: &gpui::ClickEvent, window, cx| {
-                                        if cx.has_active_drag() {
-                                            return;
-                                        }
-                                        cx.stop_propagation();
-                                        if event.modifiers().shift || event.modifiers().secondary() {
-                                            this.handle_row_click(id, event.modifiers(), window, cx);
-                                            return;
-                                        }
-                                        this.start_title_edit(id, Some(event.position()), window, cx);
-                                    },
-                                ))
-                            })
-                            .child(if let Some(input) = title_input {
-                                input.into_any_element()
-                            } else {
-                                div()
-                                    .id("task-title")
-                                    .max_w_full()
-                                    .min_w_0()
-                                    .self_start()
-                                    .relative()
-                                    .when(done || wont_do, |el| el.text_color(theme.colors().text_muted))
-                                    .child(if !fern_core::title_links::links(&task.title).is_empty() {
-                                        let view = cx.entity().downgrade();
-                                        desktop_common::title_links::render(
-                                            format!("list-title-links-{id}").into(),
-                                            &task.title,
-                                            read_only,
-                                            false,
-                                            Rc::new(move |original, updated, cx| {
-                                                view.update(cx, |this, cx| {
-                                                    if this.tasks.iter().any(|task| task.id == id
-                                                        && task.title == original && !this.is_task_read_only(task)) {
-                                                        let result = this.store.set_title(id, &updated);
-                                                        if this.check(result).is_some() {
-                                                            this.reload(cx);
-                                                        }
-                                                    }
-                                                }).ok();
-                                            }),
-                                        ).into_any_element()
-                                    } else {
-                                        Label::new(if task.title.is_empty() {
-                                        SharedString::new_static(strings.untitled)
-                                    } else {
-                                        task.title.clone().into()
-                                    })
-                                    .color(if let Some((_, mute)) = completion {
-                                        Color::from(ui::motion::tint(theme.colors().text, theme.colors().text_muted, mute))
-                                    } else if done || wont_do || task.title.is_empty() { Color::Muted } else { Color::Default })
-                                    .truncate().into_any_element()
-                                    })
-                                    .when_some(completion, |el, (line, _)| el.child(ui::motion::strike(line, theme.colors().text_muted)))
-                                    .debug_selector(|| format!("task-title-{id}"))
-                                    .into_any_element()
-                            })
-                            // "Show Details": the first line of the notes under the title.
-                            .when_some(details.then(|| task.notes.lines().find(|l| !l.trim().is_empty())).flatten(), |el, line| {
-                                el.child(Label::new(line.trim().to_owned()).size(LabelSize::XSmall).color(Color::Muted).truncate())
-                            }),
-                    )
-                    // A closed task's tags are muted with it, as the original's.
-                    .when(!task.tags.is_empty(), |el| {
-                        el.child(
-                            h_flex()
-                                .min_w_0()
-                                .flex_shrink(1.)
-                                .max_w(px(160.))
-                                .overflow_hidden()
-                                .gap_1()
-                                .children(task.tags.iter().map(|tag| {
-                                    let color = tag_colors.get(tag).copied().unwrap_or(theme.colors().text_muted);
-                                    div()
-                                        .flex_none()
-                                        .when(closed_view, |el| el.opacity(0.45))
-                                        .child(Chip::new(tag.clone(), color))
-                                })),
-                        )
-                    })
-                    // As the original's, a view across lists names each task's list after its tags.
-                    .when(self.view.shows_list_names(), |el| {
-                        let list = task
-                            .list_id
-                            .and_then(|id| self.lists.iter().find(|l| l.id == id))
-                            .map_or(SharedString::new_static(strings.inbox), |l| l.name.clone().into());
-                        el.child(
-                            div()
-                                .min_w_0()
-                                .flex_shrink(1.)
-                                .max_w(px(120.))
-                                .child(Label::new(list).size(LabelSize::Small).color(Color::Muted).truncate()),
-                        )
-                    })
-                    .when_some(task.location.as_deref().filter(|s| !s.trim().is_empty()), |el, loc| {
-                        el.child(
-                            h_flex()
-                                .flex_none()
-                                .max_w(px(120.))
-                                .gap_1()
-                                .child(Icon::new(IconName::MapPin).size(IconSize::XSmall).color(Color::Muted))
-                                .child(Label::new(loc.trim().to_owned()).size(LabelSize::XSmall).color(Color::Muted).truncate()),
-                        )
-                    })
-                    .when_some(task.checklist, |el, (done_items, total)| {
-                        el.child(
-                            h_flex()
-                                .flex_none()
-                                .gap_1()
-                                .child(Icon::new(IconName::ListChecks).size(IconSize::XSmall))
-                                .child(
-                                    Label::new(format!("{done_items}/{total}"))
-                                        .size(LabelSize::Small)
-                                        .color(Color::Muted),
-                                ),
-                        )
-                    })
-                    .when_some(due, |el, (label, overdue)| {
-                        el.when(!task.reminders.is_empty() && !closed_view, |el| {
-                            el.child(
-                                Icon::new(IconName::AlarmClock)
-                                    .size(IconSize::XSmall)
-                                    .color(if task.constant_reminder { Color::Accent } else { Color::Muted }),
-                            )
-                        })
-                        .when(task.repeat.is_some(), |el| {
-                            el.child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Accent))
-                        })
-                        .when(!closed_view, |el| {
-                            el.when_some(
-                                crate::due_picker::short_timezone_label(task.timezone.as_deref(), task.is_floating, strings),
-                                |el, tz| {
-                                    el.child(
-                                        div()
-                                            .min_w_0()
-                                            .flex_shrink(1.)
-                                            .max_w(px(104.))
-                                            .child(Label::new(tz).size(LabelSize::XSmall).color(Color::Muted).truncate()),
-                                    )
-                                },
-                            )
-                        })
-                        .child({
-                            let due_label = Label::new(label)
-                                .size(LabelSize::Small)
-                                .color(if closed_view {
-                                    Color::Muted
-                                } else if overdue && !done {
-                                    match due_tone {
-                                        task_rows::DeadlineTone::Warning => Color::Warning,
-                                        _ => Color::Error,
-                                    }
-                                } else {
-                                    Color::Accent
-                                })
-                                .truncate();
-                            if closed_view {
-                                div().min_w_0().flex_shrink(1.).max_w(px(170.)).child(due_label).into_any_element()
-                            } else {
-                                let due_tip = match (self.preferences.countdown_dates, task.due_date) {
-                                    (true, Some(d)) => format!("{} · {}", crate::calendar::format_date(d, strings, cx), strings.show_countdown_mode),
-                                    _ => strings.show_countdown_mode.to_owned(),
-                                };
-                                div()
-                                    .id(SharedString::from(format!("due-toggle-{id}")))
-                                    .min_w_0()
-                                    .flex_shrink(1.)
-                                    .max_w(px(170.))
-                                    .px_1()
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme.colors().element_hover))
-                                    .tooltip(Tooltip::text(due_tip))
-                                    .child(due_label)
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.save_preferences(|p| p.countdown_dates = !p.countdown_dates, cx);
-                                    }))
-                                    .into_any_element()
-                            }
-                        })
-                    })
-                    .when_some(horizon_badge, |el, (badge, past)| {
-                        let (fg, bg, border) =
-                            task_rows::horizon_badge_style(past, done || wont_do || closed_view, &theme);
-                        el.when(task.repeat.is_some(), |el| {
-                            el.child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Muted))
-                        })
-                        .child(
-                            div()
-                                .flex_none()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .bg(bg)
-                                .border_1()
-                                .border_color(border)
-                                .child(Label::new(badge).size(LabelSize::XSmall).color(Color::Custom(fg))),
-                        )
-                    })
-                    .when_some(deadline_badge, |el, (label, tone, warning)| {
-                        let color = match tone {
-                            task_rows::DeadlineTone::Error => Color::Error,
-                            task_rows::DeadlineTone::Warning => Color::Warning,
-                            task_rows::DeadlineTone::Muted => Color::Muted,
-                        };
-                        let dl_tip = match (warning, task.deadline) {
-                            (Some(warn), Some(dl)) => {
-                                format!("{}: {} · {warn}", strings.deadline, crate::calendar::format_date(dl, strings, cx))
-                            }
-                            (Some(warn), None) => warn.to_owned(),
-                            (None, Some(dl)) => {
-                                format!("{}: {}", strings.deadline, crate::calendar::format_date(dl, strings, cx))
-                            }
-                            (None, None) => strings.deadline.to_owned(),
-                        };
-                        el.when(merge_same_day && !task.reminders.is_empty() && !closed_view, |el| {
-                            el.child(
-                                Icon::new(IconName::AlarmClock)
-                                    .size(IconSize::XSmall)
-                                    .color(if task.constant_reminder { Color::Accent } else { Color::Muted }),
-                            )
-                        })
-                        .when(merge_same_day && task.repeat.is_some(), |el| {
-                            el.child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Accent))
-                        })
-                        .when(merge_same_day && !closed_view, |el| {
-                            el.when_some(
-                                crate::due_picker::short_timezone_label(task.timezone.as_deref(), task.is_floating, strings),
-                                |el, tz| el.child(Label::new(tz).size(LabelSize::XSmall).color(Color::Muted)),
-                            )
-                        })
-                        .child(
-                            h_flex()
-                                .id(SharedString::from(format!("deadline-badge-{id}")))
-                                .flex_none()
-                                .gap_0p5()
-                                .px_1()
-                                .rounded(px(4.))
-                                .items_center()
-                                .tooltip(Tooltip::text(dl_tip))
-                                .when(!closed_view && !read_only, |el| {
-                                    el.cursor_pointer()
-                                        .hover(|s| s.bg(theme.colors().element_hover))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.start_detail(id, "deadline", window, cx);
-                                        }))
-                                })
-                                .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(color))
-                                .child(Label::new(label).size(LabelSize::Small).color(color)),
-                        )
-                    })
-                    // As the original's, a note with text shows a small page at the row's end.
-                    .when(task.kind == fern_core::Kind::Note && !task.notes.trim().is_empty(), |el| {
-                        el.child(Icon::new(IconName::FileText).size(IconSize::XSmall).color(Color::Muted))
-                    })
-                    // And a task with subtasks a small tree + progress count, open or folded.
-                    .when(has_children, |el| {
-                        let (done_subs, total_subs) = self.subtask_progress.get(&id).copied().unwrap_or((0, 0));
-                        el.child(
-                            h_flex()
-                                .gap_0p5()
-                                .child(Icon::new(IconName::ListTree).size(IconSize::XSmall).color(Color::Muted))
-                                .when(total_subs > 0, |row| {
-                                    row.child(
-                                        ui::motion::Counter::new("subtask-progress", format!("{done_subs}/{total_subs}"))
-                                            .size(LabelSize::XSmall)
-                                            .color(Color::Muted),
-                                    )
-                                }),
-                        )
-                    })
-                    .when(self.view == View::Trash, |el| {
-                        el.child(
-                            h_flex()
-                                .id(SharedString::from(format!("trash-actions-{id}")))
-                                .flex_none()
-                                .gap_1()
-                                .opacity(if crate::touch::active() { 1. } else { 0. })
-                                .group_hover(group.clone(), |s| s.opacity(1.))
-                                .child(
-                                    IconButton::new(SharedString::from(format!("restore-button-{id}")), IconName::RotateCcw)
-                                        .size(px(20.))
-                                        .icon_size(IconSize::Small)
-                                        .icon_color(Color::Muted)
-                                        .hover_icon_color(Color::Icon)
-                                        .tooltip(Tooltip::text(strings.restore))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.restore(id, cx);
-                                        })),
-                                )
-                                .child(
-                                    IconButton::new(SharedString::from(format!("purge-button-{id}")), IconName::Trash)
-                                        .size(px(20.))
-                                        .icon_size(IconSize::Small)
-                                        .icon_color(Color::Muted)
-                                        .hover_icon_color(theme.status().error)
-                                        .tooltip(Tooltip::text(strings.delete_forever))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.request_purge_task(id, cx);
-                                        })),
-                                ),
-                        )
-                    }),
+                    .child(row_layout::content(title, metadata)),
             )
             // Keep the menu button inside the row, including in Trash and while editing,
             // but omit it for read-only archived-list tasks (matching the original).
@@ -1523,7 +1465,7 @@ impl TodoView {
                         .right(px(6.))
                         .top_0()
                         .w(px(20.))
-                        .h_full()
+                        .h(px(ROW_HEIGHT))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1640,6 +1582,7 @@ impl TodoView {
                         let icon = list.and_then(|l| l.icon.clone());
                         let completed = list.is_some_and(|l| l.completed_at.is_some());
                         let deadline = list.and_then(|l| l.deadline);
+                        let title = self.view_title(strings, cx);
                         let today = Self::today();
                         desktop_common::window_chrome::macos_window_drag_area(
                             v_flex()
@@ -1685,7 +1628,7 @@ impl TodoView {
                                                                 Label::new(anc_name)
                                                                     .size(LabelSize::XSmall)
                                                                     .color(Color::Muted)
-                                                                    .truncate(),
+                                                                    .truncate_with_tooltip("ancestor"),
                                                             )
                                                             .into_any_element(),
                                                         BreadcrumbSegment::Ellipsis { full_path } => div()
@@ -1730,10 +1673,12 @@ impl TodoView {
                                         .child(
                                             div()
                                                 .min_w_0()
-                                                .truncate()
+                                                .line_height(px(23.))
+                                                .line_clamp(2)
+                                                .text_ellipsis()
                                                 .text_size(px(20.))
                                                 .font_weight(FontWeight::BOLD)
-                                                .child(self.view_title(strings, cx)),
+                                                .child(ui::text_with_overflow_tooltip("project-header-title", title)),
                                         )
                                         .when_some(deadline, |row, dl| {
                                             let (dl_label, overdue) = task_rows::due_label(dl, None, today, strings, cx);
@@ -1873,7 +1818,7 @@ impl TodoView {
             .when(matches!(self.view, View::Completed | View::WontDo), |el| {
                 el.child(self.render_closed_filters(strings, cx))
             })
-            .when(!self.is_read_only_view() && !kanban_view && self.preferences.detailed_input, |el| el.child(self.render_detailed_add(strings, detailed, cx)))
+            .when(!self.is_read_only_view() && !kanban_view && self.preferences.detailed_input, |el| el.child(self.render_detailed_add(strings, detailed, window, cx)))
             .when(!self.is_read_only_view() && !kanban_view && !self.preferences.detailed_input, |el| el.child(
                 // Lined up with the task rows on both edges (`LIST_COLUMN_INSET`) and on the
                 // leading icon / text axes (`GUTTER` = 1 px border + `GUTTER - 1` left padding).
@@ -1881,7 +1826,7 @@ impl TodoView {
                     .when(cfg!(test), |el| el.debug_selector(|| "quick-add-box".to_owned()))
                     .mx(px(LIST_COLUMN_INSET))
                     .mb_2()
-                    .h(px(38. + 30. * detailed))
+                    .min_h(px(38. + 30. * detailed))
                     .flex_none()
                     .gap(px(ROW_ICON_GAP))
                     .pl(px(GUTTER - 1.))
@@ -1894,76 +1839,23 @@ impl TodoView {
                         window.focus(&input_focus, cx);
                     })
                     .child(
-                        div()
+                        h_flex()
                             .flex_none()
+                            .self_start()
+                            .h(px(36.))
                             .when(cfg!(test), |el| el.debug_selector(|| "quick-add-plus".to_owned()))
                             .child(Icon::new(IconName::Plus).rotate(-0.16 * (1. - focused))),
                     )
-                    .child(div().flex_1().min_w_0().debug_selector(|| "quick-add-input".to_owned()).child(self.quick_add.input.clone()))
-                    .children(self.shown_add_due().map(|(date, time)| {
-                        let (label, _) = task_rows::due_label(date, time, Self::today(), strings, cx);
-                        // A picked duration shows its span, as the original's "Today, 22:00 - 23:00".
-                        let label = match self.quick_add.draft.end.filter(|_| self.quick_add.due.is_none()) {
-                            Some((end, end_time)) => crate::due_picker::range_label(date, time, end, end_time, strings, cx),
-                            None => label,
-                        };
-                        let has_repeat = self.quick_add.repeat || self.quick_add.draft.repeat.is_some();
-                        let badge = h_flex()
-                            .flex_none()
-                            .gap_1()
-                            .child(Icon::new(IconName::CalendarDays).size(IconSize::Small).color(Color::Accent))
-                            .when(has_repeat, |el| {
-                                el.child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Accent))
-                            })
-                            .child(Label::new(label).size(LabelSize::Small).color(Color::Accent));
-                        ui::motion::appear("inline-date", badge, -4., 0.)
-                    }))
-                    .when(self.shown_add_due().is_none(), |el| {
-                        el.when_some(self.shown_add_horizon(cx), |el, h| {
-                            el.child(
-                                div()
-                                    .flex_none()
-                                    .px(px(6.))
-                                    .py(px(1.))
-                                    .rounded(px(4.))
-                                    .bg(theme.colors().accent.opacity(0.12))
-                                    .child(
-                                        Label::new(crate::calendar::format_horizon_badge(h, strings))
-                                            .size(LabelSize::XSmall)
-                                            .color(Color::Accent),
-                                    ),
-                            )
-                        })
-                    })
-                    .when(self.shown_add_due().is_none() && (self.quick_add.repeat || self.quick_add.draft.repeat.is_some()), |el| {
-                        el.child(Icon::new(IconName::Repeat).size(IconSize::Small).color(Color::Accent))
-                    })
-                    .when_some(self.shown_add_deadline(), |el, dl| {
-                        let today = Self::today();
-                        let (label, overdue) = task_rows::due_label(dl, None, today, strings, cx);
-                        let conflict = self.shown_add_due().is_some_and(|(d, _)| d > dl)
-                            || self.shown_add_horizon(cx).is_some_and(|h| h.conflicts_with_deadline(dl));
-                        let color = if overdue {
-                            Color::Error
-                        } else if conflict {
-                            Color::Warning
-                        } else {
-                            Color::Muted
-                        };
-                        el.child(
-                            h_flex()
-                                .flex_none()
-                                .gap_1()
-                                .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(color))
-                                .child(Label::new(label).size(LabelSize::Small).color(color)),
-                        )
-                    })
+                    .child(self.render_add_input(strings, cx).flex_1().py(px(6.)))
                     .child(
                         div()
+                            .flex_none()
+                            .self_start()
+                            .mt(px(6.))
                             .relative()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                h_flex().child(self.add_date_button(Placement::BelowCenter, strings, cx)).child(
+                                h_flex().child(self.add_date_button(Placement::BelowCenter, window, strings, cx)).child(
                                 // The original's "▾": priority, list, template and note for the
                                 // next task; its flag takes the chosen priority's color.
                                 IconButton::new("add-options", IconName::ChevronDown)
@@ -1999,13 +1891,10 @@ impl TodoView {
                             .size_0()
                     })
                     .when(rows_empty, |el| {
-                        el.child(
-                            div()
-                                .w_full()
-                                .pt(px(80.))
-                                .flex_none()
-                                .child(self.render_empty_state(strings, theme, px(12.))),
-                        )
+                        // Share spare space with the list below (habits and countdowns
+                        // can still be present). Drop the top padding on short windows.
+                        el.child(div().flex_1().min_h_0().max_h(px(80.)))
+                            .child(div().w_full().flex_none().child(self.render_empty_state(strings, theme, px(12.))))
                     })
                     .child(
                         div()
@@ -2014,11 +1903,7 @@ impl TodoView {
                             .min_h_0()
                             .w_full()
                             .id(("list-viewport", self.list_motion.scope))
-                            .child(
-                                list(self.list_state.clone(), cx.processor(|this, ix, _, cx| this.render_entry(ix, cx)))
-                                    .size_full()
-                                    .pb_4(),
-                            )
+                            .child(self.task_list(cx))
                             .children(self.departing_rows(cx))
                             .child(div().absolute().inset_0().on_scroll_wheel(cx.listener(Self::scroll_task_list)))
                             .child(VerticalScrollbar::for_list("task-list-scroll", self.list_state.clone())),

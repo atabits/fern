@@ -46,7 +46,6 @@ impl TaskDetail {
             ListItem::new(id).height(px(34.)).start_slot(Icon::new(icon).color(Color::Icon)).child(Label::new(label))
         };
         let content = v_flex()
-            .id("task-more-popup-items")
             .when(self.sticky_style.is_some(), |menu| {
                 menu.when(!is_note, |menu| {
                     let label = if task.is_completed() { strings.reopen } else { strings.completed };
@@ -247,7 +246,7 @@ impl TaskDetail {
                 cx,
             ));
         // The original's menu: 178 px wide (wider when a label needs it), a row every 34 px.
-        popover(cx)
+        ui::scrollable_popover("task-more-popup-items", content, max_height, cx)
             .debug_selector(|| "task-more-popup".into())
             .min_w(px(178.))
             .on_mouse_down_out(cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -255,12 +254,6 @@ impl TaskDetail {
                     this.close_popup(cx);
                 }
             }))
-            .map(|el| match max_height {
-                Some(h) => el
-                    .p_0()
-                    .child(v_scroll("sticky-more-scroll-view", content.p_1()).max_h(h).compact()),
-                None => el.child(content),
-            })
             .into_any_element()
     }
 

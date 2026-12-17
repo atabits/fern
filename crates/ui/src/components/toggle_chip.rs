@@ -111,6 +111,7 @@ impl RenderOnce for ToggleChip {
         crate::h_flex()
             .id(self.id)
             .flex_none()
+            .max_w_full()
             .min_h(px(28.))
             .px_2p5()
             .py_1()
@@ -129,7 +130,12 @@ impl RenderOnce for ToggleChip {
             .when_some(self.icon, |el, icon| {
                 el.child(Icon::new(icon).size(IconSize::XSmall).color(icon_color))
             })
-            .child(Label::new(self.label).size(LabelSize::Small).color(text_color))
+            .child(
+                Label::new(self.label)
+                    .size(LabelSize::Small)
+                    .color(text_color)
+                    .truncate_with_tooltip("toggle-chip-label"),
+            )
     }
 }
 

@@ -5,6 +5,7 @@ pub mod lists_panel;
 mod picker_tree;
 pub mod print;
 pub mod project_picker;
+pub mod row_layout;
 pub mod search_modal;
 pub mod tag_dialog;
 pub mod tag_picker;

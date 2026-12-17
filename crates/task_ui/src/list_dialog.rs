@@ -353,7 +353,9 @@ impl ListDialog {
             .size_full()
             .pt(px(70.))
             .pl(px(48.))
+            .pr(px(12.))
             .gap_3()
+            .rounded_r(px(9.))
             .bg(theme.colors().background)
             .child(
                 h_flex()
@@ -363,7 +365,7 @@ impl ListDialog {
                             .icon(self.draft.icon.clone())
                             .size(px(12.)),
                     )
-                    .child(div().text_size(px(9.)).font_weight(FontWeight::MEDIUM).child(ui::LabelText::new(name))),
+                    .child(div().min_w_0().truncate().text_size(px(9.)).font_weight(FontWeight::MEDIUM).child(ui::LabelText::new(name))),
             )
             .child(body)
             .into_any_element()
@@ -371,7 +373,9 @@ impl ListDialog {
 }
 
 impl Render for ListDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let height = Modal::available_height(window).min(px(423.));
+        let compact = height < px(423.);
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
         let open = self.open;
@@ -397,7 +401,7 @@ impl Render for ListDialog {
                         .border_1()
                         .border_color(if on { theme.colors().accent } else { theme.colors().border })
                         .cursor_pointer()
-                        .child(div().flex_1().min_w_0().child(Label::new(text).truncate()))
+                        .child(div().flex_1().min_w_0().child(Label::new(text).truncate_with_tooltip("choice")))
                         .child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(Color::Muted))
                         .on_click(cx.listener(move |this, _, window, cx| this.toggle(which, window, cx))),
                 )
@@ -470,9 +474,9 @@ impl Render for ListDialog {
 
         let row = |label: &'static str, height: f32, content: AnyElement| {
             h_flex()
-                .h(px(height))
+                .min_h(px(if compact { height - 6. } else { height }))
                 .flex_none()
-                .child(div().w(px(120.)).flex_none().child(Label::new(label)))
+                .child(div().w(px(120.)).pr_1().flex_none().line_height(px(18.)).child(Label::new(label)))
                 .child(content)
         };
         let color = self.draft.color.clone();
@@ -545,21 +549,11 @@ impl Render for ListDialog {
             .chain(LIST_COLORS.iter().map(|c| swatch(SharedString::from(format!("list-color-{c}")), Some(*c))))
             .collect();
 
-        let form = v_flex()
-            .w(px(382.))
-            .flex_none()
-            .h_full()
+        let fields = v_flex()
+            .id("list-dialog-fields")
             .px(px(25.))
             .child(
-                div()
-                    .h(px(54.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(if self.editing.is_some() { strings.edit_list } else { strings.add_list })),
-            )
-            .child(
-                h_flex().h(px(54.)).child(
+                h_flex().h(px(if compact { 38. } else { 54. })).flex_none().child(
                     h_flex()
                         .w_full()
                         .h(px(34.))
@@ -584,11 +578,28 @@ impl Render for ListDialog {
             .child(row(strings.parent_project, 54., parent_menu))
             .child(row(strings.list_type, 44., type_menu))
             .child(row(strings.show_in_smart_list, 44., smart_menu))
-            .children(self.error.clone().map(|e| Label::new(e).size(LabelSize::Small).color(Color::Error)))
-            .child(div().flex_1())
+            .children(self.error.clone().map(|e| Label::new(e).size(LabelSize::Small).color(Color::Error)));
+
+        let form = v_flex()
+            .w(px(382.))
+            .flex_none()
+            .h_full()
+            .child(
+                div()
+                    .h(px(if compact { 44. } else { 54. }))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(if self.editing.is_some() { strings.edit_list } else { strings.add_list })),
+            )
+            .child(v_scroll("list-dialog-scroll", fields).flex_1().compact())
             .child(
                 h_flex()
-                    .pb(px(17.))
+                    .flex_none()
+                    .px(px(25.))
+                    .pt(px(6.))
+                    .pb(px(if compact { 10. } else { 17. }))
                     .justify_end()
                     .gap(px(12.))
                     .child(
@@ -613,7 +624,7 @@ impl Render for ListDialog {
             .child(
                 Modal::new("list-dialog")
                     .width(px(742.))
-                    .height(px(423.))
+                    .height(height)
                     .padding(px(0.))
                     .gap(px(0.))
                     .overflow_hidden()
@@ -624,7 +635,7 @@ impl Render for ListDialog {
                             .child(form)
                             .child(div().flex_1().h_full().child(self.render_preview(cx)))
                             .child(
-                                div().absolute().top(px(14.)).right(px(14.)).child(
+                                div().absolute().top(px(if compact { 9. } else { 14. })).right(px(14.)).child(
                                     IconButton::new("list-dialog-x", IconName::X)
                                         .icon_color(Color::Muted)
                                         .tooltip(ui::Tooltip::text(strings.close))

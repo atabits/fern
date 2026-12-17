@@ -334,9 +334,7 @@ pub fn render<V: TagMenuHost>(
             }
         })
     };
-    popover(cx)
-        .min_w(px(196.))
-        .on_mouse_down_out(close)
+    let items = v_flex()
         .child(heading(strings.filter_date))
         .child(closes_side("task-menu-dates", date_row.into_any_element(), cx))
         .when_some(horizon_section, |el, (hdr, row)| {
@@ -429,7 +427,10 @@ pub fn render<V: TagMenuHost>(
                 .on_click(on_click(&act, MenuAction::Delete, cx))
                 .into_any_element(),
             cx,
-        ))
+        ));
+    ui::scrollable_popover("task-context-items", items, None, cx)
+        .min_w(px(196.))
+        .on_mouse_down_out(close)
         .into_any_element()
 }
 

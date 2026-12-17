@@ -6,7 +6,6 @@ use ui::prelude::*;
 use crate::i18n;
 use crate::settings_window;
 use crate::sidebar::{self, Section};
-use crate::title_bar;
 
 use super::AppView;
 
@@ -102,14 +101,10 @@ impl AppView {
             .map(|bus| bus.sidebar_views.clone())
             .unwrap_or_default();
         let visible = sidebar::visible_rail_items(&self.rail_items, self.features, &plugin_views);
-        if visible.is_empty() {
+        let Some(slot) = sidebar::rail_slot_at(&self.rail_scroll, visible.len(), event.event.position.y) else {
             self.cancel_rail_drag(window, cx);
             return;
-        }
-        let top_y = title_bar::sidebar_top_inset(window, cx) + px(sidebar::SECTIONS_TOP_OFFSET);
-        let content_y = event.event.position.y - top_y - self.rail_scroll.offset().y;
-        let slot = ((f32::from(content_y) / sidebar::SLOT_HEIGHT).floor() as isize)
-            .clamp(0, (visible.len() - 1) as isize) as usize;
+        };
         let Some(current) = visible.iter().position(|item| item == &dragged) else {
             self.cancel_rail_drag(window, cx);
             return;

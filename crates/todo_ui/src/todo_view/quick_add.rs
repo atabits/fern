@@ -281,7 +281,10 @@ impl TodoView {
         } else {
             strings.add_task.into()
         };
-        self.quick_add.input.update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+        let compact = (!self.preferences.detailed_input && !matches!(self.view, View::Tag(_))
+            && placeholder.as_ref() != strings.add_task)
+            .then(|| SharedString::new_static(strings.add_task));
+        self.quick_add.input.update(cx, |input, cx| input.set_adaptive_placeholder(placeholder, compact, cx));
     }
 
     /// Adds the typed task, as Enter in the add field or its "Add" button does.
@@ -532,7 +535,7 @@ impl TodoView {
 
     /// The field's calendar button, as in the original: it opens a date picker for the next task,
     /// placed under the button.
-    pub(super) fn add_date_button(&self, placement: Placement, strings: &'static Strings, cx: &mut Context<Self>) -> Div {
+    pub(super) fn add_date_button(&self, placement: Placement, window: &Window, strings: &'static Strings, cx: &mut Context<Self>) -> Div {
         let picked = self.quick_add.draft.date.is_some()
             || self.quick_add.draft.horizon.is_some()
             || self.quick_add.draft.deadline.is_some();
@@ -549,7 +552,7 @@ impl TodoView {
                 cx.notify();
             }));
         div().relative().child(button).when_some(self.quick_add.date_month, |el, month| {
-            el.child(PopoverAttachment::new(placement, self.render_add_date(month, strings, cx)))
+            el.child(PopoverAttachment::new(placement, self.render_add_date(month, window, strings, cx)))
         })
     }
 

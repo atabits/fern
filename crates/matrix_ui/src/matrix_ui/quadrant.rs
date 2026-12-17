@@ -7,10 +7,10 @@ use fern_core::{Id, Kind, List, Task};
 use fern_i18n::{self as i18n, Strings};
 use gpui::{AnyElement, FontWeight};
 use task_ui::drag::DraggedTask;
-use task_ui::lists_panel;
+use task_ui::{lists_panel, row_layout};
 use task_ui::task_rows::{self, GroupBy, SortBy};
 use ui::prelude::*;
-use ui::{EmptyState, Placement, PopoverAttachment, popover};
+use ui::{EmptyState, Placement, PopoverAttachment, scrollable_popover};
 
 use crate::{MatrixView, OpenTask};
 
@@ -369,14 +369,15 @@ impl MatrixView {
         quadrant: usize,
         today: NaiveDate,
         list_name: &impl Fn(Option<Id>) -> SharedString,
+        width: Pixels,
         depth: usize,
         out: &mut Vec<AnyElement>,
         cx: &mut Context<Self>,
     ) {
-        out.push(self.render_task(task, quadrant, today, &list_name(task.list_id), depth, cx));
+        out.push(self.render_task(task, quadrant, today, &list_name(task.list_id), width, depth, cx));
         if !self.show_subtasks && depth < 4 && self.expanded_parents.contains(&(quadrant, task.id)) {
             for child in self.child_subtasks(task.id) {
-                self.push_task_tree(child, quadrant, today, list_name, depth + 1, out, cx);
+                self.push_task_tree(child, quadrant, today, list_name, width, depth + 1, out, cx);
             }
         }
     }
@@ -388,6 +389,7 @@ impl MatrixView {
         quadrant: usize,
         today: NaiveDate,
         list_name: &SharedString,
+        width: Pixels,
         depth: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -447,16 +449,121 @@ impl MatrixView {
         let checklist_progress = task.checklist;
         let has_reminder = !task.reminders.is_empty();
         let dragged = DraggedTask { id, title: task.title.clone().into() };
-        let tags: Vec<AnyElement> =
-            task.tags.iter().map(|tag| Chip::new(tag.clone(), tag_color(tag)).into_any_element()).collect();
+        let title = div()
+            .w_full()
+            .min_w_0()
+            .debug_selector(move || format!("matrix-task-title-{id}"))
+            .when(completed, |el| el.line_through())
+            .child(
+                row_layout::title(
+                    Label::new(task.title.clone()).color(if completed { Color::Muted } else { Color::Default }),
+                ),
+            );
+        let indent = depth as f32 * 22.;
+        let widths = row_layout::label_widths(width - px(56. + indent), !task.tags.is_empty());
+        let metadata = row_layout::metadata()
+            .when(!task.tags.is_empty(), |row| row.child(row_layout::tags(&task.tags, widths.tags, tag_color)))
+            .child(row_layout::project(list_name.clone(), widths.project))
+            .when(has_notes, |el| {
+                el.child(Icon::new(IconName::FileText).size(IconSize::XSmall).color(Color::Muted))
+            })
+            .when(has_location, |el| {
+                el.child(Icon::new(IconName::MapPin).size(IconSize::XSmall).color(Color::Muted))
+            })
+            .when_some(checklist_progress, |el, (done_items, total)| {
+                el.child(
+                    h_flex()
+                        .flex_none()
+                        .gap_0p5()
+                        .child(Icon::new(IconName::ListChecks).size(IconSize::XSmall).color(Color::Muted))
+                        .child(Label::new(format!("{done_items}/{total}")).size(LabelSize::XSmall).color(Color::Muted)),
+                )
+            })
+            .when_some(subtask_progress, |el, (done_subs, total_subs)| {
+                el.child(
+                    h_flex()
+                        .flex_none()
+                        .gap_0p5()
+                        .child(Icon::new(IconName::ListTree).size(IconSize::XSmall).color(Color::Muted))
+                        .child(Label::new(format!("{done_subs}/{total_subs}")).size(LabelSize::XSmall).color(Color::Muted)),
+                )
+            })
+            .when(has_reminder || task.repeat.is_some() || due.is_some(), |row| {
+                let schedule = row_layout::schedule(task, false).when_some(due, |el, (label, overdue)| {
+                    let color = if completed {
+                        Color::Muted
+                    } else if overdue {
+                        match due_tone {
+                            task_rows::DeadlineTone::Warning => Color::Warning,
+                            _ => Color::Error,
+                        }
+                    } else {
+                        Color::Accent
+                    };
+                    let button_id = SharedString::from(format!("matrix-due-toggle-{quadrant}-{id}"));
+                    // The date grouping has exact headings for today and tomorrow only.
+                    // An expanded child may have a different date from its parent.
+                    let header_day = task.due_date.filter(|date| {
+                        depth == 0 && badge_group == GroupBy::Date
+                            && (*date == today || Some(*date) == today.succ_opt())
+                    });
+                    el.child(
+                        row_layout::due_button(button_id, task, label, header_day, color, strings, cx)
+                            .debug_selector(move || format!("matrix-due-toggle-{id}"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Err(err) = this.store.update_preferences(|p| p.countdown_dates = !p.countdown_dates) {
+                                    desktop_common::logging::log_error("matrix_ui", format!("failed to toggle countdown dates: {err:#}"));
+                                } else {
+                                    this.preferences.countdown_dates = !this.preferences.countdown_dates;
+                                    desktop_common::data_version::data_changed_scoped(
+                                        cx.entity_id(),
+                                        desktop_common::data_version::DataScope::TASKS,
+                                        cx,
+                                    );
+                                }
+                                cx.notify();
+                            })),
+                    )
+                });
+                row.child(schedule)
+            })
+            .when_some(horizon_badge, |el, (label, past)| {
+                el.child(row_layout::horizon(label, past, completed || task.is_wont_do(), cx))
+            })
+            .when_some(deadline_badge, |el, badge| {
+                let badge_id = SharedString::from(format!("matrix-dl-{quadrant}-{id}"));
+                el.child(row_layout::deadline(badge_id, task, badge, strings, cx))
+            });
+
+        let marker = if is_note {
+            div()
+                .flex_none()
+                .w(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(IconName::FileText).size(IconSize::Small).color(Color::Muted))
+                .into_any_element()
+        } else {
+            Checkbox::new(SharedString::from(format!("matrix-cb-{quadrant}-{id}")))
+                .toggle_state(completed)
+                .in_progress(task.is_in_progress())
+                .tint(task_rows::priority_color(task.priority, &theme))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_complete(id, cx);
+                }))
+                .into_any_element()
+        };
 
         h_flex()
             .id(SharedString::from(format!("matrix-q{quadrant}-task-{id}")))
             .debug_selector(move || format!("matrix-task-{id}"))
-            .h(px(40.))
+            .min_h(px(40.))
             .flex_none()
             .gap(px(8.))
-            .pl(px(8. + depth as f32 * 22.))
+            .pl(px(8. + indent))
             .pr_2()
             .rounded(px(6.))
             .cursor_pointer()
@@ -491,6 +598,8 @@ impl MatrixView {
                     div()
                         .id(SharedString::from(format!("matrix-expand-q{quadrant}-{id}")))
                         .flex_none()
+                        .self_start()
+                        .mt(px(10.))
                         .w(px(16.))
                         .h(px(16.))
                         .flex()
@@ -512,208 +621,21 @@ impl MatrixView {
                         ),
                 )
             })
-            .child(if is_note {
-                div()
-                    .flex_none()
-                    .w(px(16.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Icon::new(IconName::FileText).size(IconSize::Small).color(Color::Muted))
-                    .into_any_element()
-            } else {
-                Checkbox::new(SharedString::from(format!("matrix-cb-{quadrant}-{id}")))
-                    .toggle_state(completed)
-                    .in_progress(task.is_in_progress())
-                    .tint(task_rows::priority_color(task.priority, &theme))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_complete(id, cx);
-                    }))
-                    .into_any_element()
-            })
+            .child(h_flex().flex_none().self_start().h(px(36.)).child(marker))
             .child(
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .h_full()
-                    .gap(px(6.))
+                    .self_stretch()
                     .border_b_1()
                     .border_color(theme.colors().border_variant)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(108.))
-                            .debug_selector(move || format!("matrix-task-title-{id}"))
-                            .when(completed, |el| el.line_through())
-                            .child(
-                                Label::new(task.title.clone())
-                                    .color(if completed { Color::Muted } else { Color::Default })
-                                    .truncate(),
-                            ),
-                    )
-                    .when(!tags.is_empty(), |el| {
-                        el.child(
-                            h_flex()
-                                .min_w_0()
-                                .flex_shrink(1.)
-                                .max_w(px(136.))
-                                .overflow_hidden()
-                                .gap_1()
-                                .children(tags),
-                        )
-                    })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_shrink(1.)
-                            .max_w(px(108.))
-                            .child(
-                                Label::new(list_name.clone())
-                                    .size(LabelSize::Small)
-                                    .color(Color::Muted)
-                                    .truncate(),
-                            ),
-                    )
-                    .when(has_notes, |el| {
-                        el.child(Icon::new(IconName::FileText).size(IconSize::XSmall).color(Color::Muted))
-                    })
-                    .when(has_location, |el| {
-                        el.child(Icon::new(IconName::MapPin).size(IconSize::XSmall).color(Color::Muted))
-                    })
-                    .when_some(checklist_progress, |el, (done_items, total)| {
-                        el.child(
-                            h_flex()
-                                .flex_none()
-                                .gap_0p5()
-                                .child(Icon::new(IconName::ListChecks).size(IconSize::XSmall).color(Color::Muted))
-                                .child(Label::new(format!("{done_items}/{total}")).size(LabelSize::XSmall).color(Color::Muted)),
-                        )
-                    })
-                    .when_some(subtask_progress, |el, (done_subs, total_subs)| {
-                        el.child(
-                            h_flex()
-                                .flex_none()
-                                .gap_0p5()
-                                .child(Icon::new(IconName::ListTree).size(IconSize::XSmall).color(Color::Muted))
-                                .child(Label::new(format!("{done_subs}/{total_subs}")).size(LabelSize::XSmall).color(Color::Muted)),
-                        )
-                    })
-                    .when(has_reminder, |el| {
-                        el.child(
-                            Icon::new(IconName::AlarmClock)
-                                .size(IconSize::XSmall)
-                                .color(if task.constant_reminder { Color::Accent } else { Color::Muted }),
-                        )
-                    })
-                    .when(task.repeat.is_some(), |el| {
-                        el.child(Icon::new(IconName::Repeat).size(IconSize::XSmall).color(Color::Accent))
-                    })
-                    .when_some(due, |el, (label, overdue)| {
-                        let due_tip = match (countdown_dates, task.due_date) {
-                            (true, Some(d)) => format!("{} · {}", desktop_common::calendar::format_date(d, strings, cx), strings.show_countdown_mode),
-                            _ => strings.show_countdown_mode.to_owned(),
-                        };
-                        el.child(
-                            div()
-                                .id(SharedString::from(format!("matrix-due-toggle-{quadrant}-{id}")))
-                                .debug_selector(move || format!("matrix-due-toggle-{id}"))
-                                .min_w_0()
-                                .flex_shrink(1.)
-                                .max_w(px(148.))
-                                .px_1()
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.colors().element_hover))
-                                .tooltip(Tooltip::text(due_tip))
-                                .child(
-                                    Label::new(label)
-                                        .size(LabelSize::Small)
-                                        .color(if completed {
-                                            Color::Muted
-                                        } else if overdue {
-                                            match due_tone {
-                                                task_rows::DeadlineTone::Warning => Color::Warning,
-                                                _ => Color::Error,
-                                            }
-                                        } else {
-                                            Color::Accent
-                                        })
-                                        .truncate(),
-                                )
-                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if let Err(err) = this.store.update_preferences(|p| p.countdown_dates = !p.countdown_dates) {
-                                        desktop_common::logging::log_error("matrix_ui", format!("failed to toggle countdown dates: {err:#}"));
-                                    } else {
-                                        this.preferences.countdown_dates = !this.preferences.countdown_dates;
-                                        desktop_common::data_version::data_changed_scoped(
-                                            cx.entity_id(),
-                                            desktop_common::data_version::DataScope::TASKS,
-                                            cx,
-                                        );
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when_some(horizon_badge, |el, (badge, past)| {
-                        let (fg, bg, border) =
-                            task_rows::horizon_badge_style(past, completed || task.is_wont_do(), &theme);
-                        el.child(
-                            div()
-                                .flex_none()
-                                .px(px(5.))
-                                .py(px(0.5))
-                                .rounded(px(4.))
-                                .bg(bg)
-                                .border_1()
-                                .border_color(border)
-                                .child(Label::new(badge).size(LabelSize::XSmall).color(Color::Custom(fg))),
-                        )
-                    })
-                    .when_some(deadline_badge, |el, (label, tone, warning)| {
-                        let color = match tone {
-                            task_rows::DeadlineTone::Error => Color::Error,
-                            task_rows::DeadlineTone::Warning => Color::Warning,
-                            task_rows::DeadlineTone::Muted => Color::Muted,
-                        };
-                        let dl_tip = match (warning, task.deadline) {
-                            (Some(warn), Some(dl)) => {
-                                format!(
-                                    "{}: {} · {warn}",
-                                    strings.deadline,
-                                    desktop_common::calendar::format_date(dl, strings, cx)
-                                )
-                            }
-                            (Some(warn), None) => warn.to_owned(),
-                            (None, Some(dl)) => {
-                                format!(
-                                    "{}: {}",
-                                    strings.deadline,
-                                    desktop_common::calendar::format_date(dl, strings, cx)
-                                )
-                            }
-                            (None, None) => strings.deadline.to_owned(),
-                        };
-                        el.child(
-                            h_flex()
-                                .id(SharedString::from(format!("matrix-dl-{quadrant}-{id}")))
-                                .flex_none()
-                                .gap_0p5()
-                                .items_center()
-                                .tooltip(Tooltip::text(dl_tip))
-                                .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(color))
-                                .child(Label::new(label).size(LabelSize::Small).color(color)),
-                        )
-                    }),
+                    .child(row_layout::content(title, metadata)),
             )
             .into_any_element()
     }
 
-    pub(super) fn render_quadrant(&self, quadrant: usize, today: NaiveDate, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_quadrant(&self, quadrant: usize, today: NaiveDate, size: gpui::Size<Pixels>, cx: &mut Context<Self>) -> AnyElement {
+        let width = size.width;
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
         let color = Self::quadrant_color(quadrant, &theme);
@@ -756,7 +678,7 @@ impl MatrixView {
             }
             if !collapsed {
                 for task in tasks {
-                    self.push_task_tree(task, quadrant, today, &list_name, 0, &mut content, cx);
+                    self.push_task_tree(task, quadrant, today, &list_name, width, 0, &mut content, cx);
                 }
             }
         }
@@ -795,7 +717,7 @@ impl MatrixView {
             );
             if !collapsed {
                 for task in &cache.completed {
-                    self.push_task_tree(task, quadrant, today, &list_name, 0, &mut content, cx);
+                    self.push_task_tree(task, quadrant, today, &list_name, width, 0, &mut content, cx);
                 }
             }
         }
@@ -805,10 +727,7 @@ impl MatrixView {
 
         v_flex()
             .id(SharedString::from(format!("quadrant-{numeral}")))
-            .flex_1()
-            .min_w_0()
-            .min_h(px(140.))
-            .h_full()
+            .size_full()
             .px(px(14.))
             .py_2()
             .gap_1()
@@ -900,22 +819,23 @@ impl MatrixView {
                                     })),
                             )
                             .when(self.menu == Some(quadrant), |el| {
+                                let items = v_flex()
+                                    .child(
+                                        ListItem::new("quadrant-edit")
+                                            .start_slot(Icon::new(IconName::Pencil).color(Color::Icon))
+                                            .child(Label::new(strings.edit))
+                                            .on_click(cx.listener(move |this, _, _, cx| this.start_edit(quadrant, cx))),
+                                    )
+                                    .children(self.render_view_rows(quadrant, cx));
                                 el.child(PopoverAttachment::new(
                                     Placement::BelowRight,
-                                    popover(cx)
+                                    scrollable_popover("quadrant-view-menu", items, None, cx)
                                         .min_w(px(230.))
                                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                                             this.menu = None;
                                             this.menu_row = None;
                                             cx.notify();
                                         }))
-                                        .child(
-                                            ListItem::new("quadrant-edit")
-                                                .start_slot(Icon::new(IconName::Pencil).color(Color::Icon))
-                                                .child(Label::new(strings.edit))
-                                                .on_click(cx.listener(move |this, _, _, cx| this.start_edit(quadrant, cx))),
-                                        )
-                                        .children(self.render_view_rows(quadrant, cx))
                                         .into_any_element(),
                                 ))
                             }),
@@ -949,11 +869,13 @@ impl MatrixView {
                         }))
                         .when(empty && self.adding.as_ref().is_none_or(|(q, _)| *q != quadrant), |el| {
                             el.child(
-                                EmptyState::new(IconName::Inbox, strings.no_tasks).action(
-                                    SharedString::from(format!("matrix-empty-add-{quadrant}")),
-                                    strings.add_task,
-                                    cx.listener(move |this, _, window, cx| this.start_add(quadrant, window, cx)),
-                                ),
+                                EmptyState::new(IconName::Inbox, strings.no_tasks)
+                                    .when(size.height < px(200.), EmptyState::compact)
+                                    .action(
+                                        SharedString::from(format!("matrix-empty-add-{quadrant}")),
+                                        strings.add_task,
+                                        cx.listener(move |this, _, window, cx| this.start_add(quadrant, window, cx)),
+                                    ),
                             )
                         })
                         .children(content),

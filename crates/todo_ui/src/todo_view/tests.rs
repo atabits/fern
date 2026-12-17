@@ -137,6 +137,42 @@ fn long_quick_add_keeps_the_caret_inside_both_input_layouts(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn quick_add_date_picker_actions_stay_inside_short_windows(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    cx.update(|cx| {
+        theme::init(cx);
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store, window, cx));
+    let month = crate::calendar::month_start(TodoView::today());
+    cx.simulate_resize(gpui::size(px(900.), px(400.)));
+    for (duration, selector) in [(false, "add-date-ok"), (true, "add-range-ok")] {
+        cx.update(|_, cx| view.update(cx, |view, cx| {
+            view.quick_add.date_month = Some(month);
+            view.quick_add.draft.date = Some(TodoView::today());
+            if duration {
+                let mut range = crate::due_picker::DueDraft { month, ..Default::default() };
+                range.start_duration(Local::now().naive_local(), view.preferences.task_defaults.duration);
+                range.range_field = Some(crate::due_picker::RangeField::EndDate);
+                view.quick_add.range = Some(range);
+            }
+            cx.notify();
+        }));
+        cx.run_until_parked();
+        let ok = cx.debug_bounds(selector).expect("picker has an OK button");
+        assert!(ok.top() >= px(8.) && ok.bottom() <= px(392.), "{selector}: {ok:?}");
+        assert!(ok.size.height >= px(28.));
+        cx.simulate_click(ok.center(), Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let add = &view.read(cx).quick_add;
+            assert!(add.date_month.is_none() && add.range.is_none());
+            assert!(add.draft.date.is_some());
+        });
+    }
+}
+
+#[gpui::test]
 fn long_inline_title_stays_inside_its_column_and_saves_in_full(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     let title = "Long task title 日本語 🧑‍💻 ".repeat(80).trim().to_owned();
@@ -5174,16 +5210,26 @@ fn all_view_preserves_readable_title_width_with_dense_metadata(cx: &mut gpui::Te
 
     let row_sel: &'static str = format!("task-row-{}", task.id).leak();
     let title_sel: &'static str = format!("task-title-field-{}", task.id).leak();
-    let row = cx.debug_bounds(row_sel).expect("task row rendered in All view");
-    let title = cx.debug_bounds(title_sel).expect("task title field rendered in All view");
-    assert!(
-        title.size.width >= px(100.),
-        "dense metadata in All view must not crush task title: title={title:?}, row={row:?}"
-    );
-    assert!(
-        title.left() >= row.left() && title.right() <= row.right(),
-        "task title must stay within row bounds: title={title:?}, row={row:?}"
-    );
+    let due_sel: &'static str = format!("task-due-{}", task.id).leak();
+    for width in [1200., 900.] {
+        cx.simulate_resize(gpui::size(px(width), px(700.)));
+        cx.run_until_parked();
+        let row = cx.debug_bounds(row_sel).expect("task row rendered in All view");
+        let title = cx.debug_bounds(title_sel).expect("task title field rendered in All view");
+        let due = cx.debug_bounds(due_sel).expect("due toggle rendered in All view");
+        assert!(title.size.width >= px(100.), "dense badges must not crush the title: {title:?}, {row:?}");
+        assert!(title.left() >= row.left() && title.right() <= row.right());
+        assert!(due.size.width >= px(80.), "the date should remain readable: {due:?}, {row:?}");
+        assert!(due.right() <= row.right() && due.bottom() <= row.bottom());
+        if width == 900. {
+            assert!(due.top() >= title.bottom(), "the date should move below the title: {due:?}, {title:?}");
+        }
+    }
+
+    let due = cx.debug_bounds(due_sel).unwrap();
+    cx.simulate_click(due.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(store.preferences().unwrap().countdown_dates);
 }
 
 #[gpui::test]

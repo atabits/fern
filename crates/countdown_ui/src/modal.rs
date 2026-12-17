@@ -667,68 +667,8 @@ impl CountdownView {
         let show_age = draft.show_age;
         let presets = (open == Some(DraftRow::Presets)).then(|| self.render_presets_popover(kind, cx));
 
-        Modal::new("countdown-modal")
-            .width(px(464.))
-            .padding(px(16.))
-            .gap(px(8.))
-            .child(
-                h_flex()
-                    .child(
-                        div().flex_1().child(
-                            Label::new(if draft.editing.is_some() {
-                                strings.countdown_edit
-                            } else {
-                                strings.countdown_new
-                            })
-                            .weight(FontWeight::BOLD),
-                        ),
-                    )
-                    .child(
-                        IconButton::new("countdown-x", IconName::X)
-                            .icon_color(Color::Muted)
-                            .tooltip(Tooltip::text(strings.close))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_draft(Some(window), cx);
-                            })),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().w(LABEL_WIDTH).flex_none().child(icon))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .h(px(32.))
-                            .pl_3()
-                            .pr_1()
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(theme.colors().border)
-                            .child(div().flex_1().child(draft.name.clone()))
-                            // The original's bookmark: ready-made entries to start from, for the
-                            // kinds that have them.
-                            .when(!fern_core::countdown::presets(kind).is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .relative()
-                                        .child(
-                                            IconButton::new("countdown-presets", IconName::Bookmark)
-                                                .icon_color(Color::Muted)
-                                                .tooltip(Tooltip::text(strings.templates))
-                                                .on_click(self.draft_listener(cx, |d| {
-                                                    d.open = if d.open == Some(DraftRow::Presets) {
-                                                        None
-                                                    } else {
-                                                        Some(DraftRow::Presets)
-                                                    };
-                                                })),
-                                        )
-                                        .children(presets),
-                                )
-                            }),
-                    ),
-            )
+        let fields = v_flex()
+            .gap_2()
             .child(date_row)
             .child(reminder_row)
             .child(repeat_row)
@@ -760,7 +700,7 @@ impl CountdownView {
                                         .clone()
                                         .unwrap_or_else(|| strings.countdown_choose_image.to_owned()),
                                 )
-                                .truncate()
+                                .truncate_with_tooltip("countdown-background-name")
                                 .color(if draft.background.is_some() {
                                     Color::Default
                                 } else {
@@ -794,9 +734,77 @@ impl CountdownView {
                         .child(Label::new(strings.countdown_show_age))
                         .on_click(self.draft_listener(cx, |d| d.show_age = !d.show_age)),
                 )
-            })
+            });
+
+        Modal::new("countdown-modal")
+            .width(px(464.))
+            .max_height(px(640.))
+            .padding(px(16.))
+            .gap(px(8.))
             .child(
                 h_flex()
+                    .flex_none()
+                    .child(
+                        div().flex_1().child(
+                            Label::new(if draft.editing.is_some() {
+                                strings.countdown_edit
+                            } else {
+                                strings.countdown_new
+                            })
+                            .weight(FontWeight::BOLD),
+                        ),
+                    )
+                    .child(
+                        IconButton::new("countdown-x", IconName::X)
+                            .icon_color(Color::Muted)
+                            .tooltip(Tooltip::text(strings.close))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_draft(Some(window), cx);
+                            })),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .child(div().w(LABEL_WIDTH).flex_none().child(icon))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .h(px(32.))
+                            .pl_3()
+                            .pr_1()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(theme.colors().border)
+                            .child(div().flex_1().min_w_0().child(draft.name.clone()))
+                            // The original's bookmark: ready-made entries to start from, for the
+                            // kinds that have them.
+                            .when(!fern_core::countdown::presets(kind).is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .relative()
+                                        .child(
+                                            IconButton::new("countdown-presets", IconName::Bookmark)
+                                                .icon_color(Color::Muted)
+                                                .tooltip(Tooltip::text(strings.templates))
+                                                .on_click(self.draft_listener(cx, |d| {
+                                                    d.open = if d.open == Some(DraftRow::Presets) {
+                                                        None
+                                                    } else {
+                                                        Some(DraftRow::Presets)
+                                                    };
+                                                })),
+                                        )
+                                        .children(presets),
+                                )
+                            }),
+                    ),
+            )
+            .scrollable_body(fields)
+            .child(
+                h_flex()
+                    .flex_none()
                     .pt_2()
                     .gap(px(10.))
                     .justify_end()

@@ -558,7 +558,10 @@ impl SummaryView {
             crate::markdown_toolbar::ToolbarAction::Attach => {}
         });
         crate::markdown_toolbar::render("summary-tool", self.heading_menu, false, cx, on_action)
-            .h(px(36.))
+            .min_h(px(36.))
+            .flex_none()
+            .flex_wrap()
+            .py_1()
             .px_2()
             .border_b_1()
             .border_color(colors.border_variant)
@@ -758,6 +761,7 @@ impl Render for SummaryView {
         let editor = self.editor.clone().filter(|_| self.editing);
         let body = v_flex()
             .id("summary-report")
+            .min_w_0()
             .px_4()
             .py_3()
             .gap_1()
@@ -817,14 +821,24 @@ impl Render for SummaryView {
             })
             .children(report.groups.iter().filter(|_| editor.is_none() && !has_manual_edits).map(|(title, lines)| {
                 v_flex()
+                    .flex_none()
+                    .min_w_0()
                     .pt_1()
                     .child(div().pb_1().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).child(title.clone()))
                     .children(lines.iter().map(|line| {
                         h_flex()
+                            .items_start()
+                            .min_w_0()
                             .gap_2()
                             .pl_1()
-                            .child(div().size(px(5.)).rounded_full().bg(colors.accent))
-                            .child(Label::new(line.clone()))
+                            .child(div().flex_none().mt(px(8.)).size(px(5.)).rounded_full().bg(colors.accent))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(LabelSize::Default.pixels())
+                                    .child(line.clone()),
+                            )
                     }))
             }));
 

@@ -325,7 +325,11 @@ pub fn render(
             .selected_color(gpui::transparent_black())
             .toggle_state(&view == active)
             .start_slot(ui::motion::reflow("fold-icon", fold_revision, icon))
-            .child(ui::motion::reflow("fold-label", fold_revision, Label::new(label).color(colors.list_text).truncate()))
+            .child(ui::motion::reflow(
+                "fold-label",
+                fold_revision,
+                Label::new(label).color(colors.list_text).truncate_with_tooltip("sidebar-label"),
+            ))
             .end_slot(
                 h_flex()
                     .flex_none()

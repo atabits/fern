@@ -150,12 +150,14 @@ impl Mode {
 pub struct TextInput {
     focus_handle: FocusHandle,
     mode: Mode,
+    max_visible_lines: Option<usize>,
     content: SharedString,
     /// Title-only rich editing: display labels, but expose lossless Markdown to storage.
     title_document: Option<fern_core::title_links::TitleDocument>,
     /// A display-only projection enabled specifically for task notes.
     live_markdown: bool,
     placeholder: SharedString,
+    compact_placeholder: Option<SharedString>,
     text_color: Option<gpui::Hsla>,
     placeholder_color: Option<gpui::Hsla>,
     caret_color: Option<gpui::Hsla>,
@@ -193,10 +195,12 @@ impl TextInput {
         Self {
             focus_handle: cx.focus_handle(),
             mode,
+            max_visible_lines: None,
             content: "".into(),
             title_document: None,
             live_markdown: false,
             placeholder: placeholder.into(),
+            compact_placeholder: None,
             text_color: None,
             placeholder_color: None,
             caret_color: None,
@@ -240,6 +244,12 @@ impl TextInput {
 
     pub fn with_title_links(mut self) -> Self {
         self.title_document = Some(fern_core::title_links::TitleDocument::new(&self.content));
+        self
+    }
+
+    /// Limit a wrapped editor's height without truncating its text or hiding the caret.
+    pub fn with_max_visible_lines(mut self, lines: usize) -> Self {
+        self.max_visible_lines = Some(lines.max(1));
         self
     }
 
@@ -451,7 +461,18 @@ impl TextInput {
     }
 
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.set_adaptive_placeholder(placeholder, None, cx);
+    }
+
+    /// Use the shorter hint only when the full single-line placeholder cannot fit.
+    pub fn set_adaptive_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        compact: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
         self.placeholder = placeholder.into();
+        self.compact_placeholder = compact;
         cx.notify();
     }
 

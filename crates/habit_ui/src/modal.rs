@@ -574,52 +574,8 @@ impl HabitView {
 
         let can_save = !edit.name.read(cx).text().trim().is_empty();
 
-        Modal::new("habit-modal")
-            .width(px(470.))
-            .max_height(px(640.))
-            .child(
-                h_flex()
-                    .justify_between()
-                    .child(Label::new(title_text).size(LabelSize::Large).weight(FontWeight::SEMIBOLD))
-                    .child(
-                        IconButton::new("habit-edit-close", IconName::X)
-                            .tooltip(Tooltip::text(strings.close))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_edit_modal(Some(window), cx);
-                            })),
-                    ),
-            )
-            // Name + Icon picker trigger
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .relative()
-                            .child(
-                                div()
-                                    .id("habit-edit-icon")
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let restore = this.edit_input_focused(|e| {
-                                            e.icon_picker.is_some() && e.icon_text.focus_handle(cx).is_focused(window)
-                                        });
-                                        this.update_edit_and_restore_name(restore, window, cx, |e| {
-                                            e.icon_picker = if e.icon_picker.is_some() { None } else { Some(0) };
-                                        });
-                                    }))
-                                    .child(avatar(&preview, px(36.), cx)),
-                            )
-                            .when_some(edit.icon_picker, |el, tab| {
-                                el.child(PopoverAttachment::new(
-                                    Placement::BelowLeft,
-                                    self.render_icon_picker(edit, tab, cx),
-                                ))
-                            }),
-                    )
-                    .child(field(edit.name.clone().into_any_element())),
-            )
+        let fields = v_flex()
+            .gap_3()
             // Frequency
             .child(row(
                 strings.habit_frequency,
@@ -823,10 +779,61 @@ impl HabitView {
                         this.update_edit(cx, |e| e.record_enable = !e.record_enable);
                     },
                 )),
+            );
+
+        Modal::new("habit-modal")
+            .width(px(470.))
+            .max_height(px(640.))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .justify_between()
+                    .child(Label::new(title_text).size(LabelSize::Large).weight(FontWeight::SEMIBOLD))
+                    .child(
+                        IconButton::new("habit-edit-close", IconName::X)
+                            .tooltip(Tooltip::text(strings.close))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_edit_modal(Some(window), cx);
+                            })),
+                    ),
             )
+            // Name + Icon picker trigger
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                div()
+                                    .id("habit-edit-icon")
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let restore = this.edit_input_focused(|e| {
+                                            e.icon_picker.is_some() && e.icon_text.focus_handle(cx).is_focused(window)
+                                        });
+                                        this.update_edit_and_restore_name(restore, window, cx, |e| {
+                                            e.icon_picker = if e.icon_picker.is_some() { None } else { Some(0) };
+                                        });
+                                    }))
+                                    .child(avatar(&preview, px(36.), cx)),
+                            )
+                            .when_some(edit.icon_picker, |el, tab| {
+                                el.child(PopoverAttachment::new(
+                                    Placement::BelowLeft,
+                                    self.render_icon_picker(edit, tab, cx),
+                                ))
+                            }),
+                    )
+                    .child(field(edit.name.clone().into_any_element())),
+            )
+            .scrollable_body(fields)
             // Footer buttons
             .child(
                 h_flex()
+                    .flex_none()
                     .justify_end()
                     .gap_2()
                     .pt_2()

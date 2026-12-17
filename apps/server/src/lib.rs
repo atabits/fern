@@ -21,7 +21,8 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context as _, Result, bail};
 use fern_core::attachment::MAX_ATTACHMENT_BYTES;
 use fern_core::sync::{
-    MAX_FILE_KEY_BYTES, MIN_SYNC_PROTOCOL_VERSION, SYNC_PROTOCOL_VERSION, encode_file_key,
+    DEFAULT_SYNC_BATCH_BYTES, MAX_FILE_KEY_BYTES, MAX_SYNC_RESPONSE_BYTES,
+    MIN_SYNC_PROTOCOL_VERSION, SYNC_PROTOCOL_VERSION, encode_file_key,
     extract_plaintext_file_name, file_key,
 };
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
@@ -185,6 +186,10 @@ impl Server {
     /// One sync: stores the device's changes (the later change of a row wins) and returns the
     /// other devices' changes after `since`.
     pub fn sync(&mut self, request: &Value) -> Result<Value> {
+        self.sync_with_limits(request, DEFAULT_SYNC_BATCH_BYTES, MAX_SYNC_RESPONSE_BYTES)
+    }
+
+    fn sync_with_limits(&mut self, request: &Value, page_bytes: usize, max_bytes: usize) -> Result<Value> {
         if !request.is_object() {
             return Err(client_err("sync request must be a JSON object"));
         }
@@ -230,6 +235,10 @@ impl Server {
             _ => return Err(client_err("changes must be a list")),
         };
 
+        // Pagination is opt-in. Older clients without `limit` expect one complete
+        // response. Reserve enough space for both arrays and the v3 envelope.
+        let paginated = client_proto >= 3 && limit.is_some();
+        let mut used_bytes = 256usize;
         let mut superseded: Vec<Value> = Vec::new();
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
@@ -279,12 +288,19 @@ impl Server {
                             Some(text) => serde_json::from_str(&text)?,
                             None => Value::Null,
                         };
-                        superseded.push(json!({
+                        let conflict = json!({
                             "entity": entity,
                             "key": key,
                             "at": stored_at,
                             "row": prev_row,
-                        }));
+                        });
+                        if paginated {
+                            used_bytes += serde_json::to_vec(&conflict)?.len() + 1;
+                            if used_bytes > max_bytes {
+                                return Err(client_err("sync conflicts exceed the response limit"));
+                            }
+                        }
+                        superseded.push(conflict);
                     }
                 }
                 // A new sequence number, so that devices that saw the old change get this one.
@@ -292,64 +308,54 @@ impl Server {
                 insert_change.execute(params![entity, key, at, row, device, stored_file_key])?;
             }
         }
-        tx.commit()?;
-
-        let max_position: i64 = self
-            .conn
-            .prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM changes")?
-            .query_row([], |r| r.get(0))?;
-        let mut raw_rows: Vec<(i64, String, String, i64, Option<String>)> = if let Some(lim) = limit {
-            let mut stmt = self.conn.prepare_cached(
-                "SELECT seq, entity, key, at, row FROM changes WHERE seq > ?1 AND device != ?2 ORDER BY seq LIMIT ?3",
-            )?;
-            let fetch = (lim as i64).saturating_add(1);
-            stmt.query_map(params![since, device, fetch], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                ))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-        } else {
-            let mut stmt = self.conn.prepare_cached(
+        // Read inside the same transaction. An unrepresentable first row or
+        // conflict must roll back a push instead of discarding the old version.
+        let mut position = since;
+        let mut outgoing = Vec::new();
+        let mut has_more = false;
+        {
+            let mut stmt = tx.prepare_cached(
                 "SELECT seq, entity, key, at, row FROM changes WHERE seq > ?1 AND device != ?2 ORDER BY seq",
             )?;
-            stmt.query_map(params![since, device], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                ))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?
-        };
-
-        let has_more = limit.is_some_and(|lim| raw_rows.len() > lim);
-        if let Some(lim) = limit
-            && raw_rows.len() > lim
-        {
-            raw_rows.truncate(lim);
-        }
-        let position = if has_more {
-            raw_rows.last().map(|r| r.0).unwrap_or(since)
-        } else {
-            max_position
-        };
-        let outgoing = raw_rows
-            .into_iter()
-            .map(|(_seq, entity, key, at, row)| {
-                let row = match row {
+            let mut rows = stmt.query(params![since, device])?;
+            while let Some(record) = rows.next()? {
+                if limit.is_some_and(|count| outgoing.len() >= count) {
+                    has_more = true;
+                    break;
+                }
+                let row = match record.get::<_, Option<String>>(4)? {
                     Some(text) => serde_json::from_str(&text)?,
                     None => Value::Null,
                 };
-                Ok(json!({ "entity": entity, "key": key, "at": at, "row": row }))
-            })
-            .collect::<Result<Vec<_>>>()?;
+                let change = json!({
+                    "entity": record.get::<_, String>(1)?,
+                    "key": record.get::<_, String>(2)?,
+                    "at": record.get::<_, i64>(3)?,
+                    "row": row,
+                });
+                if paginated {
+                    // Include JSON escaping, ciphertext and separators. One large
+                    // row can exceed the target page size up to the transport cap.
+                    let next_bytes = used_bytes + serde_json::to_vec(&change)?.len() + 1;
+                    if !outgoing.is_empty() && next_bytes > page_bytes {
+                        has_more = true;
+                        break;
+                    }
+                    if next_bytes > max_bytes {
+                        return Err(client_err("a sync row exceeds the response limit"));
+                    }
+                    used_bytes = next_bytes;
+                }
+                position = record.get(0)?;
+                outgoing.push(change);
+            }
+        }
+        if !has_more {
+            // Advance past our own writes, which are excluded from the result.
+            position = tx.prepare_cached("SELECT COALESCE(MAX(seq), 0) FROM changes")?
+                .query_row([], |r| r.get(0))?;
+        }
+        tx.commit()?;
 
         let mut resp = serde_json::Map::new();
         resp.insert("protocol".into(), json!(SYNC_PROTOCOL_VERSION));

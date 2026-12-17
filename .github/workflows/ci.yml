@@ -110,6 +110,33 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
+  contracts:
+    name: Workspace boundaries and plugin SDK
+    needs: changes
+    if: needs.changes.outputs.run_rust == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - name: Check workspace boundaries
+        run: python3 script/check-architecture
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: sdk/fern-sdk/package-lock.json
+      - name: Check plugin declarations and build the example
+        working-directory: sdk/fern-sdk
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm run build:example
+
   wasm-check:
     name: WASM shared crates check
     needs: changes

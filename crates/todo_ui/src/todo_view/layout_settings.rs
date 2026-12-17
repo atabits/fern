@@ -21,7 +21,7 @@ impl TodoView {
     }
 
     /// Reads a per-view boolean flag from an already-loaded settings snapshot.
-    fn view_flag_from(settings: &HashMap<String, String>, name: &str, view_key: &str, default: bool) -> bool {
+    pub(super) fn view_flag_from(settings: &HashMap<String, String>, name: &str, view_key: &str, default: bool) -> bool {
         let key = format!("{name}:{view_key}");
         settings.get(&key).map_or(default, |v| v == "1")
     }

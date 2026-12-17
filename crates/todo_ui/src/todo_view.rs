@@ -80,6 +80,7 @@ mod panel_dnd;
 mod panel_dnd_moves;
 mod quick_add;
 mod quick_add_popovers;
+mod reload;
 mod timeline;
 mod today_widgets;
 #[cfg(all(test, debug_assertions))]
@@ -292,6 +293,9 @@ pub struct TodoView {
     selection_anchor: Option<Id>,
     batch_menu: Option<BatchMenu>,
     error: Option<String>,
+    load_error: Option<String>,
+    loaded_view: Option<View>,
+    pending_reload: Option<gpui::Task<()>>,
     pending_complete: HashSet<Id>,
     kanban: KanbanState,
     timeline: TimelineState,
@@ -354,8 +358,8 @@ impl TodoView {
 
         // A change made in a sticky note or another view shows here without re-broadcasting DataVersion.
         cx.observe_global::<crate::data_version::DataVersion>(|this, cx| {
-            if this.refresh.on_data_version(cx.entity_id(), cx) {
-                this.reload_inner(false, false, cx);
+            if this.refresh.observe_pending(cx.entity_id(), cx) {
+                this.reload_external(cx);
             }
         })
         .detach();
@@ -518,6 +522,9 @@ impl TodoView {
             selection_anchor: None,
             batch_menu: None,
             error: None,
+            load_error: None,
+            loaded_view: None,
+            pending_reload: None,
             pending_complete: HashSet::new(),
             kanban: KanbanState {
                 enabled: false,
@@ -739,335 +746,6 @@ impl TodoView {
         self.summary.update(cx, |summary, cx| summary.set_active(summary_active, cx));
     }
 
-    pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
-        if self.refresh.set_active(active, cx) {
-            self.reload_inner(false, false, cx);
-        } else {
-            self.sync_subview_active(cx);
-        }
-    }
-
-    pub fn reload_external(&mut self, cx: &mut Context<Self>) {
-        self.reload_inner(false, false, cx);
-    }
-
-    pub fn sync_external(&mut self, cx: &mut Context<Self>) {
-        if self.refresh.mark_dirty_or_reload() {
-            self.reload_external(cx);
-        }
-    }
-
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.reload_inner(false, true, cx);
-    }
-
-    pub(super) fn reload_inner(&mut self, mut switched: bool, notify_notes: bool, cx: &mut Context<Self>) {
-        self.refresh.mark_clean(cx);
-        let prev_selected_in_view = !switched
-            && self.selected.is_some_and(|id| {
-                self.tasks.iter().any(|t| t.id == id) || self.completing.contains_key(&id)
-            });
-        let prev_card_in_view = !switched
-            && self.card.is_some_and(|id| {
-                self.tasks.iter().any(|t| t.id == id) || self.completing.contains_key(&id)
-            });
-        let prev_visible_ids = if prev_selected_in_view && self.uses_list_detail_panel() {
-            self.visible_task_ids(i18n::t(cx), cx)
-        } else {
-            Vec::new()
-        };
-        // Sticky notes show data mutations, not view navigation.
-        if notify_notes {
-            crate::data_version::data_changed_scoped(
-                cx.entity_id(),
-                crate::data_version::DataScope::TASKS | crate::data_version::DataScope::LISTS,
-                cx,
-            );
-        }
-        self.preferences = self.store.preferences().unwrap_or_default();
-        self.sync_detail_inset(cx);
-        // Loaded once: the views, counts and filters below are all selections of it.
-        let all_tasks = self.store.tasks().unwrap_or_default();
-        // Removing the current filter's tag can hide the row while the menu stays open.
-        if let Some((cached, _, _)) = &mut self.overlays.context_menu
-            && let Some(task) = all_tasks.iter().find(|task| task.id == cached.id)
-        {
-            cached.tags.clone_from(&task.tags);
-        }
-        let today = Self::today();
-        let week_start = self.preferences.week_start;
-        if let Some(lists) = self.check(self.store.lists()) {
-            self.lists = lists;
-            self.refresh_list_colors();
-            self.refresh_archived_list_ids();
-        }
-        let filters = self.check(self.store.filters());
-        let hidden_for_suggestions = {
-            let list_tree = fern_core::ListTree::build(&self.lists);
-            if let Some(filters) = filters {
-                self.filters = filters
-                    .into_iter()
-                    .map(|filter| {
-                        let count = all_tasks
-                            .iter()
-                            .filter(|t| filter.matches_with_lists(t, today, week_start, Some(&list_tree)))
-                            .count();
-                        (filter, count)
-                    })
-                    .collect();
-                if let View::Filter(id) = self.view
-                    && !self.filters.iter().any(|(filter, _)| filter.id == id)
-                {
-                    self.view = View::Inbox;
-                    switched = true;
-                }
-            }
-            // The current list may have been deleted.
-            if let View::List(id) = self.view
-                && !self.lists.iter().any(|l| l.id == id)
-            {
-                self.view = View::Inbox;
-                switched = true;
-            }
-            if switched {
-                self.active_inline_project = None;
-            } else if let Some(active_sub) = self.active_inline_project {
-                let valid = self.preferences.show_subprojects_in_list
-                    && matches!(self.view, View::List(root_id)
-                        if active_sub != root_id
-                            && !list_tree.is_effectively_archived(root_id)
-                            && list_tree.active_descendants(root_id).iter().any(|d| d.id == active_sub));
-                if !valid {
-                    self.active_inline_project = None;
-                }
-            }
-            (self.suggestions_open.is_some() && self.view == View::Today)
-                .then(|| list_tree.effectively_hidden_ids())
-        };
-        self.sync_subview_active(cx);
-        self.sync_input_placeholder(cx);
-        self.completing.retain(|id, pending| {
-            pending.view == self.view && !cx.reduce_motion()
-                && all_tasks.iter().any(|task| {
-                    task.id == *id && !task.is_deleted() && !task.is_wont_do()
-                        && task.list_id == pending.before.list_id
-                        && match &pending.undo {
-                            crate::undo::UndoAction::Reopen { .. } => task.is_completed(),
-                            crate::undo::UndoAction::ReopenRepeat { copy, .. } => all_tasks.iter()
-                                .any(|copy_task| copy_task.id == *copy && copy_task.is_completed() && !copy_task.is_deleted()),
-                            _ => false,
-                        }
-                })
-        });
-        self.busy_days = all_tasks
-            .iter()
-            .filter(|t| !t.is_closed() && !t.is_deleted())
-            .filter_map(|t| t.due_date)
-            .collect();
-
-        let view_key = self.view_key();
-        let mut setting_keys = Self::view_setting_keys(&view_key);
-        let timeline_scale_key = format!("timeline_scale:{view_key}");
-        setting_keys.push(timeline_scale_key.clone());
-        let mut key_refs: Vec<&str> = setting_keys.iter().map(String::as_str).collect();
-        key_refs.extend_from_slice(&[
-            "kanban:column_size",
-            "kanban:column_color",
-            "kanban:quick_add",
-            "timeline_secondary_tz",
-            "timeline_color_by",
-            "timeline_show_weekends",
-            "collapsed_folders",
-            "collapsed_tags",
-            "tags_collapsed",
-        ]);
-        let settings = self
-            .store
-            .settings_batch(&key_refs, &["kanban:section_color:"])
-            .unwrap_or_default();
-
-        self.reload_view_settings_from(&settings);
-        self.kanban.column_size = match settings.get("kanban:column_size").map(String::as_str) {
-            Some("s") => 0,
-            Some("l") => 2,
-            _ => 1,
-        };
-        self.kanban.column_color = settings.get("kanban:column_color").is_some_and(|v| v == "1");
-        self.kanban.quick_add = settings.get("kanban:quick_add").is_some_and(|v| v == "1");
-        self.timeline.secondary_tz = settings
-            .get("timeline_secondary_tz")
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty() && crate::calendar::is_valid_timezone(s));
-        self.timeline.color_by = settings
-            .get("timeline_color_by")
-            .and_then(|c| ColorBy::from_code(c))
-            .unwrap_or(ColorBy::List);
-        self.timeline.show_weekends = settings.get("timeline_show_weekends").map(String::as_str) != Some("0");
-        self.timeline.scale = settings
-            .get(&timeline_scale_key)
-            .and_then(|s| s.parse().ok())
-            .filter(|s| *s < 3)
-            .unwrap_or(0);
-        self.all_sections = self.store.all_list_sections().unwrap_or_default();
-        self.project_progress = self.store.all_subtree_project_progress().unwrap_or_default();
-        self.sections = match self.section_owner() {
-            Some(list) => self.all_sections.get(&list).cloned().unwrap_or_default(),
-            None => Vec::new(),
-        };
-        self.kanban.section_colors = self
-            .sections
-            .iter()
-            .filter_map(|s| {
-                settings
-                    .get(&format!("kanban:section_color:{}", s.id))
-                    .filter(|c| !c.is_empty())
-                    .map(|c| (s.id, c.clone()))
-            })
-            .collect();
-        self.folders = self.store.list_folders().unwrap_or_default();
-        self.collapsed_folders = settings
-            .get("collapsed_folders")
-            .map(String::as_str)
-            .unwrap_or("")
-            .split(',')
-            .filter_map(|id| Id::parse_str(id).ok())
-            .collect();
-        self.collapsed_tags = settings
-            .get("collapsed_tags")
-            .map(String::as_str)
-            .unwrap_or("")
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        self.tags_collapsed = settings.get("tags_collapsed").is_some_and(|v| v == "1");
-        if let Some(hidden) = hidden_for_suggestions {
-            let visible_tasks: Vec<Task> = all_tasks
-                .iter()
-                .filter(|t| t.list_id.is_none_or(|id| !hidden.contains(&id)))
-                .cloned()
-                .collect();
-            self.cached_suggestions = fern_core::suggest::suggestions(&visible_tasks, today);
-        }
-        if let Some(edit) = self.overlays.filter_edit.as_mut() {
-            edit.all_tasks = all_tasks.clone();
-        }
-        if self.quick_add.templates_open {
-            self.cached_templates = self.store.templates().unwrap_or_default();
-        }
-        let completed = std::mem::take(&mut self.completion_changed);
-        if let Some(counts) = self.check(self.store.counts_from(&all_tasks, today)) {
-            if !cx.reduce_motion() {
-                use desktop_common::celebration::{Milestone, celebrate};
-                let has_today = all_tasks.iter().any(|t| {
-                    !t.is_deleted() && t.completed_at.and_then(|ts| Local.timestamp_millis_opt(ts).single())
-                        .is_some_and(|at| at.date_naive() == today)
-                });
-                if completed && self.counts.today > 0 && counts.today == 0 {
-                    celebrate(Milestone::Today, cx);
-                } else if completed && has_today && self.completed_day != Some(today) {
-                    celebrate(Milestone::FirstTask, cx);
-                }
-                self.completed_day = has_today.then_some(today);
-            }
-            self.counts = counts;
-        }
-        let show_completed = matches!(self.view, View::Today | View::Tomorrow | View::Next7Days)
-            && self.show_completed;
-        if let Some(tasks) = self.check(self.store.tasks_in_from_with_today_completed(all_tasks, &self.view, today, show_completed)) {
-            self.tasks = tasks;
-        }
-        self.refresh_subtask_progress();
-        if let Some(tags) = self.check(self.store.tags()) {
-            self.tags = tags;
-            self.refresh_tag_colors();
-        }
-        self.reload_today_habits(cx);
-        self.reload_today_countdowns();
-        self.panel_dnd.lists_index_dirty = true;
-        self.invalidate_rows();
-        let lists = self.active_lists();
-        if switched {
-            self.reset_view_transients(cx);
-            self.list_state = Self::new_list_state();
-            self.list_entries.clear();
-            self.list_entry_ctx.clear();
-            self.list_rows = Rc::new(Vec::new());
-            self.synced_list_key = None;
-            let selected = self.default_task_for_view(cx);
-            self.selected = selected.as_ref().map(|t| t.id);
-            self.detail.update(cx, |detail, cx| {
-                detail.set_lists(lists);
-                detail.show(selected, cx);
-            });
-        } else {
-            self.multi_selected.retain(|id| self.tasks.iter().any(|t| t.id == *id));
-            if self.multi_selected.len() <= 1 {
-                self.multi_selected.clear();
-                self.batch_menu = None;
-            }
-            // Keep completed tasks open after they leave a view like Today, as well as tasks
-            // explicitly opened from outside the view (such as a subtask from the detail panel).
-            // When an open task leaves the current view (e.g. rescheduled to another day or moved
-            // to another list), advance selection to a visible neighbor or clear the detail panel.
-            let prev_selected = self.selected;
-            let keep_selected = prev_selected
-                .and_then(|id| self.store.task(id).ok().flatten())
-                .filter(|task| {
-                    let in_view = self.tasks.iter().any(|t| t.id == task.id)
-                        || self.completing.contains_key(&task.id);
-                    task.is_deleted() == (self.view == View::Trash)
-                        && (in_view
-                            || !prev_selected_in_view
-                            || (task.is_completed()
-                                && !task.is_wont_do()
-                                && !self.advance_on_filter_completion()
-                                && !matches!(self.view, View::Completed)))
-                });
-            let selected = match keep_selected {
-                Some(task) => Some(task),
-                None => prev_selected.and_then(|left_id| {
-                    self.fallback_selection_after_leave(left_id, &prev_visible_ids, cx)
-                }),
-            };
-            self.selected = selected.as_ref().map(|t| t.id);
-            if self.selected != prev_selected {
-                self.selection_anchor = self.selected;
-            }
-            if let Some(card_id) = self.card {
-                let card_in_view = self.tasks.iter().any(|t| t.id == card_id)
-                    || self.completing.contains_key(&card_id);
-                let card_task = self
-                    .store
-                    .task(card_id)
-                    .ok()
-                    .flatten()
-                    .filter(|task| {
-                        task.is_deleted() == (self.view == View::Trash)
-                            && (card_in_view
-                                || !prev_card_in_view
-                                || (task.is_completed()
-                                    && !task.is_wont_do()
-                                    && !matches!(self.view, View::Completed)))
-                    });
-                if let Some(card_task) = card_task {
-                    let card_lists = lists.clone();
-                    self.card_detail.update(cx, |detail, cx| {
-                        detail.set_lists(card_lists);
-                        detail.refresh(Some(card_task), cx);
-                    });
-                } else {
-                    self.close_card(cx);
-                }
-            }
-            self.detail.update(cx, |detail, cx| {
-                detail.set_lists(lists);
-                detail.refresh(selected, cx);
-            });
-        }
-        self.sync_kanban_column_state(cx);
-        cx.notify();
-    }
-
     pub(super) fn refresh_list_colors(&mut self) {
         self.list_colors = self
             .lists
@@ -1151,7 +829,11 @@ impl TodoView {
 
     /// The settings key of the current view's sort and grouping: each list keeps its own.
     fn view_key(&self) -> String {
-        match &self.view {
+        Self::key_for_view(&self.view)
+    }
+
+    fn key_for_view(view: &View) -> String {
+        match view {
             View::List(id) => format!("list:{id}"),
             View::Tag(tag) => format!("tag:{tag}"),
             other => format!("{other:?}").to_lowercase(),
@@ -1317,6 +999,14 @@ impl Render for TodoView {
             ui::motion::offset(list.opacity(0.52 + 0.48 * t), dir * (1. - t) * 11., 0.).into_any_element()
         } else {
             list.into_any_element()
+        };
+        let list = if let Some(error) = &self.load_error {
+            v_flex().flex_1().min_w_0().h_full()
+                .child(desktop_common::task_snapshot::retry_banner(error, Self::reload_external, cx))
+                .when(self.loaded_view.as_ref() == Some(&self.view), |el| el.child(list))
+                .into_any_element()
+        } else {
+            list
         };
         let detail_open = !popup_details && (!(timeline_view || kanban_only)
             || (self.selected.is_some() && !self.is_multi_selecting()) || self.list_activity.is_some());

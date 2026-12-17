@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use fern_core::{Id, List, ListTree};
-use gpui::{AnyElement, App, MouseButton, Pixels, SharedString, Styled, Window, div, px};
+use gpui::{AnyElement, App, Pixels, SharedString, Styled, div, px};
 use ui::{ProjectRing, prelude::*};
 
 use crate::lists_panel::parse_color;
@@ -16,7 +16,6 @@ use crate::lists_panel::parse_color;
 pub const MAX_PICKER_INDENT_DEPTH: usize = 6;
 /// Horizontal indentation step per tree depth level in pickers.
 pub const PICKER_INDENT_STEP: f32 = 12.0;
-const CHEVRON_SLOT_W: f32 = 16.0;
 
 /// One active project entry in flattened tree order for dropdowns and popovers.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,7 +112,7 @@ pub fn project_option_label(
 }
 
 /// Callback invoked when a parent project's collapse chevron is clicked.
-pub type ToggleCollapseFn = Box<dyn Fn(&mut Window, &mut App)>;
+pub use crate::picker_tree::ToggleCollapseFn;
 
 /// Collapsible tree project row content for interactive project pickers.
 #[allow(clippy::too_many_arguments)]
@@ -126,7 +125,6 @@ pub fn project_option_tree_label(
     on_toggle: Option<ToggleCollapseFn>,
     cx: &App,
 ) -> AnyElement {
-    let colors = cx.theme().colors();
     let color = if selected { Color::Accent } else { Color::Default };
     let text: SharedString = if show_path_on_filter && opt.depth > 0 {
         opt.path.clone().into()
@@ -136,8 +134,7 @@ pub fn project_option_tree_label(
     let indent = if show_path_on_filter { px(0.) } else { indent_px(opt.depth) };
     let badge = if show_path_on_filter { None } else { depth_badge(opt.depth) };
     let show_chevron_gutter = any_nested && !show_path_on_filter;
-    let fold_id = SharedString::from(format!("project-picker-fold-{}", opt.id));
-    let fold_selector = fold_id.to_string();
+
     h_flex()
         .min_w_0()
         .flex_1()
@@ -145,42 +142,13 @@ pub fn project_option_tree_label(
         .gap_1p5()
         .pl(indent)
         .when(show_chevron_gutter, |el| {
-            el.child(if opt.has_children {
-                if let Some(toggle) = on_toggle {
-                    div()
-                        .id(fold_id.clone())
-                        .debug_selector(move || fold_selector)
-                        .group(fold_id.clone())
-                        .flex_none()
-                        .size(px(CHEVRON_SLOT_W))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(colors.element_hover))
-                        .child(
-                            Icon::new(if collapsed {
-                                IconName::ChevronRight
-                            } else {
-                                IconName::ChevronDown
-                            })
-                            .size(IconSize::XSmall)
-                            .color(Color::Muted)
-                            .group_hover_color(fold_id, colors.text),
-                        )
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            toggle(window, cx);
-                        })
-                        .into_any_element()
-                } else {
-                    div().flex_none().size(px(CHEVRON_SLOT_W)).into_any_element()
-                }
-            } else {
-                div().flex_none().size(px(CHEVRON_SLOT_W)).into_any_element()
-            })
+            el.child(crate::picker_tree::fold_control(
+                format!("project-picker-fold-{}", opt.id),
+                opt.has_children,
+                collapsed,
+                on_toggle,
+                cx,
+            ))
         })
         .child(project_option_icon(opt, px(13.), cx))
         .when_some(badge, |el, b| {

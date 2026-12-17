@@ -1204,20 +1204,22 @@ impl TaskDetail {
             && desktop_common::plugin_bus::PluginHooksGlobal::global(cx)
                 .is_some_and(|h| h.is_active())
         {
-            if self.pending_complete == Some(task.id) {
+            if self.pending_complete.is_some() {
                 return;
             }
             let task_id = task.id;
             self.pending_complete = Some(task_id);
             let weak = cx.weak_entity();
-            desktop_common::plugin_bus::run_before_task_complete_hook(
+            desktop_common::plugin_bus::run_checked_completion_hook(
+                self.session.store.clone(),
                 &task,
                 cx,
                 move |allowed, cx| {
                     let _ = weak.update(cx, |this, cx| {
-                        if this.pending_complete == Some(task_id) {
-                            this.pending_complete = None;
+                        if this.pending_complete != Some(task_id) {
+                            return;
                         }
+                        this.pending_complete = None;
                         if allowed {
                             this.finish_toggle_completed(task_id, true, cx);
                         }

@@ -171,7 +171,7 @@ impl HorizonsView {
                 return;
             }
             let weak = cx.weak_entity();
-            desktop_common::plugin_bus::run_before_task_complete_hook(&task, cx, move |allowed, cx| {
+            desktop_common::plugin_bus::run_checked_completion_hook(self.store.clone(), &task, cx, move |allowed, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     this.pending_complete.remove(&id);
                     if !allowed {

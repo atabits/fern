@@ -26,10 +26,32 @@ pub(super) struct AddDraft {
 }
 
 
+impl AddDraft {
+    fn options(&self, active_inline_project: Option<Id>) -> fern_core::quick_add::QuickAddOptions<'_> {
+        fern_core::quick_add::QuickAddOptions {
+            priority: self.priority,
+            list: self.list,
+            note: self.note,
+            tags: &self.tags,
+            date: self.date,
+            time: self.time,
+            reminders: self.reminders.as_deref(),
+            repeat: self.repeat.as_ref(),
+            end: self.end,
+            horizon: self.horizon,
+            deadline: self.deadline,
+            active_inline_project,
+        }
+    }
+}
+
+struct ColumnInput {
+    input: Entity<TextInput>,
+    target: DropTarget,
+    close_after_save: bool,
+}
+
 impl TodoView {
-    /// Creates a task from the quick-add line: due date, time, tags, priority and list come from
-    /// the text ("tomorrow 6pm #home !1 ^work"); anything missing comes from the current view —
-    /// a due date in Today/Tomorrow, the tag in a tag view, the list in a list view.
     /// A task from a template, placed like a typed one: in the current list, tag or day.
     pub(super) fn add_from_template(&mut self, template: Id, cx: &mut Context<Self>) {
         self.quick_add.templates_open = false;
@@ -132,18 +154,37 @@ impl TodoView {
         list: Option<Option<Id>>,
         cx: &mut Context<Self>,
     ) {
+        self.try_add_quick_with(text, date, priority, list, cx);
+    }
+
+    /// The caller can keep a failed system-wide entry open without changing
+    /// the original `add_quick_with` API used by other hosts.
+    pub fn try_add_quick_with(
+        &mut self,
+        text: &str,
+        date: Option<NaiveDate>,
+        priority: Option<Priority>,
+        list: Option<Option<Id>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.refresh.is_dirty() {
-            self.preferences = self.store.preferences().unwrap_or_default();
-            if let Some(lists) = self.check(self.store.lists()) {
-                self.lists = lists;
-                self.refresh_list_colors();
-                self.refresh_archived_list_ids();
-                self.panel_dnd.lists_index_dirty = true;
-            }
+            let context = self.store.read_snapshot(|s| Ok((s.preferences()?, s.lists()?)));
+            let Some((preferences, lists)) = self.check(context) else {
+                cx.notify();
+                return false;
+            };
+            self.preferences = preferences;
+            self.lists = lists;
+            self.refresh_list_colors();
+            self.refresh_archived_list_ids();
+            self.panel_dnd.lists_index_dirty = true;
         }
         let draft = AddDraft { date, priority, list, ..Default::default() };
         let result = self.add_task_as(text, &View::All, &draft, cx);
-        self.check(result);
+        if self.check(result).is_none() {
+            cx.notify();
+            return false;
+        }
         if self.refresh.is_active() {
             self.reload(cx);
         } else {
@@ -154,6 +195,7 @@ impl TodoView {
             );
             let _ = self.refresh.mark_dirty_or_reload();
         }
+        true
     }
 
     pub fn add_quick(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -180,6 +222,7 @@ impl TodoView {
         self.quick_add.attachment_error = (!errors.is_empty()).then(|| errors.join("\n"));
     }
 
+    #[cfg(debug_assertions)]
     pub(super) fn add_task(&mut self, input: &str, cx: &App) -> Option<Task> {
         let result = self.add_task_as(input, &self.view, &self.quick_add.draft, cx);
         let task = self.check(result)?;
@@ -188,265 +231,13 @@ impl TodoView {
         Some(task)
     }
 
-    /// Computes the structured [`fern_core::TaskDraft`] and `top` flag corresponding to `input`
-    /// typed in `view` with `draft`'s picker selections (used by `beforeTaskCreate` plugin hooks).
-    #[allow(clippy::too_many_arguments)]
-    fn build_hook_task_draft(
-        input: &str,
-        view: &View,
-        active_inline_project: Option<Id>,
-        draft: &AddDraft,
-        lists: &[fern_core::List],
-        preferences: &fern_core::Preferences,
-        today: NaiveDate,
-        horizons_enabled: bool,
-    ) -> (fern_core::TaskDraft, bool) {
-        let list_names = fern_core::quick_add::list_match_candidates(lists);
-        let parsed = fern_core::parse_quick_add_with_horizons(
-            input,
-            today,
-            &list_names,
-            preferences.recognition,
-            horizons_enabled,
-        );
-        let title = if parsed.title.is_empty() { input.trim() } else { parsed.title.as_str() };
-        let view_due = match view {
-            View::Today | View::Next7Days => Some(today),
-            View::Tomorrow => Some(today + Duration::days(1)),
-            View::Day(day) => Some(*day),
-            _ => None,
-        };
-        let defaults = &preferences.task_defaults;
-        let from_picker = parsed.due_date.is_none() && draft.date.is_some();
-        let due_time = if from_picker { draft.time } else { parsed.due_time };
-        let explicit_due = parsed.due_date.or(draft.date).or(view_due);
-        let horizon = if explicit_due.is_none() {
-            parsed.horizon.or(draft.horizon)
-        } else {
-            None
-        };
-        let due_date = explicit_due.or_else(|| {
-            if horizon.is_some() {
-                None
-            } else {
-                defaults.date.map(|d| d.date(today))
-            }
-        });
-        let (end_date, end_time) = if due_date.is_some() && from_picker {
-            match draft.end {
-                Some((d, t)) => (Some(d), t),
-                None => (None, None),
-            }
-        } else {
-            (None, None)
-        };
-        let deadline = parsed.deadline.or(draft.deadline);
-        let reminders = if due_date.is_some() || deadline.is_some() {
-            match draft.reminders.as_ref().filter(|_| from_picker) {
-                Some(reminders) => reminders.clone(),
-                None => defaults.reminders_for(due_time.is_some()).to_vec(),
-            }
-        } else {
-            Vec::new()
-        };
-        let mut tags = parsed.tags;
-        if let Some(tag) = &defaults.tag
-            && !tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase())
-        {
-            tags.push(tag.clone());
-        }
-        if let View::Tag(tag) = view
-            && !tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase())
-        {
-            tags.push(tag.clone());
-        }
-        for tag in &draft.tags {
-            if !tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase()) {
-                tags.push(tag.clone());
-            }
-        }
-        let repeat = parsed
-            .repeat
-            .or_else(|| draft.repeat.clone().filter(|_| draft.date.is_some()));
-        let draft_priority = draft.priority.filter(|p| *p != fern_core::Priority::None);
-        let priority = parsed
-            .priority
-            .or(draft_priority)
-            .or((defaults.priority != fern_core::Priority::None).then_some(defaults.priority))
-            .unwrap_or(fern_core::Priority::None);
-        let parsed_list = parsed
-            .list
-            .as_deref()
-            .and_then(|name| fern_core::quick_add::resolve_list_id(name, lists));
-        let view_list = match view {
-            View::List(id) => Some(active_inline_project.unwrap_or(*id)),
-            _ => None,
-        };
-        let default_list = match view {
-            View::Inbox | View::List(_) => None,
-            _ => preferences.default_list,
-        };
-        let list_id = parsed_list
-            .map(Some)
-            .or(draft.list)
-            .or(view_list.map(Some))
-            .or(default_list.map(Some))
-            .flatten();
-        let note_list = list_id
-            .is_some_and(|id| lists.iter().any(|l| l.id == id && l.kind == fern_core::Kind::Note));
-        let kind = if draft.note || note_list {
-            fern_core::Kind::Note
-        } else {
-            fern_core::Kind::Task
-        };
-        (
-            fern_core::TaskDraft {
-                title: title.to_owned(),
-                list_id,
-                kind,
-                priority,
-                due_date,
-                due_time,
-                deadline,
-                end_date,
-                end_time,
-                repeat,
-                reminders,
-                tags,
-                horizon,
-                ..Default::default()
-            },
-            !defaults.add_to_bottom,
-        )
-    }
-
     /// Adds a task from the add field's text as if typed in `view` with `draft`'s choices.
     pub(super) fn add_task_as(&self, input: &str, view: &View, draft: &AddDraft, cx: &App) -> anyhow::Result<Task> {
-        self.add_task_as_with(input, view, draft, crate::calendar::horizons_enabled(cx))
-    }
-
-    fn add_task_as_with(
-        &self,
-        input: &str,
-        view: &View,
-        draft: &AddDraft,
-        horizons_enabled: bool,
-    ) -> anyhow::Result<Task> {
-        let today = Self::today();
-        let list_names = fern_core::quick_add::list_match_candidates(&self.lists);
-        let parsed = fern_core::parse_quick_add_with_horizons(
-            input,
-            today,
-            &list_names,
-            self.preferences.recognition,
-            horizons_enabled,
+        let (fields, top) = draft.options(self.active_inline_project).resolve(
+            input, view, &self.lists, &self.preferences, Self::today(),
+            self.preferences.features.horizons && crate::calendar::horizons_enabled(cx),
         );
-        let title = if parsed.title.is_empty() { input.trim() } else { parsed.title.as_str() };
-        let task = self.store.add_task_at(title, !self.preferences.task_defaults.add_to_bottom)?;
-
-        let view_due = match view {
-            View::Today | View::Next7Days => Some(today),
-            View::Tomorrow => Some(today + Duration::days(1)),
-            View::Day(day) => Some(*day),
-            _ => None,
-        };
-        // Settings → More → Task Default fills in what neither the text nor the view gives.
-        let defaults = &self.preferences.task_defaults;
-        // The date picker's time and reminders go with its date, not with a typed one.
-        let from_picker = parsed.due_date.is_none() && draft.date.is_some();
-        let due_time = if from_picker { draft.time } else { parsed.due_time };
-        let explicit_due = parsed.due_date.or(draft.date).or(view_due);
-        let chosen_horizon = if explicit_due.is_none() {
-            parsed.horizon.or(draft.horizon)
-        } else {
-            None
-        };
-        let resolved_due = explicit_due.or_else(|| {
-            if chosen_horizon.is_some() {
-                None
-            } else {
-                defaults.date.map(|d| d.date(today))
-            }
-        });
-        if let Some(date) = resolved_due {
-            self.store.set_due(task.id, Some(date), due_time)?;
-            if from_picker && draft.end.is_some() {
-                self.store.set_due_end(task.id, draft.end)?;
-            }
-            match draft.reminders.as_ref().filter(|_| from_picker) {
-                Some(reminders) => self.store.set_reminders(task.id, reminders)?,
-                None => {
-                    let reminders = defaults.reminders_for(due_time.is_some());
-                    if !reminders.is_empty() {
-                        self.store.set_reminders(task.id, reminders)?;
-                    }
-                }
-            }
-        } else if let Some(horizon) = chosen_horizon {
-            self.store.set_horizon(task.id, Some(horizon))?;
-        }
-        if let Some(deadline) = parsed.deadline.or(draft.deadline) {
-            self.store.set_deadline(task.id, Some(deadline))?;
-            if resolved_due.is_none() && !defaults.all_day_reminders.is_empty() {
-                self.store.set_reminders(task.id, &defaults.all_day_reminders)?;
-            }
-        }
-
-        let mut tags = parsed.tags;
-        if let Some(tag) = &defaults.tag
-            && !tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase())
-        {
-            tags.push(tag.clone());
-        }
-        if let View::Tag(tag) = view
-            && !tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase())
-        {
-            tags.push(tag.clone());
-        }
-        for tag in &draft.tags {
-            if !tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase()) {
-                tags.push(tag.clone());
-            }
-        }
-        if !tags.is_empty() {
-            self.store.set_tags(task.id, &tags)?;
-        }
-        if let Some(repeat) = parsed.repeat.or_else(|| draft.repeat.clone().filter(|_| draft.date.is_some())) {
-            self.store.set_repeat(task.id, Some(repeat), today)?;
-        }
-        let draft_priority = draft.priority.filter(|p| *p != fern_core::Priority::None);
-        if let Some(priority) = parsed
-            .priority
-            .or(draft_priority)
-            .or((defaults.priority != fern_core::Priority::None).then_some(defaults.priority))
-        {
-            self.store.set_priority(task.id, priority)?;
-        }
-
-        let parsed_list = parsed
-            .list
-            .as_deref()
-            .and_then(|name| fern_core::quick_add::resolve_list_id(name, &self.lists));
-        let view_list = match view {
-            View::List(id) => Some(self.active_inline_project.unwrap_or(*id)),
-            _ => None,
-        };
-        // Outside the Inbox and lists, new tasks go to the default list from the Settings.
-        let default_list = match view {
-            View::Inbox | View::List(_) => None,
-            _ => self.preferences.default_list,
-        };
-        // The "▾" menu's list goes before the view's and the default one.
-        let draft_list = draft.list;
-        if let Some(Some(list)) = parsed_list.map(Some).or(draft_list).or(view_list.map(Some)).or(default_list.map(Some)) {
-            self.store.set_list(task.id, Some(list))?;
-        }
-        // In a note list (the original's List Type), new entries are notes.
-        let note_list = self.store.task(task.id)?.and_then(|t| t.list_id).is_some_and(|id| self.lists.iter().any(|l| l.id == id && l.kind == fern_core::Kind::Note));
-        if draft.note || note_list {
-            self.store.set_kind(task.id, fern_core::Kind::Note)?;
-        }
-        Ok(task)
+        self.store.create_task(fields, top)
     }
 
     /// Highlights what quick add recognizes in the field and shows the recognized date or horizon.
@@ -458,7 +249,7 @@ impl TodoView {
             Self::today(),
             &list_names,
             self.preferences.recognition,
-            crate::calendar::horizons_enabled(cx),
+            self.preferences.features.horizons && crate::calendar::horizons_enabled(cx),
         );
         let spans = parsed.spans.clone();
         self.quick_add.input.update(cx, |input, cx| input.set_highlights(spans, cx));
@@ -500,6 +291,74 @@ impl TodoView {
         }
         self.set_add_side(None, window, cx);
         self.quick_add.menu_open = false;
+        self.submit_input(text, None, Some(window), cx);
+    }
+
+    pub(super) fn submit_column_task(
+        &mut self,
+        text: &str,
+        input: Entity<TextInput>,
+        target: DropTarget,
+        close_after_save: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if text.trim().is_empty() {
+            if close_after_save {
+                self.kanban.column_add = None;
+                cx.notify();
+            }
+            return;
+        }
+        let column = ColumnInput { input, target, close_after_save };
+        self.submit_input(text, Some(column), None, cx);
+    }
+
+    fn create_input_task(
+        &self,
+        fields: fern_core::TaskDraft,
+        top: bool,
+        parent: Option<Id>,
+        column: Option<&ColumnInput>,
+    ) -> anyhow::Result<Task> {
+        let Some(column) = column else {
+            return self.store.create_task_with_parent(fields, top, parent);
+        };
+        let target = column.target.clone();
+        self.store.create_task_with_setup(fields, top, |store, id| {
+            Self::apply_column_to(store, id, target)?;
+            if let Some(parent) = parent {
+                store.set_parent(id, Some(parent))?;
+            }
+            Ok(())
+        })
+    }
+
+    fn finish_input(&mut self, column: Option<&ColumnInput>) {
+        if let Some(column) = column {
+            if column.close_after_save && self.kanban.column_add.as_ref()
+                .is_some_and(|(_, _, input)| input == &column.input)
+            {
+                self.kanban.column_add = None;
+            }
+        } else {
+            self.quick_add.due = None;
+            self.quick_add.deadline = None;
+            self.quick_add.horizon = None;
+            self.quick_add.draft = AddDraft::default();
+        }
+    }
+
+    fn submit_input(
+        &mut self,
+        text: &str,
+        column: Option<ColumnInput>,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let input = column.as_ref().map_or_else(|| self.quick_add.input.clone(), |c| c.input.clone());
+        // A column has an independent text field. Do not consume pending files
+        // or date-picker choices from a different, hidden Quick Add draft.
+        let draft_snapshot = if column.is_some() { AddDraft::default() } else { self.quick_add.draft.clone() };
         if let Some(hooks) = desktop_common::plugin_bus::PluginHooksGlobal::global(cx)
             .filter(desktop_common::plugin_bus::PluginHooksGlobal::is_active)
         {
@@ -507,15 +366,15 @@ impl TodoView {
                 return;
             }
             self.quick_add.submitting_task = true;
+            let original_input = input.read(cx).text().to_owned();
             let raw_text = text.to_owned();
             let view = self.view.clone();
             let active_inline_project = self.active_inline_project;
-            let draft_snapshot = self.quick_add.draft.clone();
             let lists = self.lists.clone();
             let preferences = self.preferences.clone();
             let today = Self::today();
             let horizons_enabled = crate::calendar::horizons_enabled(cx);
-            let window_handle = window.window_handle();
+            let window_handle = self.window_handle;
             cx.spawn(async move |this, cx| {
                 let hooks_t = hooks.clone();
                 let raw_for_t = raw_text.clone();
@@ -548,11 +407,9 @@ impl TodoView {
                     }
                 };
 
-                let (task_draft, default_top) = Self::build_hook_task_draft(
+                let (task_draft, default_top) = draft_snapshot.options(active_inline_project).resolve(
                     &transformed,
                     &view,
-                    active_inline_project,
-                    &draft_snapshot,
                     &lists,
                     &preferences,
                     today,
@@ -564,7 +421,7 @@ impl TodoView {
                     .background_spawn(async move { hooks.run_before_task_create(draft_json) })
                     .await;
 
-                match before_res {
+                let (fields, top, parent_id) = match before_res {
                     Ok(desktop_common::plugin_bus::PluginHookDecision::Cancel(reason)) => {
                         cx.update(|cx| {
                             let fallback = i18n::t(cx).plugins_task_create_cancelled;
@@ -574,120 +431,70 @@ impl TodoView {
                             this.quick_add.submitting_task = false;
                             cx.notify();
                         });
+                        return;
                     }
                     Ok(desktop_common::plugin_bus::PluginHookDecision::Modify(modified_json)) => {
-                        let parsed = desktop_common::plugin_bus::parse_task_draft_from_hook_json(
-                            &modified_json,
-                            default_top,
-                        );
-                        let mut input_to_clear = None;
-                        let _ = this.update(cx, |this, cx| {
-                            this.quick_add.submitting_task = false;
-                            let created = match parsed {
-                                Ok((modified_draft, top)) => {
-                                    this.check(this.store.create_task(modified_draft, top))
-                                }
-                                Err(err) => {
-                                    desktop_common::logging::log_error(
-                                        "todo_ui",
-                                        format!("plugin beforeTaskCreate returned invalid draft: {err:#}"),
-                                    );
-                                    this.check(this.add_task_as_with(
-                                        &transformed,
-                                        &view,
-                                        &draft_snapshot,
-                                        horizons_enabled,
-                                    ))
-                                }
-                            };
-                            if let Some(task) = created {
-                                let files = std::mem::take(&mut this.quick_add.draft.files);
-                                this.attach_draft_files(task.id, files, cx);
-                                this.quick_add.due = None;
-                                this.quick_add.deadline = None;
-                                this.quick_add.horizon = None;
-                                this.quick_add.draft = AddDraft::default();
-                                input_to_clear = Some(this.quick_add.input.clone());
-                                this.reload(cx);
-                            }
-                        });
-                        if let Some(input) = input_to_clear {
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                input.update(cx, |input, cx| input.clear(window, cx));
-                            });
-                        }
+                        desktop_common::plugin_bus::parse_hook_creation(&modified_json, default_top)
+                            .unwrap_or_else(|err| {
+                                desktop_common::logging::log_error(
+                                    "todo_ui", format!("plugin beforeTaskCreate returned invalid draft: {err:#}"),
+                                );
+                                (task_draft, default_top, None)
+                            })
                     }
-                    Ok(desktop_common::plugin_bus::PluginHookDecision::Allow) => {
-                        let mut input_to_clear = None;
-                        let _ = this.update(cx, |this, cx| {
-                            this.quick_add.submitting_task = false;
-                            let created = this.check(this.add_task_as_with(
-                                &transformed,
-                                &view,
-                                &draft_snapshot,
-                                horizons_enabled,
-                            ));
-                            if let Some(task) = created {
-                                let files = std::mem::take(&mut this.quick_add.draft.files);
-                                this.attach_draft_files(task.id, files, cx);
-                                this.quick_add.due = None;
-                                this.quick_add.deadline = None;
-                                this.quick_add.horizon = None;
-                                this.quick_add.draft = AddDraft::default();
-                                input_to_clear = Some(this.quick_add.input.clone());
-                                this.reload(cx);
-                            }
-                        });
-                        if let Some(input) = input_to_clear {
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                input.update(cx, |input, cx| input.clear(window, cx));
-                            });
-                        }
-                    }
+                    Ok(desktop_common::plugin_bus::PluginHookDecision::Allow) => (task_draft, default_top, None),
                     Err(err) => {
-                        desktop_common::logging::log_error(
-                            "todo_ui",
-                            format!("plugin beforeTaskCreate hook failed: {err:#}"),
-                        );
-                        let mut input_to_clear = None;
-                        let _ = this.update(cx, |this, cx| {
-                            this.quick_add.submitting_task = false;
-                            let created = this.check(this.add_task_as_with(
-                                &transformed,
-                                &view,
-                                &draft_snapshot,
-                                horizons_enabled,
-                            ));
-                            if let Some(task) = created {
-                                let files = std::mem::take(&mut this.quick_add.draft.files);
-                                this.attach_draft_files(task.id, files, cx);
-                                this.quick_add.due = None;
-                                this.quick_add.deadline = None;
-                                this.quick_add.horizon = None;
-                                this.quick_add.draft = AddDraft::default();
-                                input_to_clear = Some(this.quick_add.input.clone());
-                                this.reload(cx);
-                            }
-                        });
-                        if let Some(input) = input_to_clear {
-                            let _ = window_handle.update(cx, |_, window, cx| {
-                                input.update(cx, |input, cx| input.clear(window, cx));
-                            });
-                        }
+                        desktop_common::logging::log_error("todo_ui", format!("plugin beforeTaskCreate hook failed: {err:#}"));
+                        (task_draft, default_top, None)
                     }
+                };
+                let mut input_to_clear = None;
+                let _ = this.update(cx, |this, cx| {
+                    this.quick_add.submitting_task = false;
+                    let result = this.create_input_task(fields, top, parent_id, column.as_ref());
+                    let Some(task) = this.check(result) else {
+                        cx.notify();
+                        return;
+                    };
+                    // A slow plugin may finish after the user has begun the next draft.
+                    if input.read(cx).text() == original_input
+                        && (column.is_some() || this.quick_add.draft == draft_snapshot)
+                    {
+                        this.finish_input(column.as_ref());
+                        input_to_clear = Some(input);
+                    }
+                    if column.is_none() {
+                        this.attach_draft_files(task.id, draft_snapshot.files, cx);
+                    }
+                    this.reload(cx);
+                });
+                if let Some(input) = input_to_clear {
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        input.update(cx, |input, cx| input.clear(window, cx));
+                    });
                 }
             })
             .detach();
             return;
         }
-        if self.add_task(text, cx).is_some() {
-            self.quick_add.input.update(cx, |input, cx| input.clear(window, cx));
-            self.quick_add.due = None;
-            self.quick_add.deadline = None;
-            self.quick_add.horizon = None;
-            self.quick_add.draft = AddDraft::default();
-            self.reload(cx);
+        let (fields, top) = draft_snapshot.options(self.active_inline_project).resolve(
+            text, &self.view, &self.lists, &self.preferences, Self::today(),
+            crate::calendar::horizons_enabled(cx),
+        );
+        let result = self.create_input_task(fields, top, None, column.as_ref());
+        let Some(task) = self.check(result) else {
+            cx.notify();
+            return;
+        };
+        if column.is_none() {
+            self.attach_draft_files(task.id, draft_snapshot.files, cx);
         }
+        input.update(cx, |input, cx| match window {
+            Some(window) => input.clear(window, cx),
+            None => input.set_text("", cx),
+        });
+        self.finish_input(column.as_ref());
+        self.reload(cx);
     }
 
     /// The popovers the add field's buttons open: the "▾" menu, Input Box Setting,

@@ -220,12 +220,19 @@ impl TodoView {
         let ids: Vec<_> = self.selected_task_ids().into_iter()
             .filter(|id| !self.is_task_id_read_only(*id)).collect();
         if ids.is_empty() { return; }
-        let result = self.store.batch_complete(&ids, done);
+        let selected = ids.clone();
+        self.with_completion_approval(&ids, done, cx, move |this, cx| {
+            this.finish_batch_completed(&selected, done, cx);
+        });
+    }
+
+    fn finish_batch_completed(&mut self, ids: &[Id], done: bool, cx: &mut Context<Self>) {
+        let result = self.store.batch_complete(ids, done);
         if self.check(result).is_some() && done {
             self.completion_changed = true;
             desktop_common::sound::play_complete(cx);
             if !cx.reduce_motion() {
-                let selected: HashSet<_> = ids.into_iter().collect();
+                let selected: HashSet<_> = ids.iter().copied().collect();
                 // Only retain rows in the viewport. The batch transaction does
                 // not return copies of advanced recurrences or cascaded children.
                 let visible: HashSet<_> = self.list_entry_bounds.borrow().keys().filter_map(|ix| {

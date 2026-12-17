@@ -1813,10 +1813,13 @@ fn is_sqlite_busy(err: &rusqlite::Error) -> bool {
 }
 
 pub(super) fn retry_sqlite_busy<T>(mut op: impl FnMut() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    // SQLite may have already spent the entire timeout waiting for the
+    // profile lock. Retry immediate WAL promotion races, not 50 full waits.
+    let started = web_time::Instant::now();
     for attempt in 0..50_u32 {
         match op() {
             Ok(val) => return Ok(val),
-            Err(err) if is_sqlite_busy(&err) && attempt < 49 => {
+            Err(err) if is_sqlite_busy(&err) && attempt < 49 && started.elapsed().as_secs() < 5 => {
                 std::thread::sleep(std::time::Duration::from_millis(
                     10 + u64::from(attempt.min(20)) * 5,
                 ));

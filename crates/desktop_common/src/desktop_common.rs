@@ -30,6 +30,7 @@ pub mod sticky_opener;
 pub mod sticky_settings;
 pub mod sticky_windows;
 pub mod sync_types;
+pub mod task_snapshot;
 pub mod sync {
     pub use crate::sync_types::{
         CloudApiError, CloudAttachmentBridge, CloudAttachmentOpenFn, CloudAttachmentUploadFn,

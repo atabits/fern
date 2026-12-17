@@ -829,6 +829,13 @@ impl TodoView {
     }
 
     pub(super) fn apply_task_drop(&mut self, dragged: Id, plan: task_rows::TaskDropPlan, cx: &mut Context<Self>) {
+        let completing = plan.group_drop == Some(DropTarget::Complete);
+        self.with_completion_approval(&[dragged], completing, cx, move |this, cx| {
+            this.finish_task_drop(dragged, plan, cx);
+        });
+    }
+
+    fn finish_task_drop(&mut self, dragged: Id, plan: task_rows::TaskDropPlan, cx: &mut Context<Self>) {
         if self.is_current_view_archived_list() || self.is_task_id_read_only(dragged) {
             return;
         }

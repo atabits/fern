@@ -499,6 +499,14 @@ Import via `import fern from "fern"` (or named imports `import { tasks, storage,
 | `fern.system` | `locale()`, `themeAppearance()`, `openExternal(url)`, `clipboardWrite(text)` | `openExternal` allows only `http://` / `https://`. `clipboardWrite` requires `clipboard`. |
 | `console` | `log`, `info`, `warn`, `error`, `debug` | Ring buffer of 200 log entries per plugin; secret values are scrubbed automatically. |
 
+### Task interception and compatibility
+
+The existing SDK, permissions and plugin manifests continue to work. A structured `fern.tasks.create` draft may omit `dueDate` even when it has a `repeat` rule. Editing unrelated fields preserves the missing date. When the task is completed, Fern can advance the rule from the completion day.
+
+- Desktop Quick Add, including Kanban text fields and the system-wide window, and Matrix run `quickAddTransform` before `beforeTaskCreate`. A modified draft can specify a valid `parentId`. Fern applies parent placement, tags and checklist in the same transaction. An explicit cancellation stops the write.
+- `beforeTaskComplete` applies to explicit completion commands, including checkboxes, subtask rows, drops into Completed and batch completion. Fern asks about each open task in a batch before committing. A cancellation leaves the whole batch unchanged. If a task changes while the plugin runs, the stale decision is discarded. Automatic descendant cascades and recurrence copies belong to the same action.
+- Hook callbacks run outside database transactions. A thrown hook error is logged and preserves the existing fallback behavior. Direct API writes, sync replay and CLI operations do not recursively invoke desktop interception hooks.
+
 ### `fern.oauth` (Zero-Secret OAuth 2.0 Loopback)
 
 `fern.oauth` runs the OAuth 2.0 Authorization Code loopback flow and token refresh entirely inside Rust so raw `client_secret`, `access_token`, and `refresh_token` values are never exposed to plugin JS (use `Authorization: Bearer ${secret:access_token}` in `fern.http.fetch`):

@@ -34,6 +34,7 @@ mod focus;
 mod habits;
 mod lists_tags;
 mod migrations;
+mod restore;
 mod settings;
 mod task_mutations;
 mod templates;
@@ -100,9 +101,32 @@ pub struct Store {
 }
 
 impl Store {
+    /// Only SQLite's corruption diagnoses warrant putting the profile aside. A busy
+    /// file, unsupported schema or failed migration must stay at its original path.
+    pub fn is_corruption_error(error: &anyhow::Error) -> bool {
+        matches!(
+            error.downcast_ref::<rusqlite::Error>().and_then(rusqlite::Error::sqlite_error_code),
+            Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+        )
+    }
+
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let attachments_dir = path.as_ref().parent().map(|parent| parent.join("attachments"));
         Self::init(Connection::open(path)?, attachments_dir)
+    }
+
+    /// Read an already initialized profile from a background worker. A missing
+    /// or replaced file is a failed refresh, never a request to create or migrate it.
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        anyhow::ensure!(version == SCHEMA_VERSION as i64, "unexpected profile version {version}");
+        conn.set_prepared_statement_cache_capacity(128);
+        Ok(Self {
+            conn,
+            attachments_dir: path.parent().map(|parent| parent.join("attachments")),
+        })
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -126,7 +150,10 @@ impl Store {
         let mut copy = Connection::open_in_memory()?;
         {
             let backup = rusqlite::backup::Backup::new(&self.conn, &mut copy)?;
-            backup.step(-1)?;
+            anyhow::ensure!(
+                backup.step(-1)? == rusqlite::backup::StepResult::Done,
+                "database busy during export"
+            );
         }
         let data = copy.serialize(rusqlite::MAIN_DB)?;
         Ok(data.to_vec())
@@ -141,6 +168,18 @@ impl Store {
     /// The attachment folder associated with this store, if any.
     pub fn attachments_dir(&self) -> Option<&Path> {
         self.attachments_dir.as_deref()
+    }
+
+    /// Read related collections at one SQLite revision without taking a write
+    /// lock. Nested reads share the caller's snapshot.
+    pub fn read_snapshot<T>(&self, read: impl FnOnce(&Self) -> Result<T>) -> Result<T> {
+        if !self.conn.is_autocommit() {
+            return read(self);
+        }
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Deferred)?;
+        let value = read(self)?;
+        tx.commit()?;
+        Ok(value)
     }
 
     /// Runs `f` inside a transaction, or a nested `SAVEPOINT` when already inside an outer
@@ -188,6 +227,12 @@ impl Store {
 
     fn init(conn: Connection, attachments_dir: Option<PathBuf>) -> Result<Self> {
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Check before attempting to change a newer database's journal mode.
+        let version: i64 = retry_sqlite_busy(|| conn.pragma_query_value(None, "user_version", |row| row.get(0)))?;
+        anyhow::ensure!(
+            version <= SCHEMA_VERSION as i64,
+            "the data comes from a newer version of Fern (schema {version}). Update Fern to open this profile."
+        );
         // Switching journal_mode to WAL on a freshly created or rollback-journal DB requires an
         // exclusive lock; concurrent Store::open calls can receive immediate SQLITE_BUSY while
         // promoting from SHARED to EXCLUSIVE. Skip when already WAL/memory and retry briefly on BUSY.
@@ -218,6 +263,14 @@ impl Store {
 
     fn migrate(conn: &Connection) -> Result<()> {
         apply_migrations_up_to(conn, SCHEMA_VERSION)
+    }
+
+    /// Identifier lookup for compact CLI output, including completed tasks but
+    /// excluding trash, just like commands that resolve a task by prefix.
+    pub fn non_deleted_task_ids(&self) -> Result<Vec<Id>> {
+        let mut stmt = self.conn.prepare_cached("SELECT id FROM tasks WHERE deleted_at IS NULL")?;
+        Ok(stmt.query_map([], |row| parse_uuid(&row.get::<_, String>(0)?, 0))?
+            .collect::<Result<_, _>>()?)
     }
 
     /// All tasks: open ones first (newest on top), then completed ones (most recent on top).

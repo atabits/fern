@@ -623,6 +623,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scaffold_types_match_the_sdk_except_for_the_jsx_extension() {
+        let sdk = include_str!("../../../sdk/fern-sdk/fern.d.ts").replace("\r\n", "\n");
+        let (shared, _) = sdk.split_once("declare namespace JSX {").expect("SDK JSX declarations");
+        assert_eq!(FERN_D_TS.trim_end(), shared.trim_end());
+    }
+
+    #[test]
     fn sample_plugin_escapes_display_name_and_includes_updated_declarations() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let dir = generate_sample_plugin(

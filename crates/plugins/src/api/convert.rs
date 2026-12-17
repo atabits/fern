@@ -4,8 +4,10 @@ use std::collections::HashSet;
 use std::str::FromStr as _;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
-use chrono::{Local, NaiveDate, NaiveTime};
-use fern_core::model::{Id, Kind, ListDraft, Priority, ScheduleBucket, Task, TaskDraft, View};
+use chrono::Local;
+use fern_core::model::{Id, Kind, ListDraft, ScheduleBucket, Task, TaskDraft, View};
+pub(super) use fern_core::plugin_task::parse_date;
+use fern_core::plugin_task::{parse_api_priority as parse_priority, parse_schedule_bucket, parse_time};
 use fern_core::recurrence::Recurrence;
 use fern_core::{Horizon, Store};
 use rquickjs::{Array, Ctx, Exception, Object, Type, Value};
@@ -274,40 +276,6 @@ pub(super) fn parse_uuid(raw: &str) -> Result<Id> {
     Uuid::parse_str(raw.trim()).with_context(|| format!("invalid UUID {raw:?}"))
 }
 
-pub(super) fn parse_date(raw: &str) -> Result<NaiveDate> {
-    NaiveDate::parse_from_str(raw.trim(), "%Y-%m-%d")
-        .with_context(|| format!("invalid date {raw:?} (expected YYYY-MM-DD)"))
-}
-
-fn parse_time(raw: &str) -> Result<NaiveTime> {
-    NaiveTime::parse_from_str(raw.trim(), "%H:%M")
-        .or_else(|_| NaiveTime::parse_from_str(raw.trim(), "%H:%M:%S"))
-        .with_context(|| format!("invalid time {raw:?} (expected HH:MM)"))
-}
-
-fn parse_priority(v: &JsonValue) -> Result<Priority> {
-    match v {
-        JsonValue::Number(n) => Ok(Priority::from_i64(n.as_i64().unwrap_or(0))),
-        JsonValue::String(s) => match s.trim().to_ascii_lowercase().as_str() {
-            "none" | "" => Ok(Priority::None),
-            "low" => Ok(Priority::Low),
-            "medium" | "med" => Ok(Priority::Medium),
-            "high" => Ok(Priority::High),
-            other => bail!("invalid priority {other:?}"),
-        },
-        _ => bail!("invalid priority value"),
-    }
-}
-
-fn parse_schedule_bucket(raw: &str) -> Result<ScheduleBucket> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "" | "none" => Ok(ScheduleBucket::None),
-        "evening" => Ok(ScheduleBucket::Evening),
-        "someday" => Ok(ScheduleBucket::Someday),
-        other => bail!("invalid scheduleBucket {other:?}"),
-    }
-}
-
 fn collect_tag_family_lower(store: &Store, root_tag: &str) -> HashSet<String> {
     let root_lower = root_tag.to_lowercase();
     let mut family = HashSet::new();
@@ -440,52 +408,7 @@ pub(super) fn load_filtered_tasks(store: &Store, filter: &JsonValue) -> Result<V
     Ok(tasks)
 }
 
-pub fn task_to_json(task: &Task) -> JsonValue {
-    let bucket = match task.schedule_bucket {
-        ScheduleBucket::None => "none",
-        ScheduleBucket::Evening => "evening",
-        ScheduleBucket::Someday => "someday",
-    };
-    json!({
-        "id": task.id.to_string(),
-        "title": task.title,
-        "notes": task.notes,
-        "listId": task.list_id.map(|i| i.to_string()),
-        "parentId": task.parent_id.map(|i| i.to_string()),
-        "sectionId": task.section_id.map(|i| i.to_string()),
-        "kind": task.kind.as_str(),
-        "priority": match task.priority {
-            Priority::None => "none",
-            Priority::Low => "low",
-            Priority::Medium => "medium",
-            Priority::High => "high",
-        },
-        "dueDate": task.due_date.map(|d| d.format("%Y-%m-%d").to_string()),
-        "dueTime": task.due_time.map(|t| t.format("%H:%M").to_string()),
-        "deadline": task.deadline.map(|d| d.format("%Y-%m-%d").to_string()),
-        "endDate": task.end_date.map(|d| d.format("%Y-%m-%d").to_string()),
-        "endTime": task.end_time.map(|t| t.format("%H:%M").to_string()),
-        "startDate": task.start_date.map(|d| d.format("%Y-%m-%d").to_string()),
-        "scheduleBucket": bucket,
-        "horizon": task.horizon.map(|h| h.as_code()),
-        "repeat": task.repeat.as_ref().map(ToString::to_string),
-        "tags": task.tags,
-        "checklist": task.checklist.map(|(done, total)| json!({ "done": done, "total": total })),
-        "completed": task.is_completed(),
-        "completedAt": task.completed_at,
-        "deletedAt": task.deleted_at,
-        "wontDoAt": task.wont_do_at,
-        "inProgressAt": task.in_progress_at,
-        "pinnedAt": task.pinned_at,
-        "createdAt": task.created_at,
-        "modifiedAt": task.modified_at,
-        "location": task.location,
-        "timezone": task.timezone,
-        "isFloating": task.is_floating,
-        "constantReminder": task.constant_reminder,
-        "reminders": task.reminders,
-    })
-}
+pub use fern_core::plugin_task::task_to_json;
 
 pub(super) fn list_to_json(list: &fern_core::model::List) -> JsonValue {
     json!({
@@ -506,144 +429,7 @@ pub(super) fn list_to_json(list: &fern_core::model::List) -> JsonValue {
 }
 
 pub fn parse_task_draft(input: &JsonValue) -> Result<(TaskDraft, bool)> {
-    if let Some(title) = input.as_str() {
-        let trimmed = title.trim();
-        ensure!(!trimmed.is_empty(), "task title must not be empty");
-        return Ok((
-            TaskDraft {
-                title: trimmed.to_owned(),
-                ..Default::default()
-            },
-            true,
-        ));
-    }
-    let obj = input
-        .as_object()
-        .context("task draft must be a string or object")?;
-    let title = obj
-        .get("title")
-        .and_then(JsonValue::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .context("task title must not be empty")?
-        .to_owned();
-
-    let mut draft = TaskDraft {
-        title,
-        ..Default::default()
-    };
-    if let Some(notes) = obj.get("notes").and_then(JsonValue::as_str) {
-        draft.notes = notes.to_owned();
-    }
-    if let Some(list_id) = obj.get("listId").and_then(JsonValue::as_str)
-        && !list_id.trim().is_empty()
-    {
-        draft.list_id = Some(parse_uuid(list_id)?);
-    }
-    if let Some(section_id) = obj.get("sectionId").and_then(JsonValue::as_str)
-        && !section_id.trim().is_empty()
-    {
-        draft.section_id = Some(parse_uuid(section_id)?);
-    }
-    if let Some(kind) = obj.get("kind").and_then(JsonValue::as_str) {
-        draft.kind = Kind::parse(kind);
-    }
-    if let Some(prio) = obj.get("priority")
-        && !prio.is_null()
-    {
-        draft.priority = parse_priority(prio)?;
-    }
-    if let Some(d) = obj.get("dueDate").and_then(JsonValue::as_str)
-        && !d.trim().is_empty()
-    {
-        draft.due_date = Some(parse_date(d)?);
-    }
-    if let Some(t) = obj.get("dueTime").and_then(JsonValue::as_str)
-        && !t.trim().is_empty()
-    {
-        draft.due_time = Some(parse_time(t)?);
-    }
-    if let Some(d) = obj.get("deadline").and_then(JsonValue::as_str)
-        && !d.trim().is_empty()
-    {
-        draft.deadline = Some(parse_date(d)?);
-    }
-    if let Some(d) = obj.get("endDate").and_then(JsonValue::as_str)
-        && !d.trim().is_empty()
-    {
-        draft.end_date = Some(parse_date(d)?);
-    }
-    if let Some(t) = obj.get("endTime").and_then(JsonValue::as_str)
-        && !t.trim().is_empty()
-    {
-        draft.end_time = Some(parse_time(t)?);
-    }
-    if let Some(d) = obj.get("startDate").and_then(JsonValue::as_str)
-        && !d.trim().is_empty()
-    {
-        draft.start_date = Some(parse_date(d)?);
-    }
-    if let Some(b) = obj.get("scheduleBucket").and_then(JsonValue::as_str) {
-        draft.schedule_bucket = parse_schedule_bucket(b)?;
-    }
-    if let Some(h_val) = obj.get("horizon") {
-        match h_val {
-            JsonValue::Null => {}
-            JsonValue::String(s) if s.trim().is_empty() => {}
-            JsonValue::String(s) => {
-                draft.horizon = Some(
-                    Horizon::parse(s).with_context(|| format!("invalid horizon {s:?}"))?,
-                );
-            }
-            _ => bail!("invalid horizon"),
-        }
-    }
-    if let Some(rep) = obj.get("repeat").and_then(JsonValue::as_str)
-        && !rep.trim().is_empty()
-    {
-        draft.repeat = Some(
-            Recurrence::from_str(rep).map_err(|e| anyhow!("invalid repeat rule: {e}"))?,
-        );
-    }
-    if let Some(tags) = obj.get("tags").and_then(JsonValue::as_array) {
-        draft.tags = tags
-            .iter()
-            .filter_map(JsonValue::as_str)
-            .map(str::to_owned)
-            .collect();
-    }
-    if let Some(checklist) = obj.get("checklist").and_then(JsonValue::as_array) {
-        for item in checklist {
-            if let Some(text) = item.as_str() {
-                draft.checklist.push((text.to_owned(), false));
-            } else if let Some(item_obj) = item.as_object()
-                && let Some(title) = item_obj.get("title").and_then(JsonValue::as_str)
-            {
-                let done = item_obj
-                    .get("completed")
-                    .and_then(JsonValue::as_bool)
-                    .unwrap_or(false);
-                draft.checklist.push((title.to_owned(), done));
-            }
-        }
-    }
-    if let Some(loc) = obj.get("location").and_then(JsonValue::as_str) {
-        draft.location = Some(loc.to_owned());
-    }
-    if let Some(tz) = obj.get("timezone").and_then(JsonValue::as_str) {
-        draft.timezone = Some(tz.to_owned());
-    }
-    if let Some(fl) = obj.get("isFloating").and_then(JsonValue::as_bool) {
-        draft.is_floating = fl;
-    }
-    if let Some(cr) = obj.get("constantReminder").and_then(JsonValue::as_bool) {
-        draft.constant_reminder = cr;
-    }
-    if let Some(rems) = obj.get("reminders").and_then(JsonValue::as_array) {
-        draft.reminders = rems.iter().filter_map(JsonValue::as_i64).collect();
-    }
-    let top = obj.get("top").and_then(JsonValue::as_bool).unwrap_or(true);
-    Ok((draft, top))
+    fern_core::plugin_task::parse_api_draft(input)
 }
 
 pub(super) fn apply_task_patch(store: &Store, id: Id, patch: &JsonValue) -> Result<Task> {

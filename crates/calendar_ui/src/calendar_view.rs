@@ -433,7 +433,8 @@ impl CalendarView {
                 return;
             }
             let weak = cx.weak_entity();
-            desktop_common::plugin_bus::run_before_task_complete_hook(
+            desktop_common::plugin_bus::run_checked_completion_hook(
+                self.store.clone(),
                 &task,
                 cx,
                 move |allowed, cx| {

@@ -703,12 +703,20 @@ impl AppView {
                             None,
                             lists,
                             preferences,
-                            Some(target),
+                            move |created, failed, cx| {
+                                if created {
+                                    let _ = win.update(cx, |view, window, cx| view.select(target, window, cx));
+                                }
+                                if !failed.is_empty() {
+                                    crate::quick_add_window::notify_save_failure(cx);
+                                }
+                            },
                             cx,
                         );
-                    } else {
-                        this.add_quick_task_with(&query, None, None, None, cx);
+                    } else if this.add_quick_task_with(&query, None, None, None, cx) {
                         this.select(target, window, cx);
+                    } else {
+                        crate::quick_add_window::notify_save_failure(cx);
                     }
                 }
                 SearchEvent::RunPluginCommand {
@@ -745,23 +753,25 @@ impl AppView {
         priority: Option<fern_core::Priority>,
         list: Option<Option<fern_core::Id>>,
         cx: &mut Context<Self>,
-    ) {
-        self.todo.update(cx, |todo, cx| todo.add_quick_with(text, date, priority, list, cx));
+    ) -> bool {
+        self.todo.update(cx, |todo, cx| todo.try_add_quick_with(text, date, priority, list, cx))
     }
 
     /// Creates a task from a plugin-modified `beforeTaskCreate` draft.
     pub fn add_plugin_task_draft(
         &mut self,
-        draft: &fern_core::TaskDraft,
+        draft: fern_core::TaskDraft,
         top: bool,
+        parent_id: Option<fern_core::Id>,
         cx: &mut Context<Self>,
-    ) {
-        if let Err(err) = self.store.create_task(draft.clone(), top) {
+    ) -> bool {
+        if let Err(err) = self.store.create_task_with_parent(draft, top, parent_id) {
             desktop_common::logging::log_error("plugin", format!("failed to create plugin-modified task: {err:#}"));
-            return;
+            return false;
         }
         crate::sticky_note::data_changed(cx.entity_id(), cx);
         self.reload_all(cx);
+        true
     }
 
     /// Lists and user preferences (recognition + task defaults) for the Quick Add window.

@@ -24,22 +24,32 @@ Key conventions:
 - **Keep `apps/desktop` thin** — feature UI lives in `crates/<feature>_ui`.
 - **Workspace dependencies only** — declare external crates in root `Cargo.toml` under `[workspace.dependencies]`.
 - **Cross-platform builds** — gate platform-specific code (`windows`, `objc2`, `ksni`) behind `#[cfg(...)]` so Linux, macOS, Windows, and `wasm32` all stay green.
-- **Localization** — every new user-facing string in `crates/i18n/src/i18n.rs` must be added to all translation tables (`en.rs`, `ru.rs`, `zh_cn.rs`).
+- **Localization** — every new user-facing string in `crates/i18n/src/i18n.rs` must be translated in all 13 tables listed by [`Locale`](crates/i18n/src/i18n.rs).
 - **Code, comments, docs, and commit messages** are in English.
 - **Protect your real data** — when launching local debug builds, set `FERN_DATA_DIR` to a temporary directory.
 
 ## Required Checks Before Opening a PR
 
 ```bash
+python3 script/check-architecture  # Python 3.11+
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo check --workspace --bins --locked
 cargo test --workspace --locked
 ```
 
-If you modify shared crates (`core`, `i18n`, `desktop_common`, `desktop_sync`, `*_ui`), also verify the `wasm32` target:
+For shared code, use this short `wasm32` check during development. Run the full 20-package command from [the WASM CI job](.github/workflows/ci.yml) before submitting.
 
 ```bash
 cargo check --target wasm32-unknown-unknown --locked -p fern_core -p desktop_common -p desktop_sync -p fern_i18n -p todo_ui
+```
+
+Plugin API changes must keep the JavaScript scaffold and the shared portion of [the SDK declarations](sdk/fern-sdk/fern.d.ts) in sync. The Rust scaffold test compares them. Check the TypeScript example with Node 24.
+
+```bash
+cd sdk/fern-sdk
+npm ci --ignore-scripts --no-audit --no-fund
+npm run typecheck
+npm run build:example
 ```
 
 ## Translations & Bug Reports

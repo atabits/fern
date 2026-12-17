@@ -24,6 +24,15 @@ impl DbPath {
 pub struct DbRunner;
 
 impl DbRunner {
+    /// Reads must never create a new profile if the configured file disappears.
+    pub fn read<T: Send + 'static>(
+        path: PathBuf,
+        cx: &App,
+        op: impl FnOnce(&Store) -> Result<T> + Send + 'static,
+    ) -> Task<Result<T>> {
+        cx.background_spawn(async move { op(&Store::open_read_only(&path)?) })
+    }
+
     /// Spawns a background task opening `db_path` (or falls back synchronously to `fallback_store`
     /// if `db_path` is `None`, e.g. in-memory test suites).
     pub fn run<T: Send + 'static>(

@@ -132,9 +132,11 @@ impl Store {
         if let Some(dir) = attachments.filter(|dir| dir.is_dir()) {
             let mut copy = Connection::open(path)?;
             let tx = copy.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            tx.execute_batch("CREATE TABLE backup_files (name TEXT PRIMARY KEY, data BLOB NOT NULL);")?;
+            // A legacy interrupted restore may still have embedded files. Preserve
+            // these in the exported copy, preferring newer files from disk.
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS backup_files (name TEXT PRIMARY KEY, data BLOB NOT NULL);")?;
             {
-                let mut stmt = tx.prepare("INSERT INTO backup_files (name, data) VALUES (?1, ?2)")?;
+                let mut stmt = tx.prepare("INSERT OR REPLACE INTO backup_files (name, data) VALUES (?1, ?2)")?;
                 for entry in std::fs::read_dir(dir)? {
                     let entry = entry?;
                     if entry.file_type()?.is_file()
@@ -172,77 +174,6 @@ impl Store {
                 side.push(suffix);
                 std::fs::remove_file(side).ok();
             }
-        }
-        Ok(())
-    }
-
-    /// "Import Backups": replaces all data with a backup made by `backup_to`, bringing an older
-    /// backup up to date. A file that is not a Fern backup is refused and nothing changes. When
-    /// the backup carries attached files, the attachment folder `attachments` is replaced by them.
-    pub fn restore_from(&mut self, path: &std::path::Path, attachments: Option<&std::path::Path>) -> Result<()> {
-        Self::check_backup(path)?;
-        self.conn.restore(rusqlite::MAIN_DB, path, None::<fn(rusqlite::backup::Progress)>)?;
-        let has_files: bool = self
-            .conn
-            .query_row("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'backup_files'", [], |_| Ok(true))
-            .optional()?
-            .unwrap_or(false);
-        if has_files {
-            if let Some(dir) = attachments {
-                self.restore_attachments_atomically(dir)?;
-            }
-            self.conn.execute_batch("DROP TABLE backup_files;")?;
-        }
-        Self::migrate(&self.conn)
-    }
-
-    fn restore_attachments_atomically(&self, dir: &std::path::Path) -> Result<()> {
-        if let Some(parent) = dir.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let pid = std::process::id();
-        let stage_dir = dir.with_file_name(format!(
-            "{}.restore.{pid}",
-            dir.file_name().and_then(|n| n.to_str()).unwrap_or("attachments")
-        ));
-        let prev_dir = dir.with_file_name(format!(
-            "{}.prev.{pid}",
-            dir.file_name().and_then(|n| n.to_str()).unwrap_or("attachments")
-        ));
-        let _ = std::fs::remove_dir_all(&stage_dir);
-        let _ = std::fs::remove_dir_all(&prev_dir);
-        std::fs::create_dir_all(&stage_dir)?;
-
-        let extract_result = (|| -> Result<()> {
-            let mut stmt = self.conn.prepare_cached("SELECT name, data FROM backup_files")?;
-            let files = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)))?;
-            for file in files {
-                let (name, data) = file?;
-                if is_safe_attachment_name(&name) {
-                    std::fs::write(stage_dir.join(name), data)?;
-                }
-            }
-            Ok(())
-        })();
-        if let Err(err) = extract_result {
-            let _ = std::fs::remove_dir_all(&stage_dir);
-            return Err(err);
-        }
-
-        let had_existing = dir.exists();
-        if had_existing && let Err(err) = std::fs::rename(dir, &prev_dir) {
-            let _ = std::fs::remove_dir_all(&stage_dir);
-            return Err(err.into());
-        }
-        if let Err(err) = std::fs::rename(&stage_dir, dir) {
-            if had_existing {
-                let _ = std::fs::rename(&prev_dir, dir);
-            }
-            let _ = std::fs::remove_dir_all(&stage_dir);
-            return Err(err.into());
-        }
-        if had_existing {
-            let _ = std::fs::remove_dir_all(&prev_dir);
         }
         Ok(())
     }

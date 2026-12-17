@@ -5398,3 +5398,184 @@ fn list_pane_header_quick_add_and_rows_share_vertical_alignment(cx: &mut gpui::T
     assert_eq!(closed_dates.left(), pane.left() + px(LIST_COLUMN_INSET), "closed filter aligns with column edge");
     assert_eq!(done_row.left(), closed_dates.left(), "completed row left matches filter bar");
 }
+
+#[gpui::test]
+fn quick_add_saves_the_whole_draft_once_or_leaves_no_rows(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let list = store.create_list("Temporary").unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        let task = v.add_task_as("Audit every day", &View::All, &AddDraft::default(), cx).unwrap();
+        assert_eq!(store.task(task.id).unwrap().as_ref(), Some(&task));
+        assert!(task.due_date.is_some() && task.repeat.is_some());
+        assert!(store.complete(task.id, true).unwrap().is_some());
+
+        let draft = AddDraft { list: Some(Some(list.id)), ..Default::default() };
+        store.delete_list(list.id).unwrap();
+        let before = store.tasks().unwrap();
+        let tags = store.tags().unwrap();
+        assert!(v.add_task_as("Release tomorrow #project !1", &View::All, &draft, cx).is_err());
+        assert_eq!(store.tasks().unwrap(), before);
+        assert_eq!(store.tags().unwrap(), tags);
+    });
+}
+
+#[gpui::test]
+fn plugin_controls_creation_and_every_explicit_completion_path(cx: &mut TestAppContext) {
+    use desktop_common::plugin_bus::{PluginHookDecision as Decision, PluginHooksGlobal};
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let parent = store.add_task("Parent").unwrap();
+    let task = store.add_task("Entry").unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+        PluginHooksGlobal::set_global(PluginHooksGlobal::new(
+            Arc::new(move |mut draft| {
+                draft["parentId"] = parent.id.to_string().into();
+                draft["title"] = "Hooked".into();
+                Ok(Decision::Modify(draft))
+            }),
+            Arc::new(move |_| {
+                // In the batch, allow the first task but cancel the second one.
+                if count.fetch_add(1, Ordering::Relaxed) == 3 {
+                    Ok(Decision::Allow)
+                } else {
+                    Ok(Decision::Cancel("Leave open".into()))
+                }
+            }),
+            Arc::new(|_| Ok(Decision::Allow)),
+        ), cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.update(|_, cx| view.update(cx, |v, cx| v.set_view(View::Inbox, cx)));
+    for (action, expected) in [1, 2, 3, 5].into_iter().enumerate() {
+        cx.update(|_, cx| view.update(cx, |v, cx| match action {
+            0 => v.toggle(task.id, true, cx),
+            1 => v.drop_on_view(View::Completed, task.id, cx),
+            2 => v.drop_on_column(task.id, DropTarget::Complete, cx),
+            _ => {
+                v.multi_selected.extend([task.id, parent.id]);
+                v.set_batch_completed(true, cx);
+            }
+        }));
+        cx.run_until_parked();
+        assert_eq!(calls.load(Ordering::Relaxed), expected);
+        assert_eq!(store.task(task.id).unwrap().as_ref(), Some(&task));
+        assert_eq!(store.task(parent.id).unwrap().as_ref(), Some(&parent));
+        cx.update(|_, cx| assert!(view.read(cx).pending_complete.is_empty()));
+    }
+
+    cx.update(|window, cx| view.update(cx, |v, cx| v.submit_new_task("Initial every day", window, cx)));
+    cx.run_until_parked();
+    let child = store.tasks().unwrap().into_iter().find(|t| t.title == "Hooked").unwrap();
+    assert_eq!(child.parent_id, Some(parent.id));
+    assert!(child.repeat.is_some() && child.due_date.is_some());
+    assert!(store.complete(child.id, true).unwrap().is_some());
+}
+
+#[gpui::test]
+fn failed_background_read_keeps_last_tasks_and_can_be_retried(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.db");
+    let store = Rc::new(Store::open(&path).unwrap());
+    store.add_task("Good").unwrap();
+    store.add_task("Other").unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+        cx.set_global(desktop_common::DbPath(path));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    let before = cx.update(|_, cx| view.read(cx).tasks.clone());
+    assert_eq!(before.len(), 2);
+
+    conn.execute("UPDATE tasks SET title=CAST('Other' AS BLOB) WHERE title='Other'", []).unwrap();
+    assert!(store.tasks().is_err());
+    cx.update(|_, cx| view.update(cx, |v, cx| v.reload_external(cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(v.load_error.is_some());
+        assert!(v.refresh.is_dirty());
+        assert_eq!(v.tasks, before);
+    });
+
+    conn.execute("UPDATE tasks SET title='Repaired' WHERE typeof(title)='blob'", []).unwrap();
+    cx.update(|_, cx| view.update(cx, |v, cx| v.reload_external(cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(v.load_error.is_none());
+        assert!(!v.refresh.is_dirty());
+        assert_eq!(v.tasks.len(), 2);
+        assert!(v.tasks.iter().any(|t| t.title == "Repaired"));
+    });
+
+    // A late disk result must never overwrite a local edit or navigation.
+    cx.update(|_, cx| view.update(cx, |v, cx| {
+        v.reload_external(cx);
+        store.add_task("Local edit").unwrap();
+        v.set_view(View::All, cx);
+    }));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.view, View::All);
+        assert_eq!(v.tasks.len(), 3);
+    });
+}
+
+#[gpui::test]
+fn submitting_to_a_deleted_kanban_section_keeps_text_and_publishes_no_change(cx: &mut TestAppContext) {
+    use desktop_common::data_version::DataVersion;
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let section = store.add_list_section(None, "Sprint").unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.update(|window, cx| view.update(cx, |v, cx| {
+        let target = DropTarget::Section { list: None, section: Some(section.id) };
+        v.start_column_add("section".into(), target, window, cx);
+        let input = v.kanban.column_add.as_ref().unwrap().2.clone();
+        let text = "Release tomorrow #project";
+        input.update(cx, |i, cx| i.set_text(text, cx));
+        store.delete_list_section(section.id).unwrap();
+        let before = DataVersion::snapshot(cx);
+        v.commit_column_add(cx);
+        assert_eq!(DataVersion::snapshot(cx), before);
+        assert!(v.kanban.column_add.is_some());
+        assert_eq!(input.read(cx).text(), text);
+        assert!(v.error.is_some());
+        assert!(store.tasks().unwrap().is_empty());
+        assert!(store.tags().unwrap().is_empty());
+
+        let valid = store.add_list_section(None, "Valid").unwrap();
+        v.kanban.column_add.as_mut().unwrap().1 = DropTarget::Section { list: None, section: Some(valid.id) };
+        v.commit_column_add(cx);
+        assert!(v.kanban.column_add.is_none());
+        assert!(input.read(cx).text().is_empty());
+        let tasks = store.tasks().unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].section_id, Some(valid.id));
+        let after = DataVersion::snapshot(cx);
+        assert_eq!(after[0], before[0] + 1);
+        assert_eq!(after[1], before[1] + 1);
+    }));
+}

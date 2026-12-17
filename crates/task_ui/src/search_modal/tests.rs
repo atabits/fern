@@ -1,6 +1,47 @@
 use super::*;
 
 #[gpui::test]
+fn failed_read_keeps_search_results_and_cannot_turn_enter_into_create(cx: &mut gpui::TestAppContext) {
+    use std::cell::Cell;
+
+    cx.update(theme::init);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.db");
+    let store = Rc::new(Store::open(&path).unwrap());
+    store.add_task("Alpha").unwrap();
+    let connection = rusqlite::Connection::open(path).unwrap();
+    let created = Rc::new(Cell::new(false));
+    let event_flag = created.clone();
+    let (modal, cx) = cx.add_window_view(|_, cx| {
+        let entity = cx.entity();
+        cx.subscribe(&entity, move |_, _, event: &SearchEvent, _| {
+            if matches!(event, SearchEvent::CreateTask(_)) {
+                event_flag.set(true);
+            }
+        }).detach();
+        SearchModal::new(store.clone(), cx)
+    });
+    connection.execute("UPDATE tasks SET title = CAST(title AS BLOB)", []).unwrap();
+    cx.update(|_, cx| modal.update(cx, |modal, cx| {
+        modal.set_query("Alpha", cx);
+        modal.retry_read(cx);
+        assert!(modal.load_error.is_some());
+        assert_eq!(modal.tasks[0].title, "Alpha");
+        modal.set_query("Beta", cx);
+        assert!(modal.results_rows.is_empty());
+        modal.open_selected(cx);
+    }));
+    cx.run_until_parked();
+    assert!(!created.get());
+    connection.execute("UPDATE tasks SET title = 'Beta'", []).unwrap();
+    cx.update(|_, cx| modal.update(cx, |modal, cx| {
+        modal.retry_read(cx);
+        assert!(modal.load_error.is_none());
+        assert_eq!(modal.tasks[0].title, "Beta");
+    }));
+}
+
+#[gpui::test]
 fn keyboard_navigation_selects_and_opens_matching_results(cx: &mut gpui::TestAppContext) {
     cx.update(theme::init);
     let store = Rc::new(Store::open_in_memory().unwrap());

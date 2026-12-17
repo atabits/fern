@@ -135,6 +135,7 @@ pub struct HorizonsView {
     pub(crate) column_cache: std::cell::RefCell<CachedColumns>,
     active: bool,
     dirty: bool,
+    load_error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -251,6 +252,7 @@ impl HorizonsView {
             column_cache: std::cell::RefCell::new(CachedColumns::default()),
             active: initial_active,
             dirty: !initial_active,
+            load_error: None,
             _subscriptions: subscriptions,
         };
         if initial_active {
@@ -350,15 +352,25 @@ impl HorizonsView {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let snapshot = match desktop_common::task_snapshot::TaskSnapshot::load(&self.store) {
+            Ok(snapshot) => snapshot,
+            Err(err) => {
+                self.load_error = Some(desktop_common::task_snapshot::report_error("horizons", &err));
+                self.dirty = true;
+                cx.notify();
+                return;
+            }
+        };
+        self.load_error = None;
         self.dirty = false;
-        self.tasks = self.store.tasks().unwrap_or_default();
-        self.lists = self.store.lists().unwrap_or_default();
+        self.tasks = snapshot.tasks;
+        self.lists = snapshot.lists;
         self.list_meta = self
             .lists
             .iter()
             .map(|l| (l.id, (SharedString::from(l.name.clone()), colors::parse_color(l.color.as_deref()))))
             .collect();
-        self.tags = self.store.tags().unwrap_or_default();
+        self.tags = snapshot.tags;
         self.load_settings();
         self.invalidate_column_cache();
         let today = Self::today();
@@ -1280,6 +1292,9 @@ impl Render for HorizonsView {
                 }
             }))
             .child(self.render_top_strip(today, window, cx))
+            .when_some(self.load_error.as_deref(), |el, error| {
+                el.child(desktop_common::task_snapshot::retry_banner(error, Self::reload, cx))
+            })
             .child(self.render_main_canvas(today, cx))
             .when(self.show_prompt, |el| {
                 el.child(self.render_reflection_prompt(cx))

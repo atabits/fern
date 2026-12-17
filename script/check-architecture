@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Check Fern's workspace boundaries on all declared platforms (Python 3.11+)."""
+import graphlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[1]
+HEADLESS = {"fern_core", "fern_cli", "fern_server", "plugins"}
+# task_ui supplies shared controls. The Tasks screen embeds the Summary view.
+FEATURE_EDGES = {("todo_ui", "summary_ui")}
+
+
+def check(packages):
+    errors = []
+    members = {package["name"] for package in packages}
+    graph = {name: set() for name in members}
+
+    for package in packages:
+        name = package["name"]
+        manifest = tomllib.loads(Path(package["manifest_path"]).read_text(encoding="utf-8"))
+        for key in ("version", "edition", "license"):
+            if manifest["package"].get(key) != {"workspace": True}:
+                errors.append(f"{name} must inherit {key} from the workspace")
+        if not manifest.get("lints", {}).get("workspace"):
+            errors.append(f"{name} must inherit workspace lints")
+        for feature, flags in manifest.get("features", {}).items():
+            if "gpui/test-support" in flags or "gpui?/test-support" in flags:
+                errors.append(f"{name} feature {feature} enables gpui/test-support")
+        for dep in package["dependencies"]:
+            if dep["kind"] == "dev":
+                continue
+            target = dep["name"]
+            if target == "gpui" and "test-support" in dep["features"]:
+                errors.append(f"{name} enables gpui/test-support outside dev-dependencies")
+            if target in members or target == "gpui":
+                graph[name].add(target)
+            if name.endswith("_ui") and target.endswith("_ui") and target != "task_ui":
+                if (name, target) not in FEATURE_EDGES:
+                    errors.append(f"unexpected screen dependency {name} -> {target}")
+
+    try:
+        tuple(graphlib.TopologicalSorter(graph).static_order())
+    except graphlib.CycleError as exc:
+        errors.append("workspace dependency cycle " + " -> ".join(exc.args[1]))
+
+    for start in sorted(HEADLESS & members):
+        pending = [[start]]
+        seen = set()
+        while pending:
+            path = pending.pop()
+            node = path[-1]
+            if node == "gpui":
+                errors.append("headless package reaches GPUI via " + " -> ".join(path))
+                break
+            if node not in seen:
+                seen.add(node)
+                pending.extend(path + [dep] for dep in sorted(graph[node]))
+    return errors
+
+
+def main():
+    result = subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"], cwd=ROOT
+    )
+    packages = json.loads(result)["packages"]
+    errors = check(packages)
+    for error in errors:
+        print(error, file=sys.stderr)
+    if errors:
+        return 1
+    print(f"Checked boundaries of {len(packages)} workspace packages")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -72,6 +72,8 @@ pub struct QuickAddWindow {
     parsed_priority: Option<Priority>,
     parsed_list: Option<Id>,
     batch_lines: Vec<String>,
+    submitting: bool,
+    save_failed: bool,
     priority: Priority,
     /// `None` means Inbox; `Some(id)` targets a specific list.
     list_id: Option<Id>,
@@ -106,6 +108,7 @@ impl QuickAddWindow {
         })
         .detach();
         cx.subscribe(&input, |this, _, MultiLinePasted(lines), cx| {
+            this.save_failed = false;
             this.batch_lines = lines
                 .iter()
                 .map(|l| l.trim().to_owned())
@@ -115,9 +118,8 @@ impl QuickAddWindow {
         })
         .detach();
         cx.subscribe(&input, |this, _, _: &Changed, cx| {
-            if !this.batch_lines.is_empty() {
-                this.batch_lines.clear();
-            }
+            this.save_failed = false;
+            this.batch_lines.clear();
             this.update_parsed_due(cx);
             cx.notify();
         })
@@ -147,6 +149,8 @@ impl QuickAddWindow {
             parsed_priority: None,
             parsed_list: None,
             batch_lines: Vec::new(),
+            submitting: false,
+            save_failed: false,
             priority,
             list_id,
         }
@@ -183,9 +187,11 @@ impl QuickAddWindow {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.submitting {
+            return;
+        }
         let lines: Vec<String> = if !self.batch_lines.is_empty() {
-            std::mem::take(&mut self.batch_lines)
-                .into_iter()
+            self.batch_lines.iter()
                 .map(|l| l.trim().to_owned())
                 .filter(|l| !l.is_empty())
                 .collect()
@@ -211,21 +217,56 @@ impl QuickAddWindow {
         if desktop_common::plugin_bus::PluginHooksGlobal::global(cx)
             .is_some_and(|hooks| hooks.is_active())
         {
-            let main = self.main;
-            let lists = self.lists.clone();
-            let preferences = self.preferences.clone();
-            close(window, cx);
-            run_quick_add_plugins(main, lines, date, priority, list, lists, preferences, None, cx);
+            let handle = window.window_handle().downcast::<QuickAddWindow>();
+            let original_text = self.input.read(cx).text().to_owned();
+            let original_batch = self.batch_lines.clone();
+            self.submitting = true;
+            cx.notify();
+            run_quick_add_plugins(
+                self.main, lines, date, priority, list, self.lists.clone(), self.preferences.clone(),
+                move |_, failed, cx| {
+                    let has_failure = !failed.is_empty();
+                    let delivered = handle.is_some_and(|handle| handle.update(cx, |qa, window, cx| {
+                        qa.submitting = false;
+                        if qa.input.read(cx).text() == original_text && qa.batch_lines == original_batch {
+                            qa.finish_submit(failed, window, cx);
+                        } else {
+                            if has_failure {
+                                notify_save_failure(cx);
+                            }
+                            cx.notify();
+                        }
+                    }).is_ok());
+                    if !delivered && has_failure {
+                        notify_save_failure(cx);
+                    }
+                },
+                cx,
+            );
             return;
         }
-        self.main
-            .update(cx, |view, _, cx| {
-                for line in &lines {
-                    view.add_quick_task_with(line, date, priority, list, cx);
-                }
-            })
-            .ok();
-        close(window, cx);
+        let failed = self.main.update(cx, |view, _, cx| {
+            lines.iter()
+                .filter(|line| !view.add_quick_task_with(line, date, priority, list, cx))
+                .cloned()
+                .collect()
+        }).unwrap_or(lines);
+        self.finish_submit(failed, window, cx);
+    }
+
+    fn finish_submit(&mut self, failed: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if failed.is_empty() {
+            close(window, cx);
+            return;
+        }
+        // Only retry unsaved lines. A retry of a partial batch must not create
+        // another copy of a task that was already committed.
+        if !self.batch_lines.is_empty() {
+            self.batch_lines = failed;
+        }
+        self.save_failed = true;
+        self.focus_input(window, cx);
+        cx.notify();
     }
 
     fn toggle_date(&mut self, target: NaiveDate, cx: &mut Context<Self>) {
@@ -292,7 +333,7 @@ impl Render for QuickAddWindow {
         let show_repeat_only = shown_due.is_none() && shown_horizon.is_none() && self.parsed_repeat;
 
         let entrance = ui::motion::ease(ui::motion::enter("capture", ui::motion::FAST, window, cx));
-        let badges = shown_due.is_some() || shown_horizon.is_some() || self.parsed_repeat
+        let badges = self.save_failed || shown_due.is_some() || shown_horizon.is_some() || self.parsed_repeat
             || self.parsed_deadline.is_some() || !self.parsed_tags.is_empty() || batch_count > 0;
         let badge_t = ui::motion::value("capture-tags", f32::from(badges), ui::motion::NORMAL, window, cx);
         let date_selection = ui::motion::Indicator::default();
@@ -390,6 +431,9 @@ impl Render for QuickAddWindow {
                     .items_center()
                     .overflow_hidden()
                     .debug_selector(|| "qa-badges".to_owned())
+                    .when(self.save_failed, |el| {
+                        el.child(Label::new(strings.task_save_failed).color(Color::Error).truncate())
+                    })
                     .when_some(shown_due, |el, (date, time)| {
                             let (label, _) = task_rows::due_label(date, time, today, strings, cx);
                             el.child(
@@ -561,7 +605,7 @@ impl Render for QuickAddWindow {
                                 Button::new("qa-submit", add_label)
                                     .variant(ButtonVariant::Primary)
                                     .size(ButtonSize::Sm)
-                                    .disabled(!has_text)
+                                    .disabled(!has_text || self.submitting)
                                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                             ),
                     ),
@@ -596,11 +640,11 @@ pub(crate) fn run_quick_add_plugins(
     list: Option<Option<Id>>,
     lists: Vec<List>,
     preferences: Preferences,
-    select_after: Option<crate::sidebar::Section>,
+    on_finished: impl FnOnce(bool, Vec<String>, &mut App) + 'static,
     cx: &mut App,
 ) {
-    use desktop_common::plugin_bus::{QuickAddCreation, run_quick_add_hooks};
-    run_quick_add_hooks(
+    use desktop_common::plugin_bus::{QuickAddCreation, run_quick_add_hooks_with_parent};
+    run_quick_add_hooks_with_parent(
         lines,
         date,
         priority,
@@ -608,28 +652,75 @@ pub(crate) fn run_quick_add_plugins(
         lists,
         preferences,
         cx,
-        move |item, cx| {
-            let _ = main.update(cx, |view, _, cx| match item {
-                QuickAddCreation::Draft { draft, top } => view.add_plugin_task_draft(&draft, top, cx),
+        move |item, parent_id, cx| {
+            main.update(cx, |view, _, cx| match item {
+                QuickAddCreation::Draft { draft, top } => view.add_plugin_task_draft(*draft, top, parent_id, cx),
                 QuickAddCreation::RawLine(line) => view.add_quick_task_with(&line, date, priority, list, cx),
-            });
+            }).unwrap_or(false)
         },
-        move |created_any, cx| {
-            if created_any
-                && let Some(target) = select_after
-            {
-                let _ = main.update(cx, |view, window, cx| {
-                    let _ = view.select(target, window, cx);
-                });
-            }
-        },
+        on_finished,
     );
+}
+
+pub(crate) fn notify_save_failure(cx: &mut App) {
+    use desktop_common::plugin_bus::{PluginBus, ToastLevel};
+    let message = i18n::t(cx).task_save_failed;
+    PluginBus::update(cx, |bus| {
+        bus.push_toast("quick_add", message, ToastLevel::Error, chrono::Utc::now().timestamp_millis());
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::rc::Rc;
+
+    #[gpui::test]
+    fn quick_add_keeps_only_failed_lines_for_retry_after_plugin_changes(cx: &mut gpui::TestAppContext) {
+        use desktop_common::plugin_bus::{PluginHookDecision as Decision, PluginHooksGlobal};
+        use std::sync::Arc;
+
+        cx.update(theme::init);
+        let store = Rc::new(fern_core::Store::open_in_memory().unwrap());
+        let parent = store.add_task("Parent").unwrap();
+        let stale = Id::now_v7();
+        let (_main, main_cx) = cx.add_window_view(|window, cx| AppView::new(store.clone(), false, window, cx));
+        let handle = main_cx.window_handle().downcast::<AppView>().unwrap();
+        cx.update(|cx| {
+            PluginHooksGlobal::set_global(PluginHooksGlobal::new(
+                Arc::new(move |mut draft| {
+                    let id = if draft["title"] == "Retry" { stale } else { parent.id };
+                    draft["parentId"] = id.to_string().into();
+                    Ok(Decision::Modify(draft))
+                }),
+                Arc::new(|_| Ok(Decision::Allow)),
+                Arc::new(|_| Ok(Decision::Allow)),
+            ), cx);
+        });
+        let (qa, cx) = cx.add_window_view(|window, cx| QuickAddWindow::new(handle, window, cx));
+        cx.update(|window, cx| qa.update(cx, |qa, cx| {
+            qa.batch_lines = vec!["Keep".into(), "Retry".into()];
+            qa.submit(window, cx);
+            qa.submit(window, cx);
+        }));
+        cx.run_until_parked();
+        let tasks = store.tasks().unwrap();
+        assert_eq!(tasks.len(), 2);
+        assert!(tasks.iter().any(|t| t.title == "Keep" && t.parent_id == Some(parent.id)));
+        cx.update(|window, cx| {
+            PluginHooksGlobal::clear_global(cx);
+            qa.update(cx, |qa, cx| {
+                assert!(qa.save_failed && !qa.submitting);
+                assert_eq!(qa.batch_lines, ["Retry"]);
+                qa.submit(window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let tasks = store.tasks().unwrap();
+        assert_eq!(tasks.len(), 3);
+        assert_eq!(tasks.iter().filter(|task| task.title == "Keep").count(), 1);
+        assert_eq!(tasks.iter().filter(|task| task.title == "Retry").count(), 1);
+    }
 
     #[gpui::test]
     fn quick_add_window_applies_picked_date_priority_and_list(cx: &mut gpui::TestAppContext) {

@@ -23,7 +23,7 @@ pub(super) struct NewTask {
 
 impl NewTask {
     fn parse_title(&self, task: &Task, text: &str, lists: &[List], today: NaiveDate, cx: &App) -> ParsedTask {
-        let names: Vec<_> = lists.iter().map(|list| list.name.clone()).collect();
+        let names = fern_core::quick_add::list_match_candidates(lists);
         let mut recognition = self.recognition;
         recognition.dates &= !self.date_changed;
         if self.recognize_date {
@@ -79,9 +79,9 @@ impl NewTask {
     fn list_id(&self, task: &Task, parsed: &ParsedTask, lists: &[List]) -> Option<Id> {
         if !self.list_changed
             && let Some(name) = parsed.list.as_ref()
-            && let Some(list) = lists.iter().find(|list| &list.name == name)
+            && let Some(id) = fern_core::quick_add::resolve_list_id(name, lists)
         {
-            return Some(list.id);
+            return Some(id);
         }
         task.list_id
     }
@@ -559,6 +559,39 @@ impl TaskDetail {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn calendar_draft_resolves_project_paths_even_with_a_fixed_date(cx: &mut TestAppContext) {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let parent = store.create_list("Work").unwrap();
+        let child = store.add_list(&fern_core::ListDraft {
+            name: "Backend".into(),
+            parent_id: Some(parent.id),
+            ..Default::default()
+        }).unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+            crate::keymap::load_default(&assets::Assets, cx).unwrap();
+        });
+        let (detail, cx) = cx.add_window_view(|window, cx| {
+            let mut detail = TaskDetail::new(store.clone(), window, cx);
+            detail.set_card(true);
+            detail
+        });
+        for recognize_date in [true, false] {
+            for text in ["Fix API ^Work/Backend", "Fix API ^Backend"] {
+                cx.update(|_, cx| detail.update(cx, |detail, cx| {
+                    detail.begin_draft(Local::now().date_naive(), None, recognize_date, cx);
+                    detail.title.update(cx, |title, cx| title.set_text(text, cx));
+                    let id = detail.commit_draft(cx).unwrap().unwrap();
+                    let task = store.task(id).unwrap().unwrap();
+                    assert_eq!(task.title, "Fix API");
+                    assert_eq!(task.list_id, Some(child.id));
+                }));
+            }
+        }
+    }
 
     #[gpui::test]
     fn shared_draft_preserves_picker_values_checklist_and_notes_until_one_commit(

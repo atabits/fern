@@ -966,7 +966,15 @@ pub fn post_sync_current(
     expected_user_id: &str,
     body: &serde_json::Value,
 ) -> Result<(serde_json::Value, CloudSessionState)> {
-    CloudSessionCoordinator::global().execute_authed(
+    post_sync(CloudSessionCoordinator::global(), expected_user_id, body)
+}
+
+fn post_sync(
+    coordinator: &CloudSessionCoordinator,
+    expected_user_id: &str,
+    body: &serde_json::Value,
+) -> Result<(serde_json::Value, CloudSessionState)> {
+    coordinator.execute_authed(
         Some(expected_user_id),
         sync_agent(),
         |agent, s| {
@@ -1263,6 +1271,72 @@ mod tests {
     use fern_core::cloud::{KdfParams, VaultKey};
 
     use super::*;
+
+    #[test]
+    fn cloud_sync_keeps_the_authenticated_v1_contract_on_every_page() -> Result<()> {
+        use crate::exchange::{SyncPeer, run_sync_exchange};
+        use fern_core::Store;
+
+        let http = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let session = CloudSessionState {
+            server_url: format!("http://{}/api/v1", http.server_addr()),
+            user_id: "local-user".into(),
+            email: "local@example.com".into(),
+            display_name: "Test".into(),
+            session_id: "local-session".into(),
+            access_token: "loopback-only".into(),
+            access_expires_at: chrono::Utc::now().timestamp() + 3600,
+            refresh_token: None,
+            vault_key_b64: VaultKey::generate()?.to_base64().to_string(),
+            kdf: KdfParams::generate_default()?,
+        };
+        let key = session.e2ee_key()?;
+        // A private coordinator avoids touching the OS keychain or global session.
+        let coordinator = CloudSessionCoordinator::new();
+        *coordinator.cached.write().unwrap() = Some(session);
+
+        let remote = Store::open_in_memory()?;
+        remote.add_task("Page one")?;
+        remote.add_task("Page two")?;
+        let mut server = fern_server::Server::open_in_memory()?;
+        server.sync(&remote.sync_request_with_key(Some(&key))?.body)?;
+        let endpoint = std::thread::spawn(move || -> Result<()> {
+            for page in 0..2 {
+                let mut request = http.recv_timeout(Duration::from_secs(10))?.expect("missing Cloud request");
+                assert_eq!(request.method(), &tiny_http::Method::Post);
+                assert_eq!(request.url(), "/api/v1/sync");
+                assert!(request.headers().iter().any(|header| {
+                    header.field.equiv("Authorization") && header.value.as_str() == "Bearer loopback-only"
+                }));
+                let mut body: serde_json::Value = serde_json::from_reader(request.as_reader())?;
+                assert_eq!(body["protocol"], 3);
+                assert_eq!(body["since"], page);
+                assert!(body.get("limit").is_none());
+                assert_eq!(body["changes"].as_array().unwrap().len(), if page == 0 { 1 } else { 0 });
+                assert!(!body.to_string().contains("Private local text"));
+                // Simulate server-side pagination without changing the client contract.
+                body["limit"] = serde_json::json!(1);
+                let response = server.sync(&body)?;
+                request.respond(tiny_http::Response::from_string(response.to_string()))?;
+            }
+            Ok(())
+        });
+        let local = Store::open_in_memory()?;
+        local.add_task("Private local text")?;
+        let outcome = run_sync_exchange(
+            &local,
+            SyncPeer::Cloud,
+            Some(&key),
+            |body| post_sync(&coordinator, "local-user", body).map(|(answer, _)| answer),
+            |_| true,
+        )?;
+        endpoint.join().unwrap()?;
+        assert_eq!(outcome.unwrap().applied, 2);
+        assert_eq!(local.sync_seen_position()?, 3);
+        assert_eq!(local.tasks()?.len(), 3);
+        assert!(!local.has_unsent_changes()?);
+        Ok(())
+    }
 
     #[test]
     fn single_flight_refresh_coalesces_concurrent_rotations() {

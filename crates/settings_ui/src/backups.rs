@@ -186,7 +186,6 @@ impl SettingsWindow {
         #[cfg(test)]
         let target_override = self.backups.restore_target_override.clone();
         let outcome = cx.background_spawn(async move {
-            fern_core::Store::check_backup(&path)?;
             #[cfg(test)]
             let target = match target_override {
                 Some(target) => target,
@@ -194,8 +193,7 @@ impl SettingsWindow {
             };
             #[cfg(not(test))]
             let target = paths::pending_restore_path()?;
-            std::fs::copy(&path, &target)?;
-            Ok::<(), anyhow::Error>(())
+            fern_core::Store::stage_restore(&path, &target)
         });
         cx.spawn(async move |this, cx| {
             let outcome = outcome.await;

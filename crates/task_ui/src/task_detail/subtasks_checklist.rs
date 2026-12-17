@@ -81,6 +81,37 @@ impl TaskDetail {
         if self.is_read_only() {
             return;
         }
+        if completed
+            && let Some(hooks) = desktop_common::plugin_bus::PluginHooksGlobal::global(cx)
+                .filter(desktop_common::plugin_bus::PluginHooksGlobal::is_active)
+        {
+            if self.pending_complete.is_some() {
+                return;
+            }
+            let Ok(Some(task)) = self.session.store.task(id) else { return };
+            if task.is_closed() || task.is_deleted() {
+                return;
+            }
+            self.pending_complete = Some(id);
+            let parent = self.task_id();
+            let weak = cx.weak_entity();
+            hooks.approve_current(self.session.store.clone(), vec![task], cx, move |allowed, _, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.pending_complete != Some(id) {
+                        return;
+                    }
+                    this.pending_complete = None;
+                    if allowed && !this.is_read_only() && this.task_id() == parent {
+                        this.finish_toggle_subtask(id, true, cx);
+                    }
+                });
+            });
+            return;
+        }
+        self.finish_toggle_subtask(id, completed, cx);
+    }
+
+    fn finish_toggle_subtask(&mut self, id: Id, completed: bool, cx: &mut Context<Self>) {
         self.save(cx, |store, _| store.set_completed(id, completed));
         if completed {
             desktop_common::sound::play_complete(cx);
@@ -544,5 +575,53 @@ impl TaskDetail {
                         .child(div().flex_1().child(self.subtask_input.clone())),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn subtask_hook_can_cancel_and_cannot_complete_a_changed_task(cx: &mut gpui::TestAppContext) {
+    use desktop_common::plugin_bus::{PluginHookDecision as Decision, PluginHooksGlobal};
+    use std::rc::Rc;
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+    let store = Rc::new(fern_core::Store::open_in_memory().unwrap());
+    let parent = store.add_task("Parent").unwrap();
+    let child = store.add_task("Child").unwrap();
+    store.set_parent(child.id, Some(parent.id)).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        PluginHooksGlobal::set_global(PluginHooksGlobal::new(
+            Arc::new(|_| Ok(Decision::Allow)),
+            Arc::new(move |task| {
+                assert_eq!(task["id"], child.id.to_string());
+                if count.fetch_add(1, Ordering::Relaxed) == 0 {
+                    Ok(Decision::Cancel("Leave open".into()))
+                } else {
+                    Ok(Decision::Allow)
+                }
+            }),
+            Arc::new(|_| Ok(Decision::Allow)),
+        ), cx);
+    });
+    let (detail, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store.clone(), window, cx);
+        detail.show(Some(parent), cx);
+        detail
+    });
+    for attempt in 0..3 {
+        cx.update(|_, cx| detail.update(cx, |d, cx| {
+            d.toggle_subtask(child.id, true, cx);
+            d.toggle_subtask(child.id, true, cx);
+            if attempt == 1 {
+                store.set_notes(child.id, "Changed in another window").unwrap();
+            }
+        }));
+        cx.run_until_parked();
+        assert_eq!(calls.load(Ordering::Relaxed), attempt + 1);
+        assert_eq!(store.task(child.id).unwrap().unwrap().is_completed(), attempt == 2);
     }
 }

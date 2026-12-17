@@ -122,6 +122,16 @@ impl ViewRefreshState {
     /// Evaluates a `DataVersion` global update for `observer`.
     /// Returns `true` if the view is active and at least one subscribed domain advanced.
     pub fn on_data_version(&mut self, observer: EntityId, cx: &App) -> bool {
+        if !self.observe_pending(observer, cx) {
+            return false;
+        }
+        self.mark_clean(cx);
+        true
+    }
+
+    /// For fallible or asynchronous reads, acknowledge the revision only when
+    /// the view has installed a complete replacement snapshot.
+    pub fn observe_pending(&mut self, observer: EntityId, cx: &App) -> bool {
         if !changed_elsewhere(observer, cx) {
             return false;
         }
@@ -132,14 +142,12 @@ impl ViewRefreshState {
         if !relevant {
             return false;
         }
-        if self.active {
-            self.dirty = false;
-            self.seen_versions = current;
-            true
-        } else {
-            self.dirty = true;
-            false
-        }
+        self.mark_dirty();
+        self.active
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
     }
 
     /// Handles an unconditional external sync trigger (e.g. server sync or Settings close).
@@ -156,14 +164,18 @@ impl ViewRefreshState {
 
     /// Switches active state and returns `true` when transitioning to active with pending changes.
     pub fn set_active(&mut self, active: bool, cx: &App) -> bool {
-        self.active = active;
-        if active && self.dirty {
-            self.dirty = false;
-            self.seen_versions = DataVersion::snapshot(cx);
+        if self.set_active_pending(active) {
+            self.mark_clean(cx);
             true
         } else {
             false
         }
+    }
+
+    /// Switch visibility while leaving acknowledgement to `mark_clean`.
+    pub fn set_active_pending(&mut self, active: bool) -> bool {
+        self.active = active;
+        active && self.dirty
     }
 }
 

@@ -356,15 +356,9 @@ impl TodoView {
     }
 
     pub(super) fn commit_column_add(&mut self, cx: &mut Context<Self>) {
-        let Some((_, target, input)) = self.kanban.column_add.take() else { return };
+        let Some((_, target, input)) = self.kanban.column_add.clone() else { return };
         let text = input.read(cx).text().to_owned();
-        if !text.trim().is_empty()
-            && let Some(task) = self.add_task(&text, cx)
-        {
-            self.drop_on_column(task.id, target, cx);
-            return;
-        }
-        cx.notify();
+        self.submit_column_task(&text, input, target, true, cx);
     }
 
     pub(super) fn open_sort_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -28,7 +28,7 @@ pub const PUSH_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs
 /// A request must finish reading its body within this time, even if the peer keeps sending bytes.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 /// Maximum JSON sync response size (32 MiB) so a corrupt or hostile server cannot OOM the client.
-const MAX_SYNC_RESPONSE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_SYNC_RESPONSE_BYTES: u64 = fern_core::sync::MAX_SYNC_RESPONSE_BYTES as u64;
 /// Extra byte budget on encrypted attachment downloads (9-byte header + 12-byte nonce + 16-byte tag).
 const E2EE_FILE_OVERHEAD: u64 = 64;
 /// Maximum error response body bytes read when reporting non-2xx HTTP sync failures.

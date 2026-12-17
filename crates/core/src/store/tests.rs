@@ -41,6 +41,47 @@ fn add_complete_delete() -> Result<()> {
 }
 
 #[test]
+fn background_reads_cannot_create_or_upgrade_a_profile() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("tasks.db");
+    assert!(Store::open_read_only(&path).is_err());
+    assert!(!path.exists());
+    let legacy = Connection::open(&path)?;
+    legacy.execute_batch(MIGRATIONS[0])?;
+    legacy.pragma_update(None, "user_version", 1)?;
+    assert!(Store::open_read_only(&path).is_err());
+    assert_eq!(legacy.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?, 1);
+    drop(legacy);
+    let live = Store::open(&path)?;
+    live.add_task("Before")?;
+    let read = Store::open_read_only(&path)?;
+    assert!(read.add_task("Unwanted").is_err());
+    read.read_snapshot(|snapshot| {
+        assert_eq!(snapshot.tasks()?.len(), 1);
+        live.add_task("During")?;
+        assert_eq!(snapshot.tasks()?.len(), 1);
+        Ok(())
+    })?;
+    assert_eq!(read.tasks()?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn serialized_profile_round_trip_preserves_sync_identity_and_task_data() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let device = store.sync_device()?;
+    let task = store.add_task("Задача 📌")?;
+    store.set_notes(task.id, "東京")?;
+    let reopened = Store::open_from_bytes(&store.to_bytes()?)?;
+    assert_eq!(reopened.sync_device()?, device);
+    assert_eq!(reopened.sync_request()?.body, store.sync_request()?.body);
+    assert_eq!(reopened.tasks()?, store.tasks()?);
+    reopened.add_task("Next")?;
+    assert_eq!(Store::open_from_bytes(&reopened.to_bytes()?)?.tasks()?.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn reopen_keeps_data() -> Result<()> {
     let dir = std::env::temp_dir().join(format!("fern-test-{}", Uuid::now_v7()));
     std::fs::create_dir_all(&dir)?;
@@ -3695,5 +3736,33 @@ fn settings_batch_reads_exact_keys_and_prefixes_safely() -> Result<()> {
     assert!(!batch.contains_key("kanban_section_color:not_a_match"));
     assert!(!batch.contains_key("prefixXwild:miss"));
     assert!(!batch.contains_key("unrelated"));
+    Ok(())
+}
+
+#[test]
+fn bare_rules_stay_undated_until_completion_unless_resolved_from_text() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let today = chrono::Local::now().date_naive();
+    let daily = Recurrence::new(crate::Frequency::Daily, 1);
+    let draft = TaskDraft { title: "Daily".into(), repeat: Some(daily.clone()), ..Default::default() };
+    let task = store.create_task(draft.clone(), true)?;
+    assert_eq!(task.due_date, None, "preserve structured drafts from plugins and Web");
+    let (typed, _) = crate::quick_add::QuickAddOptions::default().resolve(
+        "Daily every day", &View::All, &[], &store.preferences()?, today, true,
+    );
+    assert_eq!(typed.due_date, Some(today));
+    assert!(store.complete(task.id, true)?.is_some());
+    assert_eq!(store.task(task.id)?.unwrap().due_date, today.succ_opt());
+
+    for field in [TaskDraft { start_date: Some(today), ..draft.clone() },
+                  TaskDraft { deadline: Some(today), ..draft }] {
+        let scheduled = store.create_task(field, true)?;
+        store.set_repeat(scheduled.id, Some(daily.clone()), today)?;
+        assert!(store.task(scheduled.id)?.unwrap().due_date.is_none());
+        assert!(store.complete(scheduled.id, true)?.is_some());
+        let next = store.task(scheduled.id)?.unwrap();
+        assert_eq!(next.start_date.or(next.deadline), today.succ_opt());
+        assert_eq!(next.due_date, None);
+    }
     Ok(())
 }

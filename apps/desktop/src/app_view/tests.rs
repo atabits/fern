@@ -436,6 +436,43 @@ fn sidebar_rail_drag_reorders_navigation_icons(cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn cancelling_completion_from_a_reminder_keeps_the_alert_and_original_task(cx: &mut gpui::TestAppContext) {
+    use crate::reminders::{NoticeAction, Reply};
+    use desktop_common::plugin_bus::{PluginHookDecision as Decision, PluginHooksGlobal};
+    use std::sync::Arc;
+
+    cx.update(theme::init);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Keep the reminder").unwrap();
+    let notice = Notice {
+        target: Target::Task(task.id),
+        title: task.title.clone(),
+        at: chrono::Local::now().naive_local(),
+        constant: false,
+        has_goal: false,
+    };
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store.clone(), false, window, cx));
+    cx.update(|window, cx| {
+        PluginHooksGlobal::set_global(PluginHooksGlobal::new(
+            Arc::new(|_| Ok(Decision::Allow)),
+            Arc::new(|_| Ok(Decision::Cancel(String::new()))),
+            Arc::new(|_| Ok(Decision::Allow)),
+        ), cx);
+        app.update(cx, |app, cx| {
+            app.push_active_alerts(vec![notice.clone()], cx);
+            app.add_notices(vec![notice.clone()], cx);
+            app.answer_notice(&notice, Reply::Action(NoticeAction::Complete), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(app.read(cx).has_active_alert(notice.target));
+        assert!(app.read(cx).notices.items.contains(&notice));
+    });
+    assert_eq!(store.task(task.id).unwrap(), Some(task));
+}
+
+#[gpui::test]
 fn active_alert_banner_snoozes_and_completes_task(cx: &mut gpui::TestAppContext) {
     cx.update(theme::init);
     let store = Rc::new(Store::open_in_memory().unwrap());
@@ -1152,8 +1189,9 @@ fn sync_exchange_performs_paginated_pull_and_outbound_push() {
 
     let mut seen_requests: Vec<serde_json::Value> = Vec::new();
     let mut call_ix = 0usize;
-    let outcome = super::sync_loop::run_sync_exchange(
+    let outcome = desktop_sync::exchange::run_sync_exchange(
         &store,
+        desktop_sync::exchange::SyncPeer::Cloud,
         None,
         |body| {
             seen_requests.push(body.clone());
@@ -1181,6 +1219,7 @@ fn sync_exchange_performs_paginated_pull_and_outbound_push() {
     let _ = outcome;
 
     assert_eq!(seen_requests.len(), 2);
+    assert!(seen_requests.iter().all(|body| body.get("limit").is_none()));
     assert!(
         !seen_requests[0]["changes"].as_array().unwrap().is_empty(),
         "first request must push local task changes"

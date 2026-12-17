@@ -105,6 +105,7 @@ pub struct SearchModal {
     plugin_hits: Vec<PluginSearchHit>,
     last_plugin_query: String,
     pending_complete: HashSet<Id>,
+    load_error: Option<String>,
     all_tasks: Vec<Task>,
     all_habits: Vec<Habit>,
     all_lists: Vec<List>,
@@ -154,11 +155,6 @@ impl SearchModal {
         })
         .detach();
         cx.subscribe(&input, |this, _, _: &Submitted, cx| this.open_selected(cx)).detach();
-        let all_tasks = store.tasks().unwrap_or_default();
-        let all_habits = store.habits().unwrap_or_default();
-        let all_lists = store.lists().unwrap_or_default();
-        let archived_list_ids = fern_core::ListTree::build(&all_lists).effectively_archived_ids();
-        let all_tags = store.tags().unwrap_or_default();
         cx.observe_global::<desktop_common::data_version::DataVersion>(|this, cx| {
             if desktop_common::data_version::changed_elsewhere(cx.entity_id(), cx) {
                 this.reload_cache();
@@ -176,7 +172,7 @@ impl SearchModal {
         .detach();
         let custom_from = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.range_from, cx));
         let custom_until = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.range_until, cx));
-        Self {
+        let mut modal = Self {
             store,
             input,
             filter: Filter::All,
@@ -188,11 +184,12 @@ impl SearchModal {
             plugin_hits: Vec::new(),
             last_plugin_query: String::new(),
             pending_complete: HashSet::new(),
-            all_tasks,
-            all_habits,
-            all_lists,
-            archived_list_ids,
-            all_tags,
+            load_error: None,
+            all_tasks: Vec::new(),
+            all_habits: Vec::new(),
+            all_lists: Vec::new(),
+            archived_list_ids: HashSet::new(),
+            all_tags: Vec::new(),
             results_rows: Vec::new(),
             results_list_state: ListState::new(0, ListAlignment::Top, px(200.)),
             search_task: None,
@@ -204,7 +201,9 @@ impl SearchModal {
             custom_until,
             custom_open: false,
             selected: 0,
-        }
+        };
+        modal.reload_cache();
+        modal
     }
 
     fn emit_close(&mut self, event: SearchEvent, cx: &mut Context<Self>) {
@@ -240,11 +239,23 @@ impl SearchModal {
     }
 
     fn reload_cache(&mut self) {
-        self.all_tasks = self.store.tasks().unwrap_or_default();
-        self.all_habits = self.store.habits().unwrap_or_default();
-        self.all_lists = self.store.lists().unwrap_or_default();
-        self.archived_list_ids = fern_core::ListTree::build(&self.all_lists).effectively_archived_ids();
-        self.all_tags = self.store.tags().unwrap_or_default();
+        use desktop_common::task_snapshot::{TaskSnapshot, report_error};
+        match self.store.read_snapshot(|store| Ok((TaskSnapshot::load(store)?, store.habits()?))) {
+            Ok((snapshot, habits)) => {
+                self.archived_list_ids = fern_core::ListTree::build(&snapshot.lists).effectively_archived_ids();
+                self.all_tasks = snapshot.tasks;
+                self.all_lists = snapshot.lists;
+                self.all_tags = snapshot.tags;
+                self.all_habits = habits;
+                self.load_error = None;
+            }
+            Err(err) => self.load_error = Some(report_error("search_modal", &err)),
+        }
+    }
+
+    fn retry_read(&mut self, cx: &mut Context<Self>) {
+        self.reload_cache();
+        self.refresh(cx);
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -822,7 +833,8 @@ impl SearchModal {
                 let task_id = task.id;
                 let entity_id = cx.entity_id();
                 let weak = cx.weak_entity();
-                desktop_common::plugin_bus::run_before_task_complete_hook(
+                desktop_common::plugin_bus::run_checked_completion_hook(
+                    self.store.clone(),
                     task,
                     cx,
                     move |allowed, cx| {
@@ -865,6 +877,10 @@ impl SearchModal {
     fn open_selected(&mut self, cx: &mut Context<Self>) {
         let mut events = self.visible_events();
         if events.is_empty() {
+            if self.load_error.is_some() {
+                self.retry_read(cx);
+                return;
+            }
             let query = self.query(cx);
             if !query.is_empty() {
                 self.emit_close(SearchEvent::CreateTask(query), cx);
@@ -1282,7 +1298,7 @@ impl Render for SearchModal {
             Vec::new()
         };
 
-        let nothing = has_query && !self.pending_search && self.results_rows.is_empty();
+        let nothing = has_query && self.load_error.is_none() && !self.pending_search && self.results_rows.is_empty();
         let entrance = ui::motion::ease(ui::motion::enter("search-open", ui::motion::FAST, window, cx));
         let height = (self.results_rows.len() as f32 * 38.).clamp(180., 362.);
         let height = ui::motion::value("results-height", height, ui::motion::NORMAL, window, cx);
@@ -1470,6 +1486,9 @@ impl Render for SearchModal {
                     .when(self.filter == Filter::All || self.filter == Filter::Tags, |el| el.child(chip(Filter::Tags, strings.search_filter_tag, cx)))
                     .when(self.filter == Filter::All || self.filter == Filter::Lists, |el| el.child(chip(Filter::Lists, strings.search_filter_list, cx))),
             )
+            .when_some(self.load_error.as_deref(), |el, error| {
+                el.child(desktop_common::task_snapshot::retry_banner(error, Self::retry_read, cx))
+            })
             .child(results_body)
             .child({
                 let kbd = |text: &'static str| {

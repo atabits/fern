@@ -117,6 +117,21 @@ pub struct TaskDraft {
     pub deadline: Option<NaiveDate>,
 }
 
+impl TaskDraft {
+    /// A bare recurrence needs a first occurrence. Explicit schedules (including
+    /// horizons with their own rollover rules) keep their original meaning.
+    pub fn anchor_undated_repeat(&mut self, today: NaiveDate) {
+        if self.repeat.is_some()
+            && self.due_date.is_none()
+            && self.start_date.is_none()
+            && self.deadline.is_none()
+            && self.horizon.is_none()
+        {
+            self.due_date = Some(today);
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Task {
     pub id: Id,

@@ -399,7 +399,9 @@ impl MatrixView {
         cx.subscribe(&input, |this, input, _: &desktop_common::text_input::Changed, cx| {
             let text = input.read(cx).text().to_owned();
             let list_names = fern_core::quick_add::list_match_candidates(&this.lists);
-            let parsed = fern_core::parse_quick_add_with(&text, Local::now().date_naive(), &list_names, this.preferences.recognition);
+            let parsed = fern_core::parse_quick_add_with_horizons(
+                &text, Local::now().date_naive(), &list_names, this.preferences.recognition, this.preferences.features.horizons,
+            );
             input.update(cx, |input, cx| input.set_highlights(parsed.spans, cx));
         })
         .detach();
@@ -416,6 +418,7 @@ impl MatrixView {
                 }
                 this.submitting_quadrant_task = true;
                 let raw_title = title.clone();
+                let submitted = title.clone();
                 let rule = this.rules[quadrant].clone();
                 let store = this.store.clone();
                 let input_entity = input.clone();
@@ -469,7 +472,7 @@ impl MatrixView {
                     let before_res = cx
                         .background_spawn(async move { hooks.run_before_task_create(draft_json) })
                         .await;
-                    let (final_draft, top) = match before_res {
+                    let (final_draft, top, parent_id) = match before_res {
                         Ok(desktop_common::plugin_bus::PluginHookDecision::Cancel(reason)) => {
                             cx.update(|cx| {
                                 let fallback = i18n::t(cx).plugins_task_create_cancelled;
@@ -482,37 +485,37 @@ impl MatrixView {
                             return;
                         }
                         Ok(desktop_common::plugin_bus::PluginHookDecision::Modify(modified_json)) => {
-                            match desktop_common::plugin_bus::parse_task_draft_from_hook_json(
+                            match desktop_common::plugin_bus::parse_hook_creation(
                                 &modified_json,
                                 default_top,
                             ) {
                                 Ok(pair) => pair,
                                 Err(err) => {
                                     desktop_common::logging::log_error("matrix_ui", format!("plugin beforeTaskCreate returned invalid draft: {err:#}"));
-                                    (base_draft, default_top)
+                                    (base_draft, default_top, None)
                                 }
                             }
                         }
                         Ok(desktop_common::plugin_bus::PluginHookDecision::Allow) => {
-                            (base_draft, default_top)
+                            (base_draft, default_top, None)
                         }
                         Err(err) => {
                             desktop_common::logging::log_error("matrix_ui", format!("plugin beforeTaskCreate hook failed: {err:#}"));
-                            (base_draft, default_top)
+                            (base_draft, default_top, None)
                         }
                     };
 
-                    let mut cleared = false;
+                    let mut saved = false;
                     let _ = this.update(cx, |this, cx| {
                         this.submitting_quadrant_task = false;
-                        match this.store.create_task(final_draft, top) {
+                        match this.store.create_task_with_parent(final_draft, top, parent_id) {
                             Ok(task) => {
-                                cleared = true;
+                                saved = true;
                                 desktop_common::data_version::data_changed_scoped(
-                        cx.entity_id(),
-                        desktop_common::data_version::DataScope::TASKS,
-                        cx,
-                    );
+                                    cx.entity_id(),
+                                    desktop_common::data_version::DataScope::TASKS,
+                                    cx,
+                                );
                                 this.reload(cx);
                                 this.notice = this.destination_notice(quadrant, &task, today, i18n::t(cx));
                             }
@@ -523,9 +526,13 @@ impl MatrixView {
                             }
                         }
                     });
-                    if cleared {
+                    if saved {
                         let _ = window_handle.update(cx, |_, window, cx| {
-                            input_entity.update(cx, |input, cx| input.clear(window, cx));
+                            input_entity.update(cx, |input, cx| {
+                                if input.text() == submitted {
+                                    input.clear(window, cx);
+                                }
+                            });
                         });
                     }
                 })
@@ -543,10 +550,10 @@ impl MatrixView {
             };
             input.update(cx, |input, cx| input.clear(window, cx));
             desktop_common::data_version::data_changed_scoped(
-                        cx.entity_id(),
-                        desktop_common::data_version::DataScope::TASKS,
-                        cx,
-                    );
+                cx.entity_id(),
+                desktop_common::data_version::DataScope::TASKS,
+                cx,
+            );
             this.reload(cx);
             this.notice = this.destination_notice(quadrant, &task, today, i18n::t(cx));
         })
@@ -592,7 +599,9 @@ impl MatrixView {
         let archived = list_tree.effectively_archived_ids();
         let available = |id: Id| list_tree.contains(id) && !archived.contains(&id);
         let list_names = fern_core::quick_add::list_match_candidates(&lists);
-        let mut parsed = fern_core::parse_quick_add_with(input, today, &list_names, preferences.recognition);
+        let mut parsed = fern_core::parse_quick_add_with_horizons(
+            input, today, &list_names, preferences.recognition, preferences.features.horizons,
+        );
         let title = if parsed.title.is_empty() { input.trim() } else { &parsed.title };
         let (priority, date) = rule.new_task_defaults(today);
         let preferred = preferences.default_list.filter(|id| available(*id));
@@ -624,14 +633,18 @@ impl MatrixView {
         {
             parsed.tags.push(tag.clone());
         }
-        let due_date = parsed
-            .due_date
-            .filter(|_| parsed.explicit_date)
-            .or(date)
-            .or_else(|| defaults.date.filter(|_| rule.dates.is_empty()).map(|date| date.date(today)))
-            .or(parsed.due_date)
-            .or_else(|| parsed.repeat.is_some().then_some(today));
-        let reminders = if due_date.is_some() {
+        // A typed horizon is a schedule in its own right. Only fill the quadrant's
+        // date when there is no explicit date or horizon to preserve.
+        let due_date = if parsed.horizon.is_some() && !parsed.explicit_date {
+            None
+        } else {
+            parsed.due_date.filter(|_| parsed.explicit_date)
+                .or(date)
+                .or_else(|| defaults.date.filter(|_| rule.dates.is_empty()).map(|date| date.date(today)))
+                .or(parsed.due_date)
+                .or_else(|| (parsed.repeat.is_some() && parsed.deadline.is_none()).then_some(today))
+        };
+        let reminders = if due_date.is_some() || parsed.deadline.is_some() {
             defaults.reminders_for(parsed.due_time.is_some()).to_vec()
         } else {
             Vec::new()
@@ -645,6 +658,8 @@ impl MatrixView {
                 due_date,
                 due_time: parsed.due_time,
                 repeat: parsed.repeat,
+                horizon: parsed.horizon,
+                deadline: parsed.deadline,
                 reminders,
                 tags: parsed.tags,
                 ..Default::default()
@@ -759,7 +774,8 @@ impl MatrixView {
                 return;
             }
             let weak = cx.weak_entity();
-            desktop_common::plugin_bus::run_before_task_complete_hook(
+            desktop_common::plugin_bus::run_checked_completion_hook(
+                self.store.clone(),
                 &task,
                 cx,
                 move |allowed, cx| {

@@ -80,17 +80,30 @@ impl Store {
         top: bool,
         parent_id: Option<Id>,
     ) -> Result<Task> {
+        match parent_id {
+            Some(id) => self.create_task_with_setup(draft, top, |store, task| store.set_parent(task, Some(id))),
+            None => self.create_task(draft, top),
+        }
+    }
+
+    /// Apply extra placement rules (for example a board column) before making
+    /// a new task visible. The callback may only perform local store operations.
+    pub fn create_task_with_setup(
+        &self,
+        draft: TaskDraft,
+        top: bool,
+        setup: impl FnOnce(&Self, Id) -> Result<()>,
+    ) -> Result<Task> {
         self.in_tx(|| {
             let task = self.insert_task_draft(draft, top)?;
-            if let Some(pid) = parent_id {
-                self.set_parent(task.id, Some(pid))?;
-                return self.task(task.id)?.context("created task not found");
-            }
-            Ok(task)
+            setup(self, task.id)?;
+            self.task(task.id)?.context("created task not found")
         })
     }
 
     fn insert_task_draft(&self, mut draft: TaskDraft, top: bool) -> Result<Task> {
+        // Preserve structured plugin and Web drafts verbatim, including an
+        // explicitly undated recurrence. Text entry resolves its own defaults.
         let tags = std::mem::take(&mut draft.tags);
         let checklist = std::mem::take(&mut draft.checklist);
         let section = draft.section_id;
@@ -310,7 +323,14 @@ impl Store {
     /// ancestors when a subtask is reopened. Returns the repeating copy (if
     /// any) and the list of descendants newly completed alongside `id`.
     pub fn complete_with_cascaded(&self, id: Id, completed: bool) -> Result<(Option<Id>, Vec<Id>)> {
-        if completed && let Some(task) = self.task(id)? {
+        if completed && let Some(mut task) = self.task(id)? {
+            // Older clients could save a bare rule. Advance those tasks on the
+            // next explicit completion without rewriting profiles during upgrade.
+            if task.repeat.is_some() && task.due_date.is_none() && task.start_date.is_none()
+                && task.deadline.is_none() && task.horizon.is_none() && !task.is_completed()
+            {
+                task.due_date = Some(chrono::Local::now().date_naive());
+            }
             if let (Some(repeat), Some(anchor_date)) = (
                 task.repeat.clone(),
                 task.due_date.or(task.start_date).or(task.deadline),
@@ -616,13 +636,14 @@ impl Store {
         })
     }
 
-    /// Sets or clears the repeat rule. A repeating task needs a due date, deadline, or matching horizon;
+    /// Sets or clears the repeat rule. A repeating task needs a due/start date, deadline, or matching horizon;
     /// `today` is used when the task has none of those.
     pub fn set_repeat(&self, id: Id, repeat: Option<Recurrence>, today: NaiveDate) -> Result<()> {
         self.in_tx(|| {
             if let Some(ref rule) = repeat
                 && let Some(task) = self.task(id)?
                 && task.due_date.is_none()
+                && task.start_date.is_none()
                 && task.deadline.is_none()
                 && !task.horizon.is_some_and(|h| h.advance_for_recurrence(rule).is_some())
             {

@@ -1,5 +1,5 @@
 use chrono::Duration;
-use desktop_common::plugin_bus::{PluginHooksGlobal, run_before_task_complete_hook};
+use desktop_common::plugin_bus::{PluginHooksGlobal, run_checked_completion_hook};
 use desktop_common::text_input::{Changed, Mode, Submitted, TextInput};
 use desktop_common::{calendar, completion_mark, data_version, task_ops};
 use fern_core::{Id, ScheduleBucket, Task, TaskDraft};
@@ -415,7 +415,7 @@ impl ThingsView {
             }
             let weak = cx.weak_entity();
             let window_handle = window.window_handle();
-            run_before_task_complete_hook(&task, cx, move |allowed, cx| {
+            run_checked_completion_hook(self.store.clone(), &task, cx, move |allowed, cx| {
                 let mut should_refocus = None;
                 let _ = weak.update(cx, |this, cx| {
                     this.pending_complete.remove(&id);

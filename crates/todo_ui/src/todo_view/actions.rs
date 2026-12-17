@@ -729,6 +729,54 @@ impl TodoView {
         }
     }
 
+    /// Keep a drop (including reparenting), checkbox or batch as one decision.
+    /// No transaction is held across a plugin callback.
+    pub(super) fn with_completion_approval(
+        &mut self,
+        ids: &[Id],
+        completing: bool,
+        cx: &mut Context<Self>,
+        apply: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let Some(hooks) = desktop_common::plugin_bus::PluginHooksGlobal::global(cx)
+            .filter(|hooks| completing && hooks.is_active())
+        else {
+            apply(self, cx);
+            return;
+        };
+        let mut tasks = Vec::new();
+        for &id in ids {
+            if self.pending_complete.contains(&id) || self.completing.contains_key(&id) {
+                return;
+            }
+            let Some(Some(task)) = self.check(self.store.task(id)) else {
+                cx.notify();
+                return;
+            };
+            if !task.is_closed() && !task.is_deleted() {
+                tasks.push(task);
+            }
+        }
+        if tasks.is_empty() {
+            apply(self, cx);
+            return;
+        }
+        self.pending_complete.extend(tasks.iter().map(|t| t.id));
+        let weak = cx.weak_entity();
+        hooks.approve_current(self.store.clone(), tasks, cx, move |allowed, snapshots, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                for task in snapshots {
+                    this.pending_complete.remove(&task.id);
+                }
+                if allowed {
+                    apply(this, cx);
+                } else {
+                    cx.notify();
+                }
+            });
+        });
+    }
+
     pub(super) fn toggle(&mut self, id: Id, completed: bool, cx: &mut Context<Self>) {
         if self.is_task_id_read_only(id) {
             return;
@@ -749,53 +797,21 @@ impl TodoView {
             return;
         }
         // Unchecking a "Won't Do" task reopens it, as in the original.
-        let wont_do = self.tasks.iter().any(|t| t.id == id && t.is_wont_do());
-        let task = self.tasks.iter().find(|t| t.id == id).cloned();
-        match task {
-            // Completing offers Undo, also for a repeating task, which moves to its next date.
-            Some(task) if completed && !wont_do => {
-                if desktop_common::plugin_bus::PluginHooksGlobal::global(cx)
-                    .is_some_and(|h| h.is_active())
-                {
-                    if !self.pending_complete.insert(id) {
-                        return;
-                    }
-                    let weak = cx.weak_entity();
-                    desktop_common::plugin_bus::run_before_task_complete_hook(
-                        &task,
-                        cx,
-                        move |allowed, cx| {
-                            let _ = weak.update(cx, |this, cx| {
-                                this.pending_complete.remove(&id);
-                                if !allowed || this.is_task_id_read_only(id) {
-                                    cx.notify();
-                                    return;
-                                }
-                                let current = this
-                                    .tasks
-                                    .iter()
-                                    .find(|t| t.id == id)
-                                    .cloned()
-                                    .or_else(|| this.store.task(id).ok().flatten());
-                                if let Some(current) = current
-                                    && !current.is_closed()
-                                {
-                                    this.finish_complete_task(&current, cx);
-                                    this.reload(cx);
-                                }
-                            });
-                        },
-                    );
-                    return;
-                }
-                self.finish_complete_task(&task, cx);
-            }
-            _ => {
-                let result =
-                    if wont_do { self.store.set_wont_do(id, false) } else { self.store.set_completed(id, completed) };
-                self.check(result);
-            }
+        let Some(Some(task)) = self.check(self.store.task(id)) else { return };
+        if completed && !task.is_wont_do() {
+            if task.is_completed() || task.is_deleted() { return; }
+            self.with_completion_approval(&[id], true, cx, move |this, cx| {
+                this.finish_complete_task(&task, cx);
+                this.reload(cx);
+            });
+            return;
         }
+        let result = if task.is_wont_do() {
+            self.store.set_wont_do(id, false)
+        } else {
+            self.store.set_completed(id, completed)
+        };
+        self.check(result);
         self.reload(cx);
     }
 
@@ -934,6 +950,12 @@ impl TodoView {
     /// a tag tags it, Today/Tomorrow set its date, Completed completes it, Trash deletes it.
     pub(super) fn drop_on_view(&mut self, view: View, id: Id, cx: &mut Context<Self>) {
         self.clear_task_drag_state();
+        self.with_completion_approval(&[id], view == View::Completed, cx, move |this, cx| {
+            this.finish_drop_on_view(view, id, cx);
+        });
+    }
+
+    fn finish_drop_on_view(&mut self, view: View, id: Id, cx: &mut Context<Self>) {
         if self.is_task_id_read_only(id) {
             return;
         }

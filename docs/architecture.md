@@ -15,8 +15,8 @@ crates/
   i18n/                  Static translation tables (13 locales: EN, RU, ZH_CN, ZH_TW, DE, ES, FR,
                          PT_BR, JA, KO, PL, IT, TR) and CurrentLocale global
   desktop_common/        Shared actions, keymap, text_input, calendar helpers, audio synthesis,
-                         export, undo, portable paths, DataVersion, StickyOpener, layout tokens
-  desktop_sync/          Background sync runner, two-way CalDAV client, and iCal subscriptions
+                         export, undo, paths, DataVersion, task snapshots and plugin events
+  desktop_sync/          Cloud and self-hosted exchange, two-way CalDAV and iCal subscriptions
   task_ui/               Shared task UI (rows, menus, due picker, drag-and-drop, lists panel,
                          list/tag dialogs, search modal, print, task details)
   plugins/               Sandboxed QuickJS-NG (ES2022) runtime, manifest validation, permissions,
@@ -32,10 +32,10 @@ crates/
   settings_ui/           Modular Settings window (General, Appearance, Shortcuts, Data & Sync, Integrations, About)
   sticky_ui/             Floating desktop sticky notes
   summary_ui/            Auto-generated Markdown Summary reports & templates
-  things_ui/             Optional Things-style workspace (Beta)
+  things_ui/             Legacy Things workspace retained for compatibility tests
   todo_ui/               Task list, Kanban boards, and Timeline views
 apps/
-  desktop/               Thin native desktop shell (main, window frame, sidebar, settings window,
+  desktop/               Thin native desktop shell (profile recovery, window frame, sidebar, settings window,
                          quick add window, reminders, global hotkeys, tray, updater, user themes)
   cli/                   fern-cli — lightweight CLI for tasks, search, JSON output, and IPC reload
   server/                fern-server — self-hosted HTTP sync server (Protocol v3)
@@ -44,14 +44,30 @@ apps/
 ## Crate Boundaries
 
 - Keep `apps/desktop` thin: feature UI belongs in its corresponding `crates/<feature>_ui` crate.
-- Sibling `*_ui` crates do not depend on each other (except `todo_ui -> summary_ui, horizons_ui`).
+- Feature screens share task controls through `task_ui`. The only dependency between screens is `todo_ui -> summary_ui`. Run `python3 script/check-architecture` to check these edges, headless dependencies, cycles and development features.
+- The desktop shell no longer mounts `things_ui`. Workspace maintainers keep its tests and WASM check for compatibility with existing consumers. Preserve old preference decoding and `fern_core::things::ProjectProgress`, which Tasks still uses. Revisit removal only after checking shared consumers and saved profiles.
 - Cross-view actions flow through GPUI `EventEmitter` + `cx.subscribe` / `cx.subscribe_in` in `apps/desktop/src/app_view.rs`, and cross-window refresh uses `desktop_common::data_version::data_changed`.
 - `crates/core` has no GPUI dependency, enabling reuse across `apps/server`, WebAssembly targets, and future mobile clients (via UniFFI).
+
+## Task creation and refresh
+
+`fern_core::quick_add::QuickAddOptions` resolves typed text, explicit picker values, the current view and user defaults. Calendar uses its selected day, Matrix applies its quadrant rules and the CLI honors explicit flags. All use the same project path resolver. A recurrence typed without a date, deadline or horizon starts today. Structured drafts from Web and plugins can remain undated. Their next explicit completion advances the recurrence without a bulk rewrite during upgrade.
+
+The desktop runs interception hooks before opening a write transaction. `fern_core::plugin_task` translates the shared JS fields. The store commits placement, tags and checklist together. Calendar stages attachments before saving. Quick Add reports optional attachment failures separately after the task has been saved.
+
+The Tasks view reads lists, tags, filters and counts in one deferred SQLite transaction. External disk refreshes use a read-only `DbRunner` connection. New requests, navigation and local reloads cancel delivery of an earlier result. Tasks, Horizons and Search retain their previous data on read failure and offer a retry.
+
+## Profile recovery
+
+Startup preserves the original database path for an unsupported schema, a busy database or an I/O failure. Only an explicit SQLite corruption diagnosis triggers automatic quarantine. An imported backup is copied and migrated in isolation. For bundled files the desktop uses a sibling restore journal and an unsynced transaction marker in SQLite. Recovery runs before opening views. A failed or interrupted import is retained as `restore.failed-*.db` for manual retry. A daily database-only backup leaves the attachment directory in place.
+
+If a restore was interrupted, restart the updated desktop once so it can finish recovery before switching to an older build. Check the tasks and attachments before retrying the import in Settings. A crash can happen after SQLite has committed the new data. Replaying a backup then would overwrite later changes.
 
 ## Sync, Fern Cloud & End-to-End Encryption
 
 Devices can stay 100% local, sync through **Fern Cloud**, or sync through a self-hosted `fern-server` row by row (`crates/core/src/sync.rs`, `crates/core/src/cloud.rs`, and `crates/desktop_sync/`):
 
+- `desktop_sync::exchange` batches outgoing rows and drains incoming pages before applying a batch in one transaction. Fern Cloud keeps its existing request format. Self-hosted clients use the optional Protocol v3 `limit` on every page. [Self-hosting](self-hosting.md) covers upgrades and size limits.
 - SQLite triggers record every write to synced tables in `sync_log` (`table`, `row key`, `timestamp`), so all write paths are captured consistently. `compact_sync_log` retains only the latest entry per row.
 - Each device sends `changes_since(position)` and applies remote changes with `apply_changes` using last-write-wins watermarks, deferred foreign-key validation at commit, and echo suppression so applied changes are not re-logged.
 - **Fern Cloud Zero-Knowledge Vault (`crates/core/src/cloud.rs`):** Accounts use a split-key design. Clients run **Argon2id** (`m=19456 KiB, t=2, p=1`, unique 16-byte salt) and split the master key via **HKDF-SHA256** into an `auth_key` (sent over TLS and hashed again server-side with Argon2id) and a client-only `kek` that unwraps a random 256-bit `VaultKey` (ChaCha20-Poly1305). A 256-bit Crockford Base32 **Recovery Key** independently wraps the same `VaultKey`, enabling password changes and recovery without re-encrypting rows. On Desktop, sessions persist in an OS-protected `cloud-session.vault` whose master key is stored in the OS keychain via GPUI (Windows Credential Manager, macOS Keychain, Linux Secret Service, with DPAPI/`0600` local fallback); HTTP calls share pooled keep-alive agents behind a single-flight session coordinator, and real-time cross-device push uses single-use-ticket Server-Sent Events (`/api/v1/events`).
@@ -74,7 +90,7 @@ Devices can stay 100% local, sync through **Fern Cloud**, or sync through a self
 ## Conventions
 
 - **GPUI Views:** Views are GPUI entities implementing `Render`, communicating via `EventEmitter` events and subscriptions instead of direct sibling dependencies.
-- **UI Primitives & Tokens:** Reusable elements live in `crates/ui` as `RenderOnce` builders. Views read colors strictly from `Color` or `cx.theme().colors()` — never hardcoded RGB literals.
+- **UI Primitives & Tokens:** Reusable elements live in `crates/ui` as `RenderOnce` builders. Use `Color` or `cx.theme().colors()` for application chrome. The classic Life Clock face and the user-selected sticky-note color schemes have dedicated palettes. Check their foreground contrast on both light and dark backgrounds when changing those palettes.
 - **Icons:** Referenced via `IconName` (`crates/icons`), backed by SVGs in `assets/icons/`. Unit tests assert every variant has a matching asset.
 - **Internationalization:** All user-visible strings live in `crates/i18n/src/` across all 13 locales (`EN`, `RU`, `ZH_CN`, `ZH_TW`, `DE`, `ES`, `FR`, `PT_BR`, `JA`, `KO`, `PL`, `IT`, `TR`).
 - **Text Input:** Editable fields share `desktop_common::text_input::TextInput`, which clips text, selection, and carets to the viewport with consistent mouse/IME hit-testing and bounded flex widths (`flex_1().min_w_0()`).

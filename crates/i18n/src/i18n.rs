@@ -483,6 +483,8 @@ pub struct Strings {
     pub matrix_not_urgent_unimportant: &'static str,
     pub search_placeholder: &'static str,
     pub search_hint: &'static str,
+    pub task_read_failed: &'static str,
+    pub retry: &'static str,
     pub nothing_found: &'static str,
     pub search_filter_task: &'static str,
     pub search_filter_tag: &'static str,
@@ -1032,6 +1034,7 @@ pub struct Strings {
     pub db_integrity: &'static str,
     pub db_integrity_ok: &'static str,
     pub db_integrity_issue: &'static str,
+    pub db_open_failed: &'static str,
     /// `{file}` is replaced by the preserved corrupt database filename.
     pub db_corrupt_recovered: &'static str,
     pub save_diagnostic_log: &'static str,

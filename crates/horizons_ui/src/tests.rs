@@ -22,6 +22,31 @@ fn bounds_of(
 }
 
 #[gpui::test]
+fn failed_read_preserves_horizon_tasks_and_counts_until_retry(cx: &mut TestAppContext) {
+    setup_app(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.db");
+    let store = Rc::new(Store::open(&path).unwrap());
+    store.add_task("Keep me").unwrap();
+    let connection = rusqlite::Connection::open(path).unwrap();
+    let (view, cx) = cx.add_window_view(|window, cx| HorizonsView::new(store.clone(), window, cx));
+    let counts = cx.update(|_, cx| view.read(cx).slot_open_counts);
+    connection.execute("UPDATE tasks SET title = CAST(title AS BLOB)", []).unwrap();
+    cx.update(|_, cx| view.update(cx, |view, cx| {
+        view.sync_external(cx);
+        assert!(view.load_error.is_some() && view.dirty);
+        assert_eq!(view.tasks[0].title, "Keep me");
+        assert_eq!(view.slot_open_counts, counts);
+    }));
+    connection.execute("UPDATE tasks SET title = 'Repaired'", []).unwrap();
+    cx.update(|_, cx| view.update(cx, |view, cx| {
+        view.reload(cx);
+        assert!(view.load_error.is_none() && !view.dirty);
+        assert_eq!(view.tasks[0].title, "Repaired");
+    }));
+}
+
+#[gpui::test]
 fn horizons_fits_six_columns_edge_to_edge_at_1000px_and_persists_collapsed_strips(
     cx: &mut TestAppContext,
 ) {

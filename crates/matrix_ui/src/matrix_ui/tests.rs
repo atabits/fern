@@ -7,6 +7,70 @@ use task_ui::task_rows::{GroupBy, SortBy};
 
 use super::*;
 
+#[test]
+fn quadrant_creation_respects_deadlines_and_horizon_recognition() {
+    let store = Store::open_in_memory().unwrap();
+    let today = NaiveDate::from_ymd_opt(2026, 10, 18).unwrap();
+    let rule = &QuadrantRule::defaults()[0];
+    let mut prefs = store.preferences().unwrap();
+    for enabled in [true, false] {
+        prefs.features.horizons = enabled;
+        store.save_preferences(&prefs).unwrap();
+        let add = |input: &str| {
+            let (draft, top) = MatrixView::build_quadrant_draft(&store, rule, input, today).unwrap();
+            let id = store.create_task(draft, top).unwrap().id;
+            store.task(id).unwrap().unwrap()
+        };
+        let task = add("Релиз завтра {2026-10-25}");
+        assert_eq!(task.title, "Релиз");
+        assert_eq!(task.due_date, today.succ_opt());
+        assert_eq!(task.deadline, NaiveDate::from_ymd_opt(2026, 10, 25));
+        let task = add("Ship this week");
+        assert_eq!(task.title, if enabled { "Ship" } else { "Ship this week" });
+        assert_eq!(task.horizon.is_some(), enabled);
+        if enabled {
+            assert!(task.due_date.is_none());
+        }
+    }
+}
+
+#[gpui::test]
+fn plugin_can_set_matrix_parent_without_clearing_later_input(cx: &mut gpui::TestAppContext) {
+    use desktop_common::plugin_bus::{PluginHookDecision as Decision, PluginHooksGlobal};
+    use std::sync::Arc;
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let parent = store.add_task("Parent").unwrap().id;
+    cx.update(|cx| {
+        theme::init(cx);
+        keymap::load_default(&assets::Assets, cx).unwrap();
+        PluginHooksGlobal::set_global(PluginHooksGlobal::new(
+            Arc::new(move |mut draft| {
+                draft["parentId"] = parent.to_string().into();
+                Ok(Decision::Modify(draft))
+            }),
+            Arc::new(|_| Ok(Decision::Allow)),
+            Arc::new(|_| Ok(Decision::Allow)),
+        ), cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = MatrixView::new(store.clone(), cx);
+        view.start_add(0, window, cx);
+        view
+    });
+    cx.update(|_, cx| {
+        let input = view.read(cx).adding.as_ref().unwrap().1.clone();
+        input.update(cx, |input, cx| {
+            cx.emit(Submitted("Child".into()));
+            input.set_text("Next task", cx);
+        });
+    });
+    cx.run_until_parked();
+    let child = store.tasks().unwrap().into_iter().find(|t| t.title == "Child").unwrap();
+    assert_eq!(child.parent_id, Some(parent));
+    cx.update(|_, cx| assert_eq!(view.read(cx).adding.as_ref().unwrap().1.read(cx).text(), "Next task"));
+}
+
 #[gpui::test]
 fn long_quadrant_input_stays_visible_and_saves_in_full(cx: &mut gpui::TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());

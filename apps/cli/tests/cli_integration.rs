@@ -297,3 +297,28 @@ fn unix_mutations_send_reload_signal_to_running_desktop_socket() {
     assert_eq!(received, vec!["reload\n", "reload\n"]);
     let _ = std::fs::remove_file(&sock);
 }
+
+#[test]
+fn bare_daily_repeats_and_displayed_ids_work_after_filtering() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ids = Vec::new();
+    for title in ["Audit every day", "Аудит каждый день"] {
+        let added = run_cli(dir.path(), &["add", title]);
+        assert!(added.status.success());
+        let line = String::from_utf8(added.stdout).unwrap();
+        let id = line.split_whitespace().nth(3).unwrap();
+        ids.push(fern_core::Id::parse_str(id).unwrap());
+    }
+    assert_ne!(ids[0], ids[1]);
+    let limited = run_cli(dir.path(), &["list", "--limit", "1"]);
+    let line = String::from_utf8(limited.stdout).unwrap();
+    let shown = line.split_whitespace().nth(2).unwrap();
+    let done = parse_json_stdout(&run_cli(dir.path(), &["done", shown, "--json"]));
+    assert_eq!(done["repeated"], true);
+    assert!(done["next_due_date"].is_string());
+    let remaining = ids.iter().find(|id| id.to_string() != done["id"]).unwrap();
+    let other = parse_json_stdout(&run_cli(dir.path(), &["done", &remaining.to_string(), "--json"]));
+    assert_eq!(other["repeated"], true);
+    let list = parse_json_stdout(&run_cli(dir.path(), &["list", "--json"]));
+    assert_eq!(list.as_array().unwrap().len(), 2);
+}

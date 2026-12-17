@@ -672,3 +672,49 @@ fn internal_errors_return_500_without_leaking_sqlite_details() {
     assert!(text.contains("internal server error"), "got {text}");
     assert!(!text.contains("changes"), "must not leak SQL schema details: {text}");
 }
+
+#[test]
+fn v3_pagination_observes_encoded_bytes_without_truncating_legacy_clients() -> Result<()> {
+    let mut server = Server::open_in_memory()?;
+    let payload = "\n\"".repeat(90);
+    let changes: Vec<_> = (0..3).map(|id| json!({
+        "entity": "tasks", "key": id.to_string(), "at": 1, "row": {"notes": payload}
+    })).collect();
+    server.sync(&json!({"protocol":3, "device":"source", "changes":changes}))?;
+    let mut request = json!({"protocol":3, "device":"reader", "since":0, "limit":100});
+    for (i, change) in changes.iter().enumerate() {
+        let page = server.sync_with_limits(&request, 800, 1024)?;
+        assert_eq!(page["changes"], json!([change]));
+        assert_eq!(page["has_more"], i < 2);
+        assert!(page["position"].as_i64() > request["since"].as_i64());
+        request["since"] = page["position"].clone();
+    }
+    for protocol in [1, 2, 3] {
+        let legacy = json!({"device":"old", "protocol":protocol});
+        let answer = server.sync_with_limits(&legacy, 800, 1024)?;
+        assert_eq!(answer["changes"], json!(changes));
+        assert_eq!(answer.get("has_more").is_some(), protocol == 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_large_first_row_must_fit_the_transport_or_roll_back_the_push() -> Result<()> {
+    let mut server = Server::open_in_memory()?;
+    let big = json!({"entity":"tasks","key":"a","at":1,"row":{"notes":"x".repeat(500)}});
+    server.sync(&json!({"device":"source","changes":[big]}))?;
+    let mut request = json!({"protocol":3, "device":"reader", "limit":10});
+    let answer = server.sync_with_limits(&request, 300, 1024)?;
+    assert_eq!(answer["changes"], json!([big]));
+    assert_eq!(answer["has_more"], false);
+    request["changes"] = json!([{"entity":"tasks","key":"b","at":2,"row":{"notes":"pending"}}]);
+    assert!(server.sync_with_limits(&request, 300, 400).is_err());
+    request["changes"][0]["key"] = json!("a");
+    assert!(server.sync_with_limits(&request, 300, 400).is_err());
+    let answer = server.sync(&json!({"device":"control"}))?;
+    assert_eq!(answer["changes"], json!([big]));
+    let answer = server.sync_with_limits(&request, 300, 1024)?;
+    assert_eq!(answer["superseded"], json!([big]));
+    assert_eq!(answer["changes"], json!([]));
+    Ok(())
+}

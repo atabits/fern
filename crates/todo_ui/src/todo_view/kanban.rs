@@ -636,25 +636,16 @@ impl TodoView {
             cx.subscribe(&input, |this, input, _: &Changed, cx| {
                 let text = input.read(cx).text().to_owned();
                 let list_names = fern_core::quick_add::list_match_candidates(&this.lists);
-                let parsed = fern_core::parse_quick_add_with(&text, Self::today(), &list_names, this.preferences.recognition);
+                let parsed = fern_core::parse_quick_add_with_horizons(
+                    &text, Self::today(), &list_names, this.preferences.recognition,
+                    this.preferences.features.horizons && crate::calendar::horizons_enabled(cx),
+                );
                 input.update(cx, |input, cx| input.set_highlights(parsed.spans, cx));
             })
             .detach();
             cx.subscribe(&input, move |this, input, Submitted(text), cx| {
-                if !text.trim().is_empty() {
-                    if window_handle
-                        .update(cx, |_, window, cx| input.update(cx, |input, cx| input.clear(window, cx)))
-                        .is_err()
-                    {
-                        input.update(cx, |input, cx| input.set_text("", cx));
-                    }
-                    if let Some(task) = this.add_task(text, cx) {
-                        if let Some((target, _)) = this.kanban.quick_adds.get(&key_for_sub).cloned() {
-                            this.drop_on_column(task.id, target, cx);
-                            return;
-                        }
-                        this.reload(cx);
-                    }
+                if let Some((target, _)) = this.kanban.quick_adds.get(&key_for_sub).cloned() {
+                    this.submit_column_task(text, input, target, false, cx);
                 }
             })
             .detach();
@@ -684,23 +675,18 @@ impl TodoView {
         cx.subscribe(&input, |this, input, _: &Changed, cx| {
             let text = input.read(cx).text().to_owned();
             let list_names = fern_core::quick_add::list_match_candidates(&this.lists);
-            let parsed = fern_core::parse_quick_add_with(&text, Self::today(), &list_names, this.preferences.recognition);
+            let parsed = fern_core::parse_quick_add_with_horizons(
+                &text, Self::today(), &list_names, this.preferences.recognition,
+                this.preferences.features.horizons && crate::calendar::horizons_enabled(cx),
+            );
             input.update(cx, |input, cx| input.set_highlights(parsed.spans, cx));
         })
         .detach();
-        cx.subscribe_in(&input, window, move |this, input, Submitted(text), window, cx| {
-            if !text.trim().is_empty() {
-                input.update(cx, |input, cx| input.clear(window, cx));
-                if let Some(task) = this.add_task(text, cx) {
-                    if let Some((_, target, _)) = this.kanban.column_add.clone() {
-                        this.drop_on_column(task.id, target, cx);
-                        return;
-                    }
-                    this.reload(cx);
-                }
+        cx.subscribe(&input, |this, input, Submitted(text), cx| {
+            if let Some((_, target, _)) = this.kanban.column_add.clone() {
+                this.submit_column_task(text, input, target, false, cx);
             }
-        })
-        .detach();
+        }).detach();
         cx.subscribe_in(&input, window, |this, _, _: &Cancelled, window, cx| {
             this.kanban.column_add = None;
             window.focus(&this.list_focus, cx);

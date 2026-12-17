@@ -23,6 +23,7 @@ pub mod title_links;
 pub mod matrix;
 pub mod model;
 pub mod plugin_store;
+pub mod plugin_task;
 pub mod preferences;
 pub mod quick_add;
 pub mod recurrence;

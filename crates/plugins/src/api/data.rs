@@ -73,16 +73,8 @@ pub(super) fn install_tasks<'js>(
                 st.require_perm(&ctx, &Permission::TasksWrite)?;
                 let json_in = js_to_json(&ctx, input).map_err(|e| throw_scrubbed(&ctx, &st, e))?;
                 let (draft, top) = parse_task_draft(&json_in).map_err(|e| throw_scrubbed(&ctx, &st, e))?;
-                let parent_id = match json_in.get("parentId") {
-                    Some(JsonValue::String(s)) if !s.trim().is_empty() => {
-                        Some(parse_uuid(s).map_err(|e| throw_scrubbed(&ctx, &st, e))?)
-                    }
-                    Some(JsonValue::Null) | None => None,
-                    Some(JsonValue::String(_)) => None,
-                    Some(_) => {
-                        return Err(throw_scrubbed(&ctx, &st, anyhow::anyhow!("invalid parentId")));
-                    }
-                };
+                let parent_id = fern_core::plugin_task::parent_id(&json_in)
+                    .map_err(|e| throw_scrubbed(&ctx, &st, e))?;
                 let created = st.run_write(&ctx, || {
                     st.store.create_task_with_parent(draft, top, parent_id)
                 })?;

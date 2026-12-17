@@ -64,10 +64,12 @@ impl AppView {
         notice: &Notice,
         cx: &mut Context<Self>,
     ) {
-        match self.store.complete(id, true) {
-            Ok(_) => desktop_common::sound::play_complete(cx),
-            Err(err) => desktop_common::logging::log_error("reminders", format!("failed to answer the reminder: {err:#}")),
+        if let Err(err) = self.store.complete(id, true) {
+            desktop_common::logging::log_error("reminders", format!("failed to answer the reminder: {err:#}"));
+            return;
         }
+        desktop_common::sound::play_complete(cx);
+        self.active_alerts.retain(|n| n.target != notice.target);
         self.notices.items.retain(|n| n != notice);
         desktop_common::data_version::data_changed(cx.entity_id(), cx);
         self.todo.update(cx, |todo, cx| todo.sync_external(cx));
@@ -78,7 +80,6 @@ impl AppView {
 
     /// A click on a reminder, in the bell, floating banner, or desktop notification.
     pub fn answer_notice(&mut self, notice: &Notice, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
-        self.active_alerts.retain(|n| n.target != notice.target);
         let Reply::Action(action) = reply else {
             window.activate_window();
             self.open_notice(notice.target, window, cx);
@@ -86,13 +87,27 @@ impl AppView {
         };
         if let Target::Task(id) = notice.target
             && action == NoticeAction::Complete
-            && desktop_common::plugin_bus::PluginHooksGlobal::global(cx)
-                .is_some_and(|hooks| hooks.is_active())
-            && let Ok(Some(task)) = self.store.task(id)
         {
+            let task = match self.store.task(id) {
+                Ok(Some(task)) if !task.is_closed() && !task.is_deleted() => task,
+                Ok(_) => {
+                    self.active_alerts.retain(|n| n.target != notice.target);
+                    self.notices.items.retain(|n| n != notice);
+                    cx.notify();
+                    return;
+                }
+                Err(err) => {
+                    desktop_common::logging::log_error("reminders", format!("failed to read reminder task: {err:#}"));
+                    return;
+                }
+            };
+            if !desktop_common::plugin_bus::PluginHooksGlobal::global(cx).is_some_and(|hooks| hooks.is_active()) {
+                self.complete_task_from_notice(id, notice, cx);
+                return;
+            }
             let weak = cx.weak_entity();
             let notice_clone = notice.clone();
-            desktop_common::plugin_bus::run_before_task_complete_hook(&task, cx, move |allowed, cx| {
+            desktop_common::plugin_bus::run_checked_completion_hook(self.store.clone(), &task, cx, move |allowed, cx| {
                 if allowed {
                     let _ = weak.update(cx, |this, cx| {
                         this.complete_task_from_notice(id, &notice_clone, cx);
@@ -102,6 +117,7 @@ impl AppView {
             cx.notify();
             return;
         }
+        self.active_alerts.retain(|n| n.target != notice.target);
         let now = chrono::Local::now().naive_local();
         let snooze_minutes = match action {
             NoticeAction::Snooze5m => Some(5),
@@ -118,13 +134,6 @@ impl AppView {
                     self.store.snooze_task(id, now + chrono::Duration::minutes(mins))
                 } else {
                     match action {
-                        NoticeAction::Complete => {
-                            let res = self.store.complete(id, true).map(|_| ());
-                            if res.is_ok() {
-                                desktop_common::sound::play_complete(cx);
-                            }
-                            res
-                        }
                         NoticeAction::Dismiss => self.store.clear_task_snooze(id),
                         _ => Ok(()),
                     }

@@ -68,6 +68,17 @@ On startup, `fern-server` runs `PRAGMA integrity_check(10)` and refuses to start
 
 ---
 
+## Upgrading and paginated sync
+
+Client and server upgrades can be rolled out independently with Protocol v3. Keep the existing server database, sibling files directory, token and encryption settings. No cursor reset or re-encryption is required. Back up the database and its files before an upgrade. For a first download that previously hit the 32 MiB response limit, update the desktop client first.
+
+- A v3 client can request a positive `limit` on the initial exchange and subsequent pulls. The server caps the row count at 5,000 and targets 8 MiB of encoded JSON per page. A single larger row can use the remaining response budget up to the 32 MiB transport cap, including conflict records and response metadata.
+- When `has_more` is true, the next request uses the returned `position` as `since`, the same `device`, and an empty `changes` array. Keep `superseded` rows from the push. Apply related pages together and update the local cursors only after the final transaction succeeds.
+- Existing clients that omit `limit` still receive the full response. The updated desktop also works with older v3 servers that limit only by row count. It can retry oversized read-only pages with a smaller count. A single row larger than the transport cap needs attention before sync can finish.
+- A stalled cursor or exhausted client budget reports an incomplete exchange. The client never reports the last partial page as success. The current safety limits are 4,096 pages and approximately 512 MiB of buffered changes per pull, and 1,024 outgoing batches per exchange.
+
+Clients and servers can be updated independently. For a first download that already exceeds an older desktop's HTTP limit, update that desktop first. Updating the server alone keeps the original response format for that client. Leave the existing data directory, device ID, sync cursors and encryption settings in place.
+
 ## Deploying Behind TLS
 
 Bind `fern-server` to `127.0.0.1:8650` (or a private Docker network) and place Caddy or Nginx in front of it.

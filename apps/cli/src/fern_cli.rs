@@ -805,7 +805,7 @@ fn format_task_line(task: &TaskSummary, prefix_len: usize) -> String {
     parts.join("  ")
 }
 
-fn write_tasks_output(tasks: &[TaskSummary], json: bool, out: &mut impl Write) -> Result<()> {
+fn write_tasks_output(store: Option<&Store>, tasks: &[TaskSummary], json: bool, out: &mut impl Write) -> Result<()> {
     if json {
         serde_json::to_writer_pretty(&mut *out, tasks)?;
         writeln!(out)?;
@@ -815,7 +815,9 @@ fn write_tasks_output(tasks: &[TaskSummary], json: bool, out: &mut impl Write) -
         writeln!(out, "No tasks.")?;
         return Ok(());
     }
-    let ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
+    // Filtering or limiting the result cannot narrow the namespace used by `done`.
+    let ids: Vec<String> = store.context("missing task store")?.non_deleted_task_ids()?
+        .into_iter().map(|id| id.to_string()).collect();
     let prefix_len = unique_display_prefix_len(&ids);
     for task in tasks {
         writeln!(out, "{}", format_task_line(task, prefix_len))?;
@@ -925,6 +927,7 @@ pub fn run_with_data_dir(
                 }
             }
 
+            draft.anchor_undated_repeat(today);
             let created = store.create_task(draft, !preferences.task_defaults.add_to_bottom)?;
             if notify_ipc {
                 let _ = ipc::notify_desktop_reload(data_dir);
@@ -935,7 +938,7 @@ pub fn run_with_data_dir(
                 serde_json::to_writer_pretty(&mut *out, &summary)?;
                 writeln!(out)?;
             } else {
-                writeln!(out, "Added {}", format_task_line(&summary, 8))?;
+                writeln!(out, "Added {}", format_task_line(&summary, summary.id.len()))?;
             }
             Ok(())
         }
@@ -946,7 +949,7 @@ pub fn run_with_data_dir(
                 {
                     bail!("list {:?} not found", raw_list.trim());
                 }
-                return write_tasks_output(&[], json, out);
+                return write_tasks_output(None, &[], json, out);
             };
             let lists = store.lists()?;
             let view = match opts.list.as_deref() {
@@ -968,11 +971,11 @@ pub fn run_with_data_dir(
             let list_names = build_list_name_map(&lists);
             let summaries: Vec<TaskSummary> =
                 tasks.iter().map(|t| TaskSummary::from_task(t, &list_names)).collect();
-            write_tasks_output(&summaries, json, out)
+            write_tasks_output(Some(&store), &summaries, json, out)
         }
         Command::Today(opts) => {
             let Some(store) = open_existing_store(data_dir)? else {
-                return write_tasks_output(&[], json, out);
+                return write_tasks_output(None, &[], json, out);
             };
             let lists = store.lists()?;
             let all = store.tasks()?;
@@ -988,11 +991,11 @@ pub fn run_with_data_dir(
             let list_names = build_list_name_map(&lists);
             let summaries: Vec<TaskSummary> =
                 tasks.iter().map(|t| TaskSummary::from_task(t, &list_names)).collect();
-            write_tasks_output(&summaries, json, out)
+            write_tasks_output(Some(&store), &summaries, json, out)
         }
         Command::Inbox(opts) => {
             let Some(store) = open_existing_store(data_dir)? else {
-                return write_tasks_output(&[], json, out);
+                return write_tasks_output(None, &[], json, out);
             };
             let lists = store.lists()?;
             let mut tasks = store.tasks_in(&View::Inbox, today)?;
@@ -1005,7 +1008,7 @@ pub fn run_with_data_dir(
             let list_names = build_list_name_map(&lists);
             let summaries: Vec<TaskSummary> =
                 tasks.iter().map(|t| TaskSummary::from_task(t, &list_names)).collect();
-            write_tasks_output(&summaries, json, out)
+            write_tasks_output(Some(&store), &summaries, json, out)
         }
         Command::Done { id_prefix } => {
             let Some(store) = open_existing_store(data_dir)? else {
@@ -1050,22 +1053,22 @@ pub fn run_with_data_dir(
                 serde_json::to_writer_pretty(&mut *out, &result)?;
                 writeln!(out)?;
             } else if already_completed {
-                writeln!(out, "Already completed {}  {}", &result.id[..8], result.title)?;
+                writeln!(out, "Already completed {}  {}", result.id, result.title)?;
             } else if let Some(next_due) = next_due_date {
                 writeln!(
                     out,
                     "Completed {}  {} (next due: {next_due})",
-                    &result.id[..8],
+                    result.id,
                     result.title
                 )?;
             } else {
-                writeln!(out, "Completed {}  {}", &result.id[..8], result.title)?;
+                writeln!(out, "Completed {}  {}", result.id, result.title)?;
             }
             Ok(())
         }
         Command::Search(opts) => {
             let Some(store) = open_existing_store(data_dir)? else {
-                return write_tasks_output(&[], json, out);
+                return write_tasks_output(None, &[], json, out);
             };
             let lists = store.lists()?;
             let mut tasks = store.tasks_in(&View::Search(opts.query), today)?;
@@ -1076,7 +1079,7 @@ pub fn run_with_data_dir(
             let list_names = build_list_name_map(&lists);
             let summaries: Vec<TaskSummary> =
                 tasks.iter().map(|t| TaskSummary::from_task(t, &list_names)).collect();
-            write_tasks_output(&summaries, json, out)
+            write_tasks_output(Some(&store), &summaries, json, out)
         }
     }
 }

@@ -397,8 +397,11 @@ impl TodoView {
     }
 
     pub(super) fn apply_column_value(&self, id: Id, target: DropTarget) -> anyhow::Result<()> {
-        let Some(task) = self.store.task(id)? else { return Ok(()) };
-        let store = &self.store;
+        Self::apply_column_to(&self.store, id, target)
+    }
+
+    pub(super) fn apply_column_to(store: &Store, id: Id, target: DropTarget) -> anyhow::Result<()> {
+        let Some(task) = store.task(id)? else { return Ok(()) };
         if matches!(target, DropTarget::Priority(_) | DropTarget::Deadline(_)) && task.kind == Kind::Note {
             return Ok(());
         }
@@ -428,7 +431,7 @@ impl TodoView {
                 }
                 Ok(())
             }
-            DropTarget::Complete => store.set_completed(id, true),
+            DropTarget::Complete => anyhow::bail!("completion requires a checked task drop"),
             DropTarget::Due(Some(date)) => store.move_dates(id, date),
             DropTarget::Due(None) => store.set_due(id, None, None),
             DropTarget::Deadline(deadline) => store.set_deadline(id, deadline),
@@ -460,6 +463,12 @@ impl TodoView {
     /// A card dropped on a kanban column takes the column's value: its section, kind, date,
     /// priority or tag, or completion. Leaving the Completed subsection reopens the task.
     pub(super) fn drop_on_column(&mut self, id: Id, target: DropTarget, cx: &mut Context<Self>) {
+        self.with_completion_approval(&[id], target == DropTarget::Complete, cx, move |this, cx| {
+            this.finish_drop_on_column(id, target, cx);
+        });
+    }
+
+    fn finish_drop_on_column(&mut self, id: Id, target: DropTarget, cx: &mut Context<Self>) {
         if self.is_current_view_archived_list()
             || self.is_task_id_read_only(id)
             || matches!(
@@ -491,6 +500,12 @@ impl TodoView {
 
     /// Drops a card onto an in-column subsection header (`Pinned`, `Others`, or `Completed`).
     pub(super) fn drop_on_kanban_subsection(&mut self, id: Id, column_drop: Option<DropTarget>, sub: KanbanSub, cx: &mut Context<Self>) {
+        self.with_completion_approval(&[id], matches!(sub, KanbanSub::Completed), cx, move |this, cx| {
+            this.finish_drop_on_kanban_subsection(id, column_drop, sub, cx);
+        });
+    }
+
+    fn finish_drop_on_kanban_subsection(&mut self, id: Id, column_drop: Option<DropTarget>, sub: KanbanSub, cx: &mut Context<Self>) {
         if self.is_current_view_archived_list()
             || self.is_task_id_read_only(id)
             || matches!(
@@ -675,6 +690,12 @@ impl TodoView {
             .kanban.drag_rows
             .iter()
             .find_map(|c| c.row_subs.get(&plan.target_id).copied());
+        self.with_completion_approval(&[dragged], matches!(target_sub, Some(KanbanSub::Completed)), cx, move |this, cx| {
+            this.finish_kanban_task_drop(dragged, plan, target_sub, cx);
+        });
+    }
+
+    fn finish_kanban_task_drop(&mut self, dragged: Id, plan: task_rows::TaskDropPlan, target_sub: Option<KanbanSub>, cx: &mut Context<Self>) {
         let result = (|| -> anyhow::Result<()> {
             let Some(dragged_task) = self.store.task(dragged)? else { return Ok(()) };
             let mut advanced_repeat = false;

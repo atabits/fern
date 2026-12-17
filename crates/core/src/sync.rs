@@ -27,6 +27,8 @@ pub const MIN_SYNC_PROTOCOL_VERSION: u32 = 1;
 /// Default outbound sync batch byte budget (8 MiB, well under the server's 32 MiB limit even with
 /// E2EE Base64 expansion).
 pub const DEFAULT_SYNC_BATCH_BYTES: usize = 8 * 1024 * 1024;
+/// Hard wire limit for one self-hosted response, including encrypted rows and conflicts.
+pub const MAX_SYNC_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Returned when the sync server speaks a protocol version outside this client's supported range.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +126,17 @@ pub struct Change {
 }
 
 impl Change {
+    /// Estimate retained data while buffering a multi-page pull. Transport limits
+    /// apply separately to the encoded bytes of each HTTP response.
+    pub fn buffered_bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + self.entity.len() + self.key.len()
+            + self.row.as_ref().map_or(0, |row| {
+                row.iter().map(|(key, value)| {
+                    std::mem::size_of::<(String, Json)>() + key.len() + estimate_json_bytes(value)
+                }).sum::<usize>()
+            })
+    }
+
     /// The change as JSON, the form it travels in.
     pub fn to_json(&self) -> Json {
         serde_json::json!({ "entity": self.entity, "key": self.key, "at": self.at, "row": self.row })
@@ -534,6 +547,13 @@ impl Store {
         };
         let position = answer["position"].as_i64().context("the server's answer has no position")?;
         self.finish_paginated_sync_with_key(request.sent, position, &received, &superseded, e2ee_key)
+    }
+
+    /// A v3 push may replace an unseen note on the server. Its previous value is
+    /// returned only once. Preserve that local edit before fetching more pages,
+    /// without acknowledging the push or advancing the pull cursor.
+    pub fn preserve_push_conflicts(&self, superseded: &[Change], key: Option<&E2eeKey>) -> Result<usize> {
+        self.in_tx(|| self.preserve_superseded_task_note_conflicts(superseded, key))
     }
 
     /// Applies one or more pages of incoming sync changes (plus any Protocol v3 `superseded` rows)

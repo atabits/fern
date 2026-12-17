@@ -12,7 +12,40 @@ use crate::args::{CliArgs, Command, NotesInput};
 use crate::dto::{DeleteResult, DoneResult, JSON_SCHEMA_VERSION, TaskSummary, VersionInfo};
 use crate::error::{CliError, IdCandidate};
 use crate::ipc;
-use crate::render::{format_task_line, write_tasks_output};
+use crate::render::{MIN_DISPLAY_PREFIX_LEN, unique_display_prefix_len};
+
+pub struct ExecContext {
+    pub data_dir: PathBuf,
+    pub today: NaiveDate,
+    pub notify_desktop: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Output {
+    Help(&'static str),
+    Version(VersionInfo),
+    Added(TaskSummary),
+    Shown(TaskSummary),
+    Updated(TaskSummary),
+    Done(DoneResult),
+    Deleted(DeleteResult),
+    Items { items: Vec<TaskSummary>, short_id_len: usize },
+}
+
+fn items_output(store: Option<&Store>, items: Vec<TaskSummary>) -> Result<Output, CliError> {
+    let short_id_len = match store {
+        Some(store) => {
+            let ids: Vec<String> = store
+                .non_deleted_task_ids()?
+                .into_iter()
+                .map(|id| id.to_string())
+                .collect();
+            unique_display_prefix_len(&ids)
+        }
+        None => MIN_DISPLAY_PREFIX_LEN,
+    };
+    Ok(Output::Items { items, short_id_len })
+}
 
 fn usage_error(message: impl Into<String>) -> CliError {
     CliError::Usage { message: message.into(), usage: None }
@@ -264,25 +297,27 @@ pub fn run_with_data_dir(
     notify_ipc: bool,
     out: &mut impl Write,
 ) -> Result<(), CliError> {
+    let ctx = ExecContext {
+        data_dir: data_dir.to_path_buf(),
+        today,
+        notify_desktop: notify_ipc,
+    };
+    let output = execute(command, &ctx)?;
+    crate::render::write_output(&output, json, out)
+}
+
+/// Executes a command and returns a typed result without writing any output.
+pub fn execute(command: Command, ctx: &ExecContext) -> Result<Output, CliError> {
+    let data_dir = ctx.data_dir.as_path();
+    let today = ctx.today;
+    let notify_desktop = ctx.notify_desktop;
     match command {
-        Command::Help(usage) => {
-            writeln!(out, "{usage}")?;
-            Ok(())
-        }
-        Command::Version => {
-            if json {
-                let info = VersionInfo {
-                    name: "fern-cli",
-                    version: env!("CARGO_PKG_VERSION"),
-                    json_schema: JSON_SCHEMA_VERSION,
-                };
-                serde_json::to_writer_pretty(&mut *out, &info)?;
-                writeln!(out)?;
-            } else {
-                writeln!(out, "fern-cli {}", env!("CARGO_PKG_VERSION"))?;
-            }
-            Ok(())
-        }
+        Command::Help(usage) => Ok(Output::Help(usage)),
+        Command::Version => Ok(Output::Version(VersionInfo {
+            name: "fern-cli",
+            version: env!("CARGO_PKG_VERSION"),
+            json_schema: JSON_SCHEMA_VERSION,
+        })),
         Command::Add(opts) => {
             let notes_body = match opts.notes {
                 Some(input) => Some(read_notes_body(input)?),
@@ -367,18 +402,12 @@ pub fn run_with_data_dir(
 
             draft.anchor_undated_repeat(today);
             let created = store.create_task(draft, !preferences.task_defaults.add_to_bottom)?;
-            if notify_ipc {
+            if notify_desktop {
                 let _ = ipc::notify_desktop_reload(data_dir);
             }
             let list_names = build_list_name_map(&lists);
             let summary = TaskSummary::from_task(&created, &list_names);
-            if json {
-                serde_json::to_writer_pretty(&mut *out, &summary)?;
-                writeln!(out)?;
-            } else {
-                writeln!(out, "Added {}", format_task_line(&summary, summary.id.len()))?;
-            }
-            Ok(())
+            Ok(Output::Added(summary))
         }
         Command::List(opts) => {
             let Some(store) = open_existing_store(data_dir)? else {
@@ -390,7 +419,7 @@ pub fn run_with_data_dir(
                         raw_list.trim()
                     )));
                 }
-                return write_tasks_output(None, &[], json, out);
+                return items_output(None, Vec::new());
             };
             let lists = store.lists()?;
             let view = match opts.list.as_deref() {
@@ -412,11 +441,11 @@ pub fn run_with_data_dir(
             let list_names = build_list_name_map(&lists);
             let summaries: Vec<TaskSummary> =
                 tasks.iter().map(|t| TaskSummary::from_task(t, &list_names)).collect();
-            write_tasks_output(Some(&store), &summaries, json, out)
+            items_output(Some(&store), summaries)
         }
         Command::Today(opts) => {
             let Some(store) = open_existing_store(data_dir)? else {
-                return write_tasks_output(None, &[], json, out);
+                return items_output(None, Vec::new());
             };
             let lists = store.lists()?;
             let all = store.tasks()?;
@@ -432,11 +461,11 @@ pub fn run_with_data_dir(
             let list_names = build_list_name_map(&lists);
             let summaries: Vec<TaskSummary> =
                 tasks.iter().map(|t| TaskSummary::from_task(t, &list_names)).collect();
-            write_tasks_output(Some(&store), &summaries, json, out)
+            items_output(Some(&store), summaries)
         }
         Command::Inbox(opts) => {
             let Some(store) = open_existing_store(data_dir)? else {
-                return write_tasks_output(None, &[], json, out);
+                return items_output(None, Vec::new());
             };
             let lists = store.lists()?;
             let mut tasks = store.tasks_in(&View::Inbox, today)?;
@@ -449,7 +478,7 @@ pub fn run_with_data_dir(
             let list_names = build_list_name_map(&lists);
             let summaries: Vec<TaskSummary> =
                 tasks.iter().map(|t| TaskSummary::from_task(t, &list_names)).collect();
-            write_tasks_output(Some(&store), &summaries, json, out)
+            items_output(Some(&store), summaries)
         }
         Command::Get { id_prefix } => {
             let Some(store) = open_existing_store(data_dir)? else {
@@ -460,18 +489,7 @@ pub fn run_with_data_dir(
             let lists = store.lists()?;
             let list_names = build_list_name_map(&lists);
             let summary = TaskSummary::from_task(target, &list_names);
-            if json {
-                serde_json::to_writer_pretty(&mut *out, &summary)?;
-                writeln!(out)?;
-            } else {
-                writeln!(out, "{}", format_task_line(&summary, summary.id.len()))?;
-                if !summary.notes.is_empty() {
-                    writeln!(out)?;
-                    let notes = summary.notes.trim_end_matches('\n');
-                    writeln!(out, "{notes}")?;
-                }
-            }
-            Ok(())
+            Ok(Output::Shown(summary))
         }
         Command::Done { id_prefix } => {
             let Some(store) = open_existing_store(data_dir)? else {
@@ -486,7 +504,7 @@ pub fn run_with_data_dir(
                 (true, None, target)
             } else {
                 let copy = store.complete(target.id, true)?;
-                if notify_ipc {
+                if notify_desktop {
                     let _ = ipc::notify_desktop_reload(data_dir);
                 }
                 let latest = store
@@ -509,25 +527,10 @@ pub fn run_with_data_dir(
                 already_completed,
                 repeated,
                 completed_copy_id: completed_copy_id.map(|id| id.to_string()),
-                next_due_date: next_due_date.clone(),
+                next_due_date,
                 task: summary,
             };
-            if json {
-                serde_json::to_writer_pretty(&mut *out, &result)?;
-                writeln!(out)?;
-            } else if already_completed {
-                writeln!(out, "Already completed {}  {}", result.id, result.title)?;
-            } else if let Some(next_due) = next_due_date {
-                writeln!(
-                    out,
-                    "Completed {}  {} (next due: {next_due})",
-                    result.id,
-                    result.title
-                )?;
-            } else {
-                writeln!(out, "Completed {}  {}", result.id, result.title)?;
-            }
-            Ok(())
+            Ok(Output::Done(result))
         }
         Command::Delete { id_prefix } => {
             let Some(store) = open_existing_store(data_dir)? else {
@@ -544,7 +547,7 @@ pub fn run_with_data_dir(
                 });
             }
             store.delete_task(target.id)?;
-            if notify_ipc {
+            if notify_desktop {
                 let _ = ipc::notify_desktop_reload(data_dir);
             }
             let latest = store
@@ -557,13 +560,7 @@ pub fn run_with_data_dir(
                 trashed: true,
                 deleted_at: latest.deleted_at,
             };
-            if json {
-                serde_json::to_writer_pretty(&mut *out, &result)?;
-                writeln!(out)?;
-            } else {
-                writeln!(out, "Moved to Trash {}  {}", result.id, result.title)?;
-            }
-            Ok(())
+            Ok(Output::Deleted(result))
         }
         Command::Update(opts) => {
             let notes_body = match opts.notes {
@@ -654,22 +651,16 @@ pub fn run_with_data_dir(
                 .ok_or_else(|| {
                     not_found_error(format!("no task matching {:?}", opts.id_prefix))
                 })?;
-            if notify_ipc {
+            if notify_desktop {
                 let _ = ipc::notify_desktop_reload(data_dir);
             }
             let list_names = build_list_name_map(&lists);
             let summary = TaskSummary::from_task(&updated, &list_names);
-            if json {
-                serde_json::to_writer_pretty(&mut *out, &summary)?;
-                writeln!(out)?;
-            } else {
-                writeln!(out, "Updated {}", format_task_line(&summary, summary.id.len()))?;
-            }
-            Ok(())
+            Ok(Output::Updated(summary))
         }
         Command::Search(opts) => {
             let Some(store) = open_existing_store(data_dir)? else {
-                return write_tasks_output(None, &[], json, out);
+                return items_output(None, Vec::new());
             };
             let lists = store.lists()?;
             let mut tasks = store.tasks_in(&View::Search(opts.query), today)?;
@@ -680,7 +671,7 @@ pub fn run_with_data_dir(
             let list_names = build_list_name_map(&lists);
             let summaries: Vec<TaskSummary> =
                 tasks.iter().map(|t| TaskSummary::from_task(t, &list_names)).collect();
-            write_tasks_output(Some(&store), &summaries, json, out)
+            items_output(Some(&store), summaries)
         }
     }
 }
@@ -688,6 +679,49 @@ pub fn run_with_data_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::args::AddOptions;
+
+    #[test]
+    fn execute_returns_typed_output_without_printing() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = ExecContext {
+            data_dir: dir.path().to_path_buf(),
+            today: NaiveDate::from_ymd_opt(2026, 1, 15).unwrap(),
+            notify_desktop: false,
+        };
+        let added = execute(
+            Command::Add(AddOptions {
+                text: "Remember this".to_owned(),
+                list: None,
+                priority: None,
+                due: None,
+                tags: Vec::new(),
+                notes: Some(NotesInput::Text("note body".to_owned())),
+                kind: Some(Kind::Note),
+                no_parse: true,
+            }),
+            &ctx,
+        )
+        .unwrap();
+        let Output::Added(added_summary) = &added else {
+            panic!("expected Output::Added, got {added:?}");
+        };
+        assert_eq!(added_summary.kind, "note");
+        assert_eq!(added_summary.notes, "note body");
+
+        let shown = execute(
+            Command::Get { id_prefix: added_summary.id.clone() },
+            &ctx,
+        )
+        .unwrap();
+        match shown {
+            Output::Shown(summary) => {
+                assert_eq!(summary.id, added_summary.id);
+                assert_eq!(summary.notes, added_summary.notes);
+            }
+            other => panic!("expected Output::Shown, got {other:?}"),
+        }
+    }
 
     #[test]
     fn resolve_data_dir_respects_cli_then_env_then_portable() {

@@ -29,3 +29,151 @@ Links follow package updates in place. Copies are updated automatically at the f
 ## Development
 
 For an independent source build, run `cargo install --locked --path apps/cli` from the repository root. Set `FERN_DATA_DIR` to an empty temporary directory for isolated development. To build a desktop bundle, use `script/package <target-triple>` or run `script/build-bundle <target-triple>` before packaging prebuilt binaries. For signed Windows packages, see [CLI signing](../../docs/code-signing.md#optional-windows-cli-signing). The CLI is omitted when a signing project is configured for only the original Windows programs and installer.
+
+## Data directory
+
+`fern-cli` resolves the data directory in this order:
+
+1. `--data-dir <PATH>`
+2. `FERN_DATA_DIR`
+3. Installed profile from **Settings → About → Command line**
+4. Portable profile next to the binary (when the `.portable` marker file is present)
+5. OS data directory (`fern-tasks`)
+
+Read-only commands (`list`, `today`, `inbox`, `search`, `get`) never create `tasks.db`. The `add` command creates the data directory and `tasks.db` if they do not exist.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `add <text...>` | Create a task or note. Supports quick-add syntax and flags for list, priority, due date, tags, notes, kind, and literal text. |
+| `get <id-or-prefix>` | Show one task or note in full, including its `notes` body. Alias: `show`. |
+| `list` | List tasks and notes. Defaults to open tasks across visible lists. Alias: `ls`. |
+| `today` | List tasks due today or overdue. |
+| `inbox` | List tasks in Inbox. |
+| `search <query...>` | Search tasks and notes by title, notes, location, or tags. Alias: `find`. |
+| `update <id-or-prefix>` | Change only the given fields of a task or note. Alias: `edit`. |
+| `delete <id-or-prefix>` | Move a task or note to the Trash. Aliases: `rm`, `trash`. |
+| `done <id-or-prefix>` | Mark a task completed and advance repeating tasks. Alias: `complete`. |
+
+Global options: `--json`, `--data-dir <PATH>`, `-V`/`--version`, `-h`/`--help`. Run `fern-cli help <command>` for the flags of one command.
+
+## Notes
+
+A note is an item with `kind` set to `"note"` and a Markdown body in `notes`. Items added to a note list become notes unless you pass `--kind task`.
+
+Bodies are stored verbatim. Use `--notes-file PATH` or `--notes-file -` (stdin) for multi-line text.
+
+`delete` moves the item and its subtasks to the Trash. Restore it in the app.
+
+## Using fern-cli from an agent
+
+Rules:
+
+- Always pass `--json`.
+- Read stdout only on exit code `0`.
+- On failure, parse the single JSON line on stderr.
+- The CLI never prompts and reads stdin only for `--notes-file -`.
+- Use full ids returned by previous calls. Prefixes work, but fail with `ambiguous_id` when they match several items.
+
+Create a note from a heredoc:
+
+```sh
+fern-cli --json add --kind note --no-parse --list Journal --notes-file - "Standup notes" <<'EOF'
+# Standup notes
+
+- shipped the CLI docs
+EOF
+```
+
+Read it:
+
+```sh
+fern-cli --json get <id>
+```
+
+List notes with a tag:
+
+```sh
+fern-cli --json list --kind note --tag work --status all
+```
+
+Search notes:
+
+```sh
+fern-cli --json search --kind note "retro"
+```
+
+Replace the body:
+
+```sh
+fern-cli --json update <id> --notes-file ./standup.md
+```
+
+Rename and retag:
+
+```sh
+fern-cli --json update <id> --title "Standup (done)" --add-tag archive --remove-tag draft
+```
+
+Move to the Trash:
+
+```sh
+fern-cli --json delete <id>
+```
+
+Check the schema version once:
+
+```sh
+fern-cli --version --json
+```
+
+## JSON output
+
+- `add`, `get`, `update` print one item object.
+- `list`, `today`, `inbox`, `search` print an array of items.
+- `done` prints an object with `id`, `title`, `completed`, `already_completed`, `repeated`, `completed_copy_id`, `next_due_date`, and `task`.
+- `delete` prints an object with `id`, `title`, `kind`, `trashed`, and `deleted_at` (`deleted_at` is Unix time in milliseconds).
+
+Item fields (`TaskSummary`):
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | string | Full UUID. |
+| `title` | string | Item title. |
+| `kind` | string | `"task"` or `"note"`. |
+| `notes` | string | Plain text or Markdown body. |
+| `status` | string | `"open"`, `"completed"`, `"in_progress"`, or `"wont_do"`. |
+| `completed` | boolean | Whether the item is completed. |
+| `priority` | string | `"none"`, `"low"`, `"medium"`, or `"high"`. |
+| `list_id` | string or null | List UUID, or null for Inbox. |
+| `list_name` | string or null | List path, or null for Inbox. |
+| `due_date` | string or null | `YYYY-MM-DD`. |
+| `due_time` | string or null | `HH:MM`. |
+| `end_date` | string or null | `YYYY-MM-DD`. |
+| `deadline` | string or null | `YYYY-MM-DD`. |
+| `repeat` | string or null | Recurrence rule. |
+| `tags` | array of strings | Tag names. |
+| `location` | string or null | Location text. |
+| `created_at` | number | Unix time in milliseconds. |
+| `completed_at` | number or null | Unix time in milliseconds. |
+| `modified_at` | number or null | Unix time in milliseconds. |
+
+Versioning: `json_schema` is currently `1`. It is reported by `--version --json` and in every error. Within one schema version fields are only added, never removed, renamed, or retyped. Consumers must ignore unknown fields.
+
+## Errors and exit codes
+
+Error JSON example:
+
+```json
+{"error":{"code":"ambiguous_id","message":"...","details":{"prefix":"0190","candidates":[{"id":"...","title":"...","kind":"note"}]}},"json_schema":1}
+```
+
+| Exit | Code | Meaning |
+| --- | --- | --- |
+| 0 | — | Success. |
+| 1 | `internal` | Internal error. |
+| 2 | `usage` | Invalid commands, flags, or values, or an unreadable `--notes-file`. |
+| 3 | `not_found` | No item or list matches. |
+| 4 | `ambiguous_id` | The id prefix matches several items. |
+| 5 | `conflict` | Read-only item in an archived list, nested task converted to a note, or a target list that is archived. |

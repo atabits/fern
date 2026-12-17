@@ -10,7 +10,7 @@ mod render;
 
 pub use args::{
     AddOptions, CliArgs, Command, KindFilter, ListOptions, MAIN_USAGE, SearchOptions,
-    SimpleListOptions, StatusFilter, parse_args, wants_json,
+    SimpleListOptions, StatusFilter, UpdateOptions, parse_args, wants_json,
 };
 pub use dto::{DoneResult, ErrorBody, ErrorOutput, JSON_SCHEMA_VERSION, TaskSummary};
 pub use error::{CliError, IdCandidate};

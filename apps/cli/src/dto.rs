@@ -73,6 +73,15 @@ pub struct DoneResult {
     pub task: TaskSummary,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DeleteResult {
+    pub id: String,
+    pub title: String,
+    pub kind: &'static str,
+    pub trashed: bool,
+    pub deleted_at: Option<i64>,
+}
+
 pub const JSON_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

@@ -9,7 +9,7 @@ use fern_core::quick_add::{Recognition, list_match_candidates, parse_quick_add_w
 use fern_core::{Id, Kind, List, Store, Task, TaskDraft, TaskPatch, View};
 
 use crate::args::{CliArgs, Command, NotesInput};
-use crate::dto::{DoneResult, TaskSummary};
+use crate::dto::{DeleteResult, DoneResult, TaskSummary};
 use crate::error::{CliError, IdCandidate};
 use crate::ipc;
 use crate::render::{format_task_line, write_tasks_output};
@@ -516,6 +516,42 @@ pub fn run_with_data_dir(
                 )?;
             } else {
                 writeln!(out, "Completed {}  {}", result.id, result.title)?;
+            }
+            Ok(())
+        }
+        Command::Delete { id_prefix } => {
+            let Some(store) = open_existing_store(data_dir)? else {
+                return Err(not_found_error(format!("no task matching {id_prefix:?}")));
+            };
+            let tasks = store.tasks()?;
+            let target = resolve_task_by_prefix(&tasks, &id_prefix)?.clone();
+            if store.is_task_read_only(target.id)? {
+                return Err(CliError::Conflict {
+                    message: format!(
+                        "task {} is read-only because its list is archived",
+                        target.id
+                    ),
+                });
+            }
+            store.delete_task(target.id)?;
+            if notify_ipc {
+                let _ = ipc::notify_desktop_reload(data_dir);
+            }
+            let latest = store
+                .task(target.id)?
+                .context("deleted task disappeared from database")?;
+            let result = DeleteResult {
+                id: target.id.to_string(),
+                title: target.title.clone(),
+                kind: target.kind.as_str(),
+                trashed: true,
+                deleted_at: latest.deleted_at,
+            };
+            if json {
+                serde_json::to_writer_pretty(&mut *out, &result)?;
+                writeln!(out)?;
+            } else {
+                writeln!(out, "Moved to Trash {}  {}", result.id, result.title)?;
             }
             Ok(())
         }

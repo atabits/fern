@@ -26,6 +26,7 @@ COMMANDS:
     get <id-or-prefix>   Show one task or note in full (including its notes)
     done <id-or-prefix>  Mark a task completed (advances repeating tasks)
     update <id-or-prefix> Change fields of a task or note
+    delete <id-or-prefix> Move a task or note to the Trash
     search <query...>    Search tasks and notes by title, notes, location, or tags
 
 GLOBAL OPTIONS:
@@ -115,6 +116,16 @@ OPTIONS:
     --clear-due             Remove the due date and time
     -k, --kind <KIND>       Convert to task or note
     --json                  Output the updated item as JSON";
+
+const DELETE_USAGE: &str = "\
+USAGE:
+    fern-cli delete [OPTIONS] <id-or-prefix>
+
+Moves the task or note (and its subtasks) to the Trash, like the desktop app.
+Restore it from the Trash in Fern.
+
+OPTIONS:
+    --json                  Output the result as JSON";
 
 const SEARCH_USAGE: &str = "\
 USAGE:
@@ -247,6 +258,7 @@ pub enum Command {
     Inbox(SimpleListOptions),
     Get { id_prefix: String },
     Done { id_prefix: String },
+    Delete { id_prefix: String },
     Update(UpdateOptions),
     Search(SearchOptions),
     Help(&'static str),
@@ -355,6 +367,7 @@ where
                     Some("get") => GET_USAGE,
                     Some("done") => DONE_USAGE,
                     Some("update") => UPDATE_USAGE,
+                    Some("delete") => DELETE_USAGE,
                     Some("search") => SEARCH_USAGE,
                     _ => MAIN_USAGE,
                 };
@@ -375,6 +388,7 @@ where
         "get" | "show" => parse_get(iter, &mut json, &mut data_dir)?,
         "done" | "complete" => parse_done(iter, &mut json, &mut data_dir)?,
         "update" | "edit" => parse_update(iter, &mut json, &mut data_dir)?,
+        "delete" | "rm" | "trash" => parse_delete(iter, &mut json, &mut data_dir)?,
         "search" | "find" => parse_search(iter, &mut json, &mut data_dir)?,
         other => return Err(usage_error_with(format!("unknown command {other:?}"), MAIN_USAGE)),
     };
@@ -665,6 +679,50 @@ fn parse_done(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| usage_error_with("task id or prefix is required", DONE_USAGE))?;
     Ok(Command::Done { id_prefix })
+}
+
+fn parse_delete(
+    mut iter: std::vec::IntoIter<String>,
+    json: &mut bool,
+    data_dir: &mut Option<PathBuf>,
+) -> Result<Command, CliError> {
+    let mut id_prefix: Option<String> = None;
+
+    while let Some(arg) = iter.next() {
+        let (flag, inline) = split_flag_value(&arg);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help(DELETE_USAGE)),
+            "--json" => *json = true,
+            "--data-dir" => {
+                let value = take_value("--data-dir", inline, &mut iter)?;
+                if value.is_empty() {
+                    return Err(usage_error("--data-dir cannot be empty"));
+                }
+                *data_dir = Some(PathBuf::from(value));
+            }
+            s if s.starts_with('-') => {
+                return Err(usage_error_with(
+                    format!("unknown option {arg:?} for 'delete'"),
+                    DELETE_USAGE,
+                ));
+            }
+            _ => {
+                if id_prefix.is_some() {
+                    return Err(usage_error_with(
+                        format!("unexpected extra argument {arg:?} for 'delete'"),
+                        DELETE_USAGE,
+                    ));
+                }
+                id_prefix = Some(arg);
+            }
+        }
+    }
+
+    let id_prefix = id_prefix
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| usage_error_with("task id or prefix is required", DELETE_USAGE))?;
+    Ok(Command::Delete { id_prefix })
 }
 
 fn parse_update(
@@ -1001,6 +1059,24 @@ mod tests {
 
         let extra = parse_args(["get", "a", "b"]).unwrap_err();
         assert!(matches!(extra, CliError::Usage { .. }));
+    }
+
+    #[test]
+    fn parse_delete_supports_id_prefix_json_and_aliases() {
+        let delete = parse_args(["delete", "abc"]).unwrap();
+        assert!(!delete.json);
+        assert_eq!(delete.command, Command::Delete { id_prefix: "abc".into() });
+
+        let rm = parse_args(["rm", "abc", "--json"]).unwrap();
+        assert!(rm.json);
+        assert_eq!(rm.command, Command::Delete { id_prefix: "abc".into() });
+
+        let trash = parse_args(["trash", "abc"]).unwrap();
+        assert!(!trash.json);
+        assert_eq!(trash.command, Command::Delete { id_prefix: "abc".into() });
+
+        let missing = parse_args(["delete"]).unwrap_err();
+        assert!(matches!(missing, CliError::Usage { .. }));
     }
 
     #[test]

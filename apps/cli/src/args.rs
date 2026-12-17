@@ -23,6 +23,7 @@ COMMANDS:
     list                 List tasks and notes (default: open tasks across visible lists)
     today                List tasks due today or overdue
     inbox                List tasks in Inbox
+    get <id-or-prefix>   Show one task or note in full (including its notes)
     done <id-or-prefix>  Mark a task completed (advances repeating tasks)
     search <query...>    Search tasks and notes by title, notes, location, or tags
 
@@ -79,6 +80,13 @@ OPTIONS:
     --all, --include-completed  Include completed Inbox tasks
     --limit <N>                 Maximum number of tasks to return
     --json                      Output tasks as JSON array";
+
+const GET_USAGE: &str = "\
+USAGE:
+    fern-cli get [OPTIONS] <id-or-prefix>
+
+OPTIONS:
+    --json                  Output the item as a JSON object";
 
 const DONE_USAGE: &str = "\
 USAGE:
@@ -201,6 +209,7 @@ pub enum Command {
     List(ListOptions),
     Today(SimpleListOptions),
     Inbox(SimpleListOptions),
+    Get { id_prefix: String },
     Done { id_prefix: String },
     Search(SearchOptions),
     Help(&'static str),
@@ -306,6 +315,7 @@ where
                     Some("list") => LIST_USAGE,
                     Some("today") => TODAY_USAGE,
                     Some("inbox") => INBOX_USAGE,
+                    Some("get") => GET_USAGE,
                     Some("done") => DONE_USAGE,
                     Some("search") => SEARCH_USAGE,
                     _ => MAIN_USAGE,
@@ -324,6 +334,7 @@ where
         "list" | "ls" => parse_list(iter, &mut json, &mut data_dir)?,
         "today" => parse_simple_list(iter, &mut json, &mut data_dir, TODAY_USAGE, true)?,
         "inbox" => parse_simple_list(iter, &mut json, &mut data_dir, INBOX_USAGE, false)?,
+        "get" | "show" => parse_get(iter, &mut json, &mut data_dir)?,
         "done" | "complete" => parse_done(iter, &mut json, &mut data_dir)?,
         "search" | "find" => parse_search(iter, &mut json, &mut data_dir)?,
         other => return Err(usage_error_with(format!("unknown command {other:?}"), MAIN_USAGE)),
@@ -527,6 +538,50 @@ fn parse_simple_list(
 
     let opts = SimpleListOptions { include_completed, limit };
     Ok(if is_today { Command::Today(opts) } else { Command::Inbox(opts) })
+}
+
+fn parse_get(
+    mut iter: std::vec::IntoIter<String>,
+    json: &mut bool,
+    data_dir: &mut Option<PathBuf>,
+) -> Result<Command, CliError> {
+    let mut id_prefix: Option<String> = None;
+
+    while let Some(arg) = iter.next() {
+        let (flag, inline) = split_flag_value(&arg);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help(GET_USAGE)),
+            "--json" => *json = true,
+            "--data-dir" => {
+                let value = take_value("--data-dir", inline, &mut iter)?;
+                if value.is_empty() {
+                    return Err(usage_error("--data-dir cannot be empty"));
+                }
+                *data_dir = Some(PathBuf::from(value));
+            }
+            s if s.starts_with('-') => {
+                return Err(usage_error_with(
+                    format!("unknown option {arg:?} for 'get'"),
+                    GET_USAGE,
+                ));
+            }
+            _ => {
+                if id_prefix.is_some() {
+                    return Err(usage_error_with(
+                        format!("unexpected extra argument {arg:?} for 'get'"),
+                        GET_USAGE,
+                    ));
+                }
+                id_prefix = Some(arg);
+            }
+        }
+    }
+
+    let id_prefix = id_prefix
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| usage_error_with("task id or prefix is required", GET_USAGE))?;
+    Ok(Command::Get { id_prefix })
 }
 
 fn parse_done(
@@ -735,5 +790,22 @@ mod tests {
 
         let err = parse_args(["add", "--kind", "all", "X"]).unwrap_err();
         assert!(err.to_string().contains("invalid --kind value \"all\" for 'add'"));
+    }
+
+    #[test]
+    fn parse_get_supports_id_prefix_json_and_show_alias() {
+        let get = parse_args(["get", "abc", "--json"]).unwrap();
+        assert!(get.json);
+        assert_eq!(get.command, Command::Get { id_prefix: "abc".into() });
+
+        let show = parse_args(["show", "abc"]).unwrap();
+        assert!(!show.json);
+        assert_eq!(show.command, Command::Get { id_prefix: "abc".into() });
+
+        let missing = parse_args(["get"]).unwrap_err();
+        assert!(matches!(missing, CliError::Usage { .. }));
+
+        let extra = parse_args(["get", "a", "b"]).unwrap_err();
+        assert!(matches!(extra, CliError::Usage { .. }));
     }
 }

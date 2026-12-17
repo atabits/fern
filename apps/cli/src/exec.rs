@@ -441,6 +441,28 @@ pub fn run_with_data_dir(
                 tasks.iter().map(|t| TaskSummary::from_task(t, &list_names)).collect();
             write_tasks_output(Some(&store), &summaries, json, out)
         }
+        Command::Get { id_prefix } => {
+            let Some(store) = open_existing_store(data_dir)? else {
+                return Err(not_found_error(format!("no task matching {id_prefix:?}")));
+            };
+            let tasks = store.tasks()?;
+            let target = resolve_task_by_prefix(&tasks, &id_prefix)?;
+            let lists = store.lists()?;
+            let list_names = build_list_name_map(&lists);
+            let summary = TaskSummary::from_task(target, &list_names);
+            if json {
+                serde_json::to_writer_pretty(&mut *out, &summary)?;
+                writeln!(out)?;
+            } else {
+                writeln!(out, "{}", format_task_line(&summary, summary.id.len()))?;
+                if !summary.notes.is_empty() {
+                    writeln!(out)?;
+                    let notes = summary.notes.trim_end_matches('\n');
+                    writeln!(out, "{notes}")?;
+                }
+            }
+            Ok(())
+        }
         Command::Done { id_prefix } => {
             let Some(store) = open_existing_store(data_dir)? else {
                 return Err(not_found_error(format!("no task matching {id_prefix:?}")));

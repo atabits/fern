@@ -611,3 +611,54 @@ fn add_unreadable_notes_file_is_usage_error_and_does_not_create_db() {
         "usage error must not create tasks.db"
     );
 }
+
+#[test]
+fn get_prints_note_json_in_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "# Title\n\nline 2\n";
+    let added = run_cli_stdin(
+        dir.path(),
+        &["add", "--kind", "note", "--no-parse", "--notes-file", "-", "--json", "Spec"],
+        body.as_bytes(),
+    );
+    let added = parse_json_stdout(&added);
+    let id = added["id"].as_str().unwrap().to_owned();
+
+    let note = parse_json_stdout(&run_cli(dir.path(), &["get", &id, "--json"]));
+    assert_eq!(note["kind"], "note");
+    assert_eq!(note["notes"], body);
+    assert_eq!(note["title"], "Spec");
+}
+
+#[test]
+fn get_prints_note_text_with_full_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "# Title\n\nline 2\n";
+    let added = run_cli_stdin(
+        dir.path(),
+        &["add", "--kind", "note", "--no-parse", "--notes-file", "-", "--json", "Spec"],
+        body.as_bytes(),
+    );
+    let added = parse_json_stdout(&added);
+    let id = added["id"].as_str().unwrap().to_owned();
+
+    let out = run_cli(dir.path(), &["get", &id]);
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("Spec"), "unexpected stdout: {stdout}");
+    assert!(stdout.contains("line 2"), "unexpected stdout: {stdout}");
+    assert!(stdout.ends_with('\n') && !stdout.ends_with("\n\n"));
+}
+
+#[test]
+fn get_missing_db_exits_not_found_without_creating_db() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_cli(dir.path(), &["get", "0190", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let value = parse_json_error_stderr(&out);
+    assert_eq!(value["error"]["code"], "not_found");
+    assert!(
+        !dir.path().join("tasks.db").exists(),
+        "get must not create tasks.db"
+    );
+}

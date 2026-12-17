@@ -662,3 +662,232 @@ fn get_missing_db_exits_not_found_without_creating_db() {
         "get must not create tasks.db"
     );
 }
+
+#[test]
+fn update_notes_from_stdin_preserves_other_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        store.create_list("Work").unwrap();
+    }
+    let added = parse_json_stdout(&run_cli(
+        dir.path(),
+        &[
+            "add",
+            "--kind",
+            "note",
+            "--no-parse",
+            "--list",
+            "Work",
+            "--priority",
+            "high",
+            "--tag",
+            "a",
+            "--tag",
+            "b",
+            "--notes",
+            "old",
+            "--json",
+            "Plan",
+        ],
+    ));
+    let id = added["id"].as_str().unwrap().to_owned();
+    let list_id = added["list_id"].as_str().unwrap().to_owned();
+
+    let updated = parse_json_stdout(&run_cli_stdin(
+        dir.path(),
+        &["update", &id, "--notes-file", "-", "--json"],
+        b"new\nbody\n",
+    ));
+    assert_eq!(updated["id"], id);
+    assert_eq!(updated["notes"], "new\nbody\n");
+    assert_eq!(updated["title"], "Plan");
+    assert_eq!(updated["tags"], serde_json::json!(["a", "b"]));
+    assert_eq!(updated["list_id"], list_id);
+    assert_eq!(updated["list_name"], "Work");
+    assert_eq!(updated["priority"], "high");
+    assert_eq!(updated["kind"], "note");
+}
+
+#[test]
+fn update_title_and_tags_edits_only_requested_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let added = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["add", "--no-parse", "--tag", "a", "--tag", "b", "--json", "Plan"],
+    ));
+    let id = added["id"].as_str().unwrap().to_owned();
+
+    let updated = parse_json_stdout(&run_cli(
+        dir.path(),
+        &[
+            "update",
+            &id,
+            "--title",
+            "Plan v2",
+            "--add-tag",
+            "c",
+            "--remove-tag",
+            "A",
+            "--json",
+        ],
+    ));
+    assert_eq!(updated["title"], "Plan v2");
+    assert_eq!(updated["tags"], serde_json::json!(["b", "c"]));
+    assert_eq!(updated["kind"], added["kind"]);
+    assert_eq!(updated["notes"], added["notes"]);
+    assert_eq!(updated["priority"], added["priority"]);
+    assert_eq!(updated["list_id"], added["list_id"]);
+}
+
+#[test]
+fn update_moves_to_inbox_and_clears_due() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        store.create_list("Work").unwrap();
+    }
+    let added = parse_json_stdout(&run_cli(
+        dir.path(),
+        &[
+            "add",
+            "--no-parse",
+            "--list",
+            "Work",
+            "--due",
+            "2026-12-20",
+            "--json",
+            "Plan",
+        ],
+    ));
+    let id = added["id"].as_str().unwrap().to_owned();
+    assert!(added["list_id"].is_string());
+    assert_eq!(added["due_date"], "2026-12-20");
+
+    let updated = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["update", &id, "--list", "inbox", "--clear-due", "--json"],
+    ));
+    assert!(updated["list_id"].is_null());
+    assert!(updated["list_name"].is_null());
+    assert!(updated["due_date"].is_null());
+    assert!(updated["due_time"].is_null());
+    assert_eq!(updated["title"], "Plan");
+}
+
+#[test]
+fn update_converting_nested_task_to_note_conflicts_without_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent_id = {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let parent = store.add_task("Parent task").unwrap();
+        let child = store.add_task("Child task").unwrap();
+        store.set_parent(child.id, Some(parent.id)).unwrap();
+        parent.id.to_string()
+    };
+    let out = run_cli(
+        dir.path(),
+        &["update", &parent_id, "--kind", "note", "--title", "X", "--json"],
+    );
+    assert_eq!(out.status.code(), Some(5));
+    let value = parse_json_error_stderr(&out);
+    assert_eq!(value["error"]["code"], "conflict");
+
+    let parent = parse_json_stdout(&run_cli(dir.path(), &["get", &parent_id, "--json"]));
+    assert_eq!(parent["title"], "Parent task");
+    assert_eq!(parent["kind"], "task");
+}
+
+#[test]
+fn update_archived_item_or_target_list_conflicts_without_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (archived_task_id, other_task_id) = {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let list = store.create_list("Archive").unwrap();
+        let archived_task = store
+            .create_task(
+                fern_core::TaskDraft {
+                    title: "Archived task".into(),
+                    list_id: Some(list.id),
+                    ..fern_core::TaskDraft::default()
+                },
+                true,
+            )
+            .unwrap();
+        let other_task = store.add_task("Other task").unwrap();
+        store.set_list_archived(list.id, true).unwrap();
+        (archived_task.id.to_string(), other_task.id.to_string())
+    };
+
+    let out = run_cli(
+        dir.path(),
+        &["update", &archived_task_id, "--title", "X", "--json"],
+    );
+    assert_eq!(out.status.code(), Some(5));
+    let value = parse_json_error_stderr(&out);
+    assert_eq!(value["error"]["code"], "conflict");
+    let archived_task =
+        parse_json_stdout(&run_cli(dir.path(), &["get", &archived_task_id, "--json"]));
+    assert_eq!(archived_task["title"], "Archived task");
+
+    let out = run_cli(
+        dir.path(),
+        &["update", &other_task_id, "--list", "Archive", "--title", "X", "--json"],
+    );
+    assert_eq!(out.status.code(), Some(5));
+    let value = parse_json_error_stderr(&out);
+    assert_eq!(value["error"]["code"], "conflict");
+    let other_task = parse_json_stdout(&run_cli(dir.path(), &["get", &other_task_id, "--json"]));
+    assert_eq!(other_task["title"], "Other task");
+    assert!(other_task["list_id"].is_null());
+}
+
+#[test]
+fn update_unknown_task_id_exits_with_not_found_code() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        store.add_task("Only task").unwrap();
+    }
+    let out = run_cli(dir.path(), &["update", "ffffffff", "--title", "X", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let value = parse_json_error_stderr(&out);
+    assert_eq!(value["error"]["code"], "not_found");
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_update_sends_reload_signal_to_running_desktop_socket() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::unix::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let task_id = {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        store.add_task("Trigger reload").unwrap().id.to_string()
+    };
+    let sock = fern_cli::ipc::socket_path(dir.path());
+    if let Some(parent) = sock.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let _ = std::fs::remove_file(&sock);
+    let listener = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let _ = stream.write_all(b"OK\n");
+        line
+    });
+
+    let out = run_cli(
+        dir.path(),
+        &["update", &task_id, "--title", "Updated", "--json"],
+    );
+    let updated = parse_json_stdout(&out);
+    assert_eq!(updated["title"], "Updated");
+
+    let received = server.join().unwrap();
+    assert_eq!(received, "reload\n");
+    let _ = std::fs::remove_file(&sock);
+}

@@ -6,7 +6,7 @@ use anyhow::{Context as _, Result};
 use chrono::{Local, NaiveDate};
 use fern_core::list_tree::ListTree;
 use fern_core::quick_add::{Recognition, list_match_candidates, parse_quick_add_with_horizons, resolve_list_id};
-use fern_core::{Id, Kind, List, Store, Task, TaskDraft, View};
+use fern_core::{Id, Kind, List, Store, Task, TaskDraft, TaskPatch, View};
 
 use crate::args::{CliArgs, Command, NotesInput};
 use crate::dto::{DoneResult, TaskSummary};
@@ -519,9 +519,105 @@ pub fn run_with_data_dir(
             }
             Ok(())
         }
-        Command::Update(_) => Err(CliError::Internal {
-            message: "update is not implemented yet".into(),
-        }),
+        Command::Update(opts) => {
+            let notes_body = match opts.notes {
+                Some(input) => Some(read_notes_body(input)?),
+                None => None,
+            };
+            let Some(store) = open_existing_store(data_dir)? else {
+                return Err(not_found_error(format!(
+                    "no task matching {:?}",
+                    opts.id_prefix
+                )));
+            };
+            let tasks = store.tasks()?;
+            let target = resolve_task_by_prefix(&tasks, &opts.id_prefix)?.clone();
+            if store.is_task_read_only(target.id)? {
+                return Err(CliError::Conflict {
+                    message: format!(
+                        "task {} is read-only because its list is archived",
+                        target.id
+                    ),
+                });
+            }
+            let lists = store.lists()?;
+            let mut patch = TaskPatch {
+                title: opts.title.map(|title| title.trim().to_owned()),
+                notes: notes_body,
+                list_id: None,
+                kind: None,
+                priority: opts.priority,
+                due: None,
+                tags: None,
+            };
+            if let Some(raw_list) = opts.list.as_deref() {
+                let list_id = resolve_list_target(raw_list, &lists)?;
+                if let Some(id) = list_id
+                    && store.is_list_archived(id)?
+                {
+                    let name = lists
+                        .iter()
+                        .find(|list| list.id == id)
+                        .map(|list| list.name.clone())
+                        .unwrap_or_else(|| raw_list.trim().to_owned());
+                    return Err(CliError::Conflict {
+                        message: format!("list {name:?} is archived"),
+                    });
+                }
+                patch.list_id = Some(list_id);
+            }
+            if opts.clear_tags || !opts.add_tags.is_empty() || !opts.remove_tags.is_empty() {
+                let mut tags = if opts.clear_tags {
+                    Vec::new()
+                } else {
+                    target.tags.clone()
+                };
+                tags.retain(|tag| {
+                    !opts.remove_tags.iter().any(|remove| remove.eq_ignore_ascii_case(tag))
+                });
+                for add in &opts.add_tags {
+                    if !tags.iter().any(|existing| existing.eq_ignore_ascii_case(add)) {
+                        tags.push(add.clone());
+                    }
+                }
+                patch.tags = Some(tags);
+            }
+            if opts.clear_due {
+                patch.due = Some(None);
+            } else if let Some(raw_due) = opts.due.as_deref() {
+                patch.due = Some(Some(parse_due_flag(raw_due, today)?));
+            }
+            if let Some(kind) = opts.kind {
+                if kind == Kind::Note {
+                    let has_child = tasks.iter().any(|task| {
+                        task.parent_id == Some(target.id) && !task.is_deleted()
+                    });
+                    if target.parent_id.is_some() || has_child {
+                        return Err(CliError::Conflict {
+                            message: "nested tasks cannot be converted to notes".into(),
+                        });
+                    }
+                }
+                patch.kind = Some(kind);
+            }
+            let updated = store
+                .update_task(target.id, &patch)?
+                .ok_or_else(|| {
+                    not_found_error(format!("no task matching {:?}", opts.id_prefix))
+                })?;
+            if notify_ipc {
+                let _ = ipc::notify_desktop_reload(data_dir);
+            }
+            let list_names = build_list_name_map(&lists);
+            let summary = TaskSummary::from_task(&updated, &list_names);
+            if json {
+                serde_json::to_writer_pretty(&mut *out, &summary)?;
+                writeln!(out)?;
+            } else {
+                writeln!(out, "Updated {}", format_task_line(&summary, summary.id.len()))?;
+            }
+            Ok(())
+        }
         Command::Search(opts) => {
             let Some(store) = open_existing_store(data_dir)? else {
                 return write_tasks_output(None, &[], json, out);

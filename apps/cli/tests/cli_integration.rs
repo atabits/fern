@@ -239,6 +239,15 @@ fn add_list_today_inbox_search_done_end_to_end() {
     assert!(version_out.status.success());
     assert!(String::from_utf8_lossy(&version_out.stdout).starts_with("fern-cli "));
 
+    let version_json_out = run_cli(dir.path(), &["--version", "--json"]);
+    let version_json = parse_json_stdout(&version_json_out);
+    assert_eq!(version_json["name"], "fern-cli");
+    assert_eq!(version_json["json_schema"], 1);
+    assert!(
+        version_json["version"].as_str().is_some_and(|v| !v.is_empty()),
+        "expected non-empty version: {version_json}"
+    );
+
     let help_out = run_cli(dir.path(), &["--help"]);
     assert!(help_out.status.success());
     assert!(String::from_utf8_lossy(&help_out.stdout).contains("COMMANDS:"));

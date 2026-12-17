@@ -85,6 +85,13 @@ pub struct DeleteResult {
 pub const JSON_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct VersionInfo {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub json_schema: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ErrorOutput {
     pub error: ErrorBody,
     pub json_schema: u32,

@@ -17,5 +17,7 @@ pub use dto::{
     VersionInfo,
 };
 pub use error::{CliError, IdCandidate};
-pub use render::write_error;
-pub use exec::{resolve_data_dir, resolve_task_by_prefix, run, run_with_data_dir};
+pub use render::{write_error, write_output};
+pub use exec::{
+    ExecContext, Output, execute, resolve_data_dir, resolve_task_by_prefix, run, run_with_data_dir,
+};

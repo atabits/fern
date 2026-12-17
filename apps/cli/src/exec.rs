@@ -1,14 +1,14 @@
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use chrono::{Local, NaiveDate};
 use fern_core::list_tree::ListTree;
 use fern_core::quick_add::{Recognition, list_match_candidates, parse_quick_add_with_horizons, resolve_list_id};
-use fern_core::{Id, List, Store, Task, TaskDraft, View};
+use fern_core::{Id, Kind, List, Store, Task, TaskDraft, View};
 
-use crate::args::{CliArgs, Command};
+use crate::args::{CliArgs, Command, NotesInput};
 use crate::dto::{DoneResult, TaskSummary};
 use crate::error::{CliError, IdCandidate};
 use crate::ipc;
@@ -108,6 +108,22 @@ fn open_or_create_store(data_dir: &Path) -> Result<Store, CliError> {
     let path = checked_database_path(data_dir)?;
     Ok(Store::open(&path)
         .with_context(|| format!("failed to open Fern database at {}", path.display()))?)
+}
+
+fn read_notes_body(input: NotesInput) -> Result<String, CliError> {
+    match input {
+        NotesInput::Text(text) => Ok(text),
+        NotesInput::File(path) => std::fs::read_to_string(&path).map_err(|err| {
+            usage_error(format!("cannot read --notes-file {}: {err}", path.display()))
+        }),
+        NotesInput::Stdin => {
+            let mut body = String::new();
+            std::io::stdin().read_to_string(&mut body).map_err(|err| {
+                usage_error(format!("cannot read --notes-file <stdin>: {err}"))
+            })?;
+            Ok(body)
+        }
+    }
 }
 
 fn build_list_name_map(lists: &[List]) -> HashMap<Id, String> {
@@ -258,6 +274,10 @@ pub fn run_with_data_dir(
             Ok(())
         }
         Command::Add(opts) => {
+            let notes_body = match opts.notes {
+                Some(input) => Some(read_notes_body(input)?),
+                None => None,
+            };
             let store = open_or_create_store(data_dir)?;
             let lists = store.lists()?;
             let preferences = store.preferences()?;
@@ -317,7 +337,16 @@ pub fn run_with_data_dir(
                     draft.due_time = time;
                 }
             }
-            if let Some(notes) = opts.notes {
+            draft.kind = match opts.kind {
+                Some(kind) => kind,
+                None => draft
+                    .list_id
+                    .and_then(|id| lists.iter().find(|list| list.id == id))
+                    .filter(|list| list.kind == Kind::Note)
+                    .map(|_| Kind::Note)
+                    .unwrap_or(Kind::Task),
+            };
+            if let Some(notes) = notes_body {
                 draft.notes = notes;
             }
             for tag in opts.tags {

@@ -1,8 +1,9 @@
+use std::io::Write as _;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use chrono::{Duration, Local};
-use fern_core::Store;
+use fern_core::{Kind, ListDraft, Store};
 use serde_json::Value;
 
 fn run_cli(data_dir: &Path, args: &[&str]) -> Output {
@@ -11,6 +12,19 @@ fn run_cli(data_dir: &Path, args: &[&str]) -> Output {
         .args(args)
         .output()
         .expect("failed to execute fern-cli binary")
+}
+
+fn run_cli_stdin(data_dir: &Path, args: &[&str], stdin_bytes: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_fern-cli"))
+        .env("FERN_DATA_DIR", data_dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn fern-cli binary");
+    child.stdin.take().unwrap().write_all(stdin_bytes).unwrap();
+    child.wait_with_output().expect("failed to wait on fern-cli binary")
 }
 
 fn parse_json_stdout(output: &Output) -> Value {
@@ -514,4 +528,86 @@ fn kind_is_exposed_and_list_and_search_can_filter_by_kind() {
     let search_task =
         parse_json_stdout(&run_cli(dir.path(), &["search", "body", "--kind", "task", "--json"]));
     assert_eq!(search_task, serde_json::json!([]));
+}
+
+#[test]
+fn add_note_reads_markdown_body_from_file_verbatim() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "# Plan\n\n- [ ] step one\n- step two ✓\n\n```sh\necho hi\n```\n";
+    let notes_file = dir.path().join("body.md");
+    std::fs::write(&notes_file, body).unwrap();
+
+    let out = run_cli(
+        dir.path(),
+        &[
+            "add",
+            "--kind",
+            "note",
+            "--no-parse",
+            "--notes-file",
+            notes_file.to_str().unwrap(),
+            "--json",
+            "Meeting #1",
+        ],
+    );
+    let note = parse_json_stdout(&out);
+    assert_eq!(note["kind"], "note");
+    assert_eq!(note["title"], "Meeting #1");
+    assert_eq!(note["notes"], body);
+}
+
+#[test]
+fn add_note_reads_markdown_body_from_stdin_verbatim() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = "# Plan\n\n- [ ] step one\n- step two ✓\n\n```sh\necho hi\n```\n";
+    let out = run_cli_stdin(
+        dir.path(),
+        &["add", "--kind", "note", "--notes-file", "-", "--json", "From stdin"],
+        body.as_bytes(),
+    );
+    let note = parse_json_stdout(&out);
+    assert_eq!(note["kind"], "note");
+    assert_eq!(note["title"], "From stdin");
+    assert_eq!(note["notes"], body);
+}
+
+#[test]
+fn add_to_note_list_defaults_to_note_unless_kind_overridden() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        store
+            .add_list(&ListDraft { name: "Journal".into(), kind: Kind::Note, ..Default::default() })
+            .unwrap();
+    }
+
+    let entry = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["add", "--list", "Journal", "--json", "Entry"],
+    ));
+    assert_eq!(entry["kind"], "note");
+    assert_eq!(entry["list_name"], "Journal");
+
+    let todo = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["add", "--list", "Journal", "--kind", "task", "--json", "Todo"],
+    ));
+    assert_eq!(todo["kind"], "task");
+    assert_eq!(todo["list_name"], "Journal");
+}
+
+#[test]
+fn add_unreadable_notes_file_is_usage_error_and_does_not_create_db() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_cli(
+        dir.path(),
+        &["add", "--notes-file", "/nonexistent/file", "--json", "X"],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    let value = parse_json_error_stderr(&out);
+    assert_eq!(value["error"]["code"], "usage");
+    assert!(
+        !dir.path().join("tasks.db").exists(),
+        "usage error must not create tasks.db"
+    );
 }

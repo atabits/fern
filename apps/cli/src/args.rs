@@ -19,7 +19,7 @@ USAGE:
     fern-cli [GLOBAL OPTIONS] <COMMAND> [OPTIONS]
 
 COMMANDS:
-    add <text...>        Create a task (supports quick-add syntax: #tag, ^list, !1, tomorrow)
+    add <text...>        Create a task or note (quick-add syntax: #tag, ^list, !1, tomorrow)
     list                 List tasks and notes (default: open tasks across visible lists)
     today                List tasks due today or overdue
     inbox                List tasks in Inbox
@@ -45,6 +45,8 @@ OPTIONS:
     -d, --due <DATE>        Due date (YYYY-MM-DD, today, tomorrow, ...)
     -t, --tag <TAG>         Add tag (repeatable)
     -n, --notes <TEXT>      Task notes
+    -k, --kind <KIND>       task (default) or note; items added to a note list are notes
+    --notes-file <PATH>     Read notes/Markdown body from a file ('-' reads stdin)
     --no-parse              Keep text literal without smart quick-add parsing
     --json                  Output created task as JSON";
 
@@ -152,13 +154,21 @@ impl KindFilter {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotesInput {
+    Text(String),
+    File(PathBuf),
+    Stdin,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddOptions {
     pub text: String,
     pub list: Option<String>,
     pub priority: Option<Priority>,
     pub due: Option<String>,
     pub tags: Vec<String>,
-    pub notes: Option<String>,
+    pub notes: Option<NotesInput>,
+    pub kind: Option<Kind>,
     pub no_parse: bool,
 }
 
@@ -332,6 +342,7 @@ fn parse_add(
     let mut due = None;
     let mut tags = Vec::new();
     let mut notes = None;
+    let mut kind = None;
     let mut no_parse = false;
     let mut words = Vec::new();
     let mut literal = false;
@@ -370,7 +381,38 @@ fn parse_add(
                 }
                 tags.push(cleaned.to_owned());
             }
-            "-n" | "--notes" => notes = Some(take_value(flag, inline, &mut iter)?),
+            "-n" | "--notes" => {
+                if notes.is_some() {
+                    return Err(usage_error_with(
+                        "--notes and --notes-file cannot be used together",
+                        ADD_USAGE,
+                    ));
+                }
+                notes = Some(NotesInput::Text(take_value(flag, inline, &mut iter)?));
+            }
+            "--notes-file" => {
+                if notes.is_some() {
+                    return Err(usage_error_with(
+                        "--notes and --notes-file cannot be used together",
+                        ADD_USAGE,
+                    ));
+                }
+                let raw = take_value(flag, inline, &mut iter)?;
+                notes = Some(if raw == "-" { NotesInput::Stdin } else { NotesInput::File(PathBuf::from(raw)) });
+            }
+            "-k" | "--kind" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                kind = Some(match raw.trim().to_ascii_lowercase().as_str() {
+                    "task" => Kind::Task,
+                    "note" => Kind::Note,
+                    other => {
+                        return Err(usage_error_with(
+                            format!("invalid --kind value {other:?} for 'add' (expected task or note)"),
+                            ADD_USAGE,
+                        ));
+                    }
+                });
+            }
             "--no-parse" => no_parse = true,
             s if s.starts_with('-') => {
                 return Err(usage_error_with(format!("unknown option {arg:?} for 'add'"), ADD_USAGE));
@@ -390,6 +432,7 @@ fn parse_add(
         due,
         tags,
         notes,
+        kind,
         no_parse,
     }))
 }
@@ -641,6 +684,7 @@ mod tests {
                 due: Some("2026-12-20".into()),
                 tags: vec!["ops".into()],
                 notes: None,
+                kind: None,
                 no_parse: false,
             })
         );
@@ -667,5 +711,29 @@ mod tests {
 
         let err = parse_args(["list", "--kind", "bogus"]).unwrap_err();
         assert!(err.to_string().contains("invalid --kind value \"bogus\""));
+    }
+
+    #[test]
+    fn parse_add_supports_kind_and_notes_file() {
+        let add = parse_args(["add", "--kind", "note", "--notes-file", "-", "Title"]).unwrap();
+        assert_eq!(
+            add.command,
+            Command::Add(AddOptions {
+                text: "Title".into(),
+                list: None,
+                priority: None,
+                due: None,
+                tags: Vec::new(),
+                notes: Some(NotesInput::Stdin),
+                kind: Some(Kind::Note),
+                no_parse: false,
+            })
+        );
+
+        let err = parse_args(["add", "--notes", "a", "--notes-file", "b", "X"]).unwrap_err();
+        assert!(err.to_string().contains("--notes and --notes-file cannot be used together"));
+
+        let err = parse_args(["add", "--kind", "all", "X"]).unwrap_err();
+        assert!(err.to_string().contains("invalid --kind value \"all\" for 'add'"));
     }
 }

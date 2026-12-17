@@ -294,6 +294,36 @@ fn parse_limit_flag(raw: &str) -> Result<usize, CliError> {
     Ok(value)
 }
 
+fn parse_item_kind(raw: &str, command: &str, usage: &'static str) -> Result<Kind, CliError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "task" => Ok(Kind::Task),
+        "note" => Ok(Kind::Note),
+        other => Err(usage_error_with(
+            format!("invalid --kind value {other:?} for '{command}' (expected task or note)"),
+            usage,
+        )),
+    }
+}
+
+fn notes_file_input(raw: String) -> NotesInput {
+    if raw == "-" { NotesInput::Stdin } else { NotesInput::File(PathBuf::from(raw)) }
+}
+
+fn set_notes_input(
+    slot: &mut Option<NotesInput>,
+    input: NotesInput,
+    usage: &'static str,
+) -> Result<(), CliError> {
+    if slot.is_some() {
+        return Err(usage_error_with(
+            "--notes and --notes-file cannot be used together",
+            usage,
+        ));
+    }
+    *slot = Some(input);
+    Ok(())
+}
+
 fn split_flag_value(arg: &str) -> (&str, Option<&str>) {
     match arg.split_once('=') {
         Some((flag, val)) => (flag, Some(val)),
@@ -449,36 +479,16 @@ fn parse_add(
                 tags.push(cleaned.to_owned());
             }
             "-n" | "--notes" => {
-                if notes.is_some() {
-                    return Err(usage_error_with(
-                        "--notes and --notes-file cannot be used together",
-                        ADD_USAGE,
-                    ));
-                }
-                notes = Some(NotesInput::Text(take_value(flag, inline, &mut iter)?));
+                let input = NotesInput::Text(take_value(flag, inline, &mut iter)?);
+                set_notes_input(&mut notes, input, ADD_USAGE)?;
             }
             "--notes-file" => {
-                if notes.is_some() {
-                    return Err(usage_error_with(
-                        "--notes and --notes-file cannot be used together",
-                        ADD_USAGE,
-                    ));
-                }
                 let raw = take_value(flag, inline, &mut iter)?;
-                notes = Some(if raw == "-" { NotesInput::Stdin } else { NotesInput::File(PathBuf::from(raw)) });
+                set_notes_input(&mut notes, notes_file_input(raw), ADD_USAGE)?;
             }
             "-k" | "--kind" => {
                 let raw = take_value(flag, inline, &mut iter)?;
-                kind = Some(match raw.trim().to_ascii_lowercase().as_str() {
-                    "task" => Kind::Task,
-                    "note" => Kind::Note,
-                    other => {
-                        return Err(usage_error_with(
-                            format!("invalid --kind value {other:?} for 'add' (expected task or note)"),
-                            ADD_USAGE,
-                        ));
-                    }
-                });
+                kind = Some(parse_item_kind(&raw, "add", ADD_USAGE)?);
             }
             "--no-parse" => no_parse = true,
             s if s.starts_with('-') => {
@@ -765,23 +775,12 @@ fn parse_update(
                 title = Some(raw);
             }
             "-n" | "--notes" => {
-                if notes.is_some() {
-                    return Err(usage_error_with(
-                        "--notes and --notes-file cannot be used together",
-                        UPDATE_USAGE,
-                    ));
-                }
-                notes = Some(NotesInput::Text(take_value(flag, inline, &mut iter)?));
+                let input = NotesInput::Text(take_value(flag, inline, &mut iter)?);
+                set_notes_input(&mut notes, input, UPDATE_USAGE)?;
             }
             "--notes-file" => {
-                if notes.is_some() {
-                    return Err(usage_error_with(
-                        "--notes and --notes-file cannot be used together",
-                        UPDATE_USAGE,
-                    ));
-                }
                 let raw = take_value(flag, inline, &mut iter)?;
-                notes = Some(if raw == "-" { NotesInput::Stdin } else { NotesInput::File(PathBuf::from(raw)) });
+                set_notes_input(&mut notes, notes_file_input(raw), UPDATE_USAGE)?;
             }
             "-l" | "--list" => list = Some(take_value(flag, inline, &mut iter)?),
             "--add-tag" => {
@@ -809,16 +808,7 @@ fn parse_update(
             "--clear-due" => clear_due = true,
             "-k" | "--kind" => {
                 let raw = take_value(flag, inline, &mut iter)?;
-                kind = Some(match raw.trim().to_ascii_lowercase().as_str() {
-                    "task" => Kind::Task,
-                    "note" => Kind::Note,
-                    other => {
-                        return Err(usage_error_with(
-                            format!("invalid --kind value {other:?} for 'update' (expected task or note)"),
-                            UPDATE_USAGE,
-                        ));
-                    }
-                });
+                kind = Some(parse_item_kind(&raw, "update", UPDATE_USAGE)?);
             }
             s if s.starts_with('-') => {
                 return Err(usage_error_with(

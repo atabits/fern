@@ -750,6 +750,36 @@ fn update_title_and_tags_edits_only_requested_fields() {
 }
 
 #[test]
+fn update_matches_tags_case_insensitively_in_unicode() {
+    let dir = tempfile::tempdir().unwrap();
+    let added = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["add", "--no-parse", "--tag", "Работа", "--json", "Plan"],
+    ));
+    let id = added["id"].as_str().unwrap().to_owned();
+
+    let updated = parse_json_stdout(&run_cli(
+        dir.path(),
+        &[
+            "update",
+            &id,
+            "--remove-tag",
+            "работа",
+            "--add-tag",
+            "ЛИЧНОЕ",
+            "--json",
+        ],
+    ));
+    assert_eq!(updated["tags"], serde_json::json!(["ЛИЧНОЕ"]));
+
+    let updated = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["update", &id, "--add-tag", "личное", "--json"],
+    ));
+    assert_eq!(updated["tags"], serde_json::json!(["ЛИЧНОЕ"]));
+}
+
+#[test]
 fn update_moves_to_inbox_and_clears_due() {
     let dir = tempfile::tempdir().unwrap();
     {

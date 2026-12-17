@@ -619,10 +619,13 @@ pub fn run_with_data_dir(
                     target.tags.clone()
                 };
                 tags.retain(|tag| {
-                    !opts.remove_tags.iter().any(|remove| remove.eq_ignore_ascii_case(tag))
+                    !opts
+                        .remove_tags
+                        .iter()
+                        .any(|remove| remove.to_lowercase() == tag.to_lowercase())
                 });
                 for add in &opts.add_tags {
-                    if !tags.iter().any(|existing| existing.eq_ignore_ascii_case(add)) {
+                    if !tags.iter().any(|existing| existing.to_lowercase() == add.to_lowercase()) {
                         tags.push(add.clone());
                     }
                 }

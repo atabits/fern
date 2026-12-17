@@ -1,7 +1,16 @@
 use std::path::PathBuf;
 
-use anyhow::{Context as _, Result, bail};
 use fern_core::{Priority, Task};
+
+use crate::error::CliError;
+
+fn usage_error(message: impl Into<String>) -> CliError {
+    CliError::Usage { message: message.into(), usage: None }
+}
+
+fn usage_error_with(message: impl Into<String>, usage: &'static str) -> CliError {
+    CliError::Usage { message: message.into(), usage: Some(usage) }
+}
 
 pub const MAIN_USAGE: &str = "\
 fern-cli — Command-line interface for Fern tasks
@@ -92,12 +101,14 @@ pub enum StatusFilter {
 }
 
 impl StatusFilter {
-    fn parse(raw: &str) -> Result<Self> {
+    fn parse(raw: &str) -> Result<Self, CliError> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "open" | "active" => Ok(Self::Open),
             "completed" | "done" | "closed" => Ok(Self::Completed),
             "all" | "any" => Ok(Self::All),
-            other => bail!("invalid --status value {other:?} (expected open, completed, or all)"),
+            other => Err(usage_error(format!(
+                "invalid --status value {other:?} (expected open, completed, or all)"
+            ))),
         }
     }
 
@@ -161,23 +172,24 @@ pub struct CliArgs {
     pub command: Command,
 }
 
-fn parse_priority_flag(raw: &str) -> Result<Priority> {
+fn parse_priority_flag(raw: &str) -> Result<Priority, CliError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "none" | "0" => Ok(Priority::None),
         "low" | "l" | "3" => Ok(Priority::Low),
         "medium" | "med" | "m" | "2" => Ok(Priority::Medium),
         "high" | "h" | "1" => Ok(Priority::High),
-        other => bail!("invalid --priority value {other:?} (expected none, low, medium, high, or 0..3)"),
+        other => Err(usage_error(format!(
+            "invalid --priority value {other:?} (expected none, low, medium, high, or 0..3)"
+        ))),
     }
 }
 
-fn parse_limit_flag(raw: &str) -> Result<usize> {
-    let value = raw
-        .trim()
-        .parse::<usize>()
-        .with_context(|| format!("invalid --limit value {raw:?}"))?;
+fn parse_limit_flag(raw: &str) -> Result<usize, CliError> {
+    let value = raw.trim().parse::<usize>().map_err(|err| {
+        usage_error(format!("invalid --limit value {raw:?}: {err}"))
+    })?;
     if value == 0 {
-        bail!("--limit must be at least 1");
+        return Err(usage_error("--limit must be at least 1"));
     }
     Ok(value)
 }
@@ -193,16 +205,16 @@ fn take_value(
     flag: &str,
     inline: Option<&str>,
     iter: &mut std::vec::IntoIter<String>,
-) -> Result<String> {
+) -> Result<String, CliError> {
     if let Some(v) = inline {
         return Ok(v.to_owned());
     }
     iter.next()
-        .with_context(|| format!("{flag} requires a value"))
+        .ok_or_else(|| usage_error(format!("{flag} requires a value")))
 }
 
 /// Parses command-line arguments (excluding `argv[0]`).
-pub fn parse_args<I, S>(args: I) -> Result<CliArgs>
+pub fn parse_args<I, S>(args: I) -> Result<CliArgs, CliError>
 where
     I: IntoIterator<Item = S>,
     S: Into<String>,
@@ -222,7 +234,7 @@ where
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
-                    bail!("--data-dir cannot be empty");
+                    return Err(usage_error("--data-dir cannot be empty"));
                 }
                 data_dir = Some(PathBuf::from(value));
             }
@@ -246,7 +258,7 @@ where
                 return Ok(CliArgs { json, data_dir, command: Command::Help(usage) });
             }
             s if s.starts_with('-') => {
-                bail!("unknown option {arg:?}\n\n{MAIN_USAGE}");
+                return Err(usage_error_with(format!("unknown option {arg:?}"), MAIN_USAGE));
             }
             _ => break arg,
         }
@@ -259,7 +271,7 @@ where
         "inbox" => parse_simple_list(iter, &mut json, &mut data_dir, INBOX_USAGE, false)?,
         "done" | "complete" => parse_done(iter, &mut json, &mut data_dir)?,
         "search" | "find" => parse_search(iter, &mut json, &mut data_dir)?,
-        other => bail!("unknown command {other:?}\n\n{MAIN_USAGE}"),
+        other => return Err(usage_error_with(format!("unknown command {other:?}"), MAIN_USAGE)),
     };
 
     Ok(CliArgs { json, data_dir, command })
@@ -269,7 +281,7 @@ fn parse_add(
     mut iter: std::vec::IntoIter<String>,
     json: &mut bool,
     data_dir: &mut Option<PathBuf>,
-) -> Result<Command> {
+) -> Result<Command, CliError> {
     let mut list = None;
     let mut priority = None;
     let mut due = None;
@@ -295,7 +307,7 @@ fn parse_add(
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
-                    bail!("--data-dir cannot be empty");
+                    return Err(usage_error("--data-dir cannot be empty"));
                 }
                 *data_dir = Some(PathBuf::from(value));
             }
@@ -309,20 +321,22 @@ fn parse_add(
                 let raw = take_value(flag, inline, &mut iter)?;
                 let cleaned = raw.trim().trim_start_matches('#');
                 if cleaned.is_empty() {
-                    bail!("--tag cannot be empty");
+                    return Err(usage_error("--tag cannot be empty"));
                 }
                 tags.push(cleaned.to_owned());
             }
             "-n" | "--notes" => notes = Some(take_value(flag, inline, &mut iter)?),
             "--no-parse" => no_parse = true,
-            s if s.starts_with('-') => bail!("unknown option {arg:?} for 'add'\n\n{ADD_USAGE}"),
+            s if s.starts_with('-') => {
+                return Err(usage_error_with(format!("unknown option {arg:?} for 'add'"), ADD_USAGE));
+            }
             _ => words.push(arg),
         }
     }
 
     let text = words.join(" ").trim().to_owned();
     if text.is_empty() {
-        bail!("task text is required\n\n{ADD_USAGE}");
+        return Err(usage_error_with("task text is required", ADD_USAGE));
     }
     Ok(Command::Add(AddOptions {
         text,
@@ -339,7 +353,7 @@ fn parse_list(
     mut iter: std::vec::IntoIter<String>,
     json: &mut bool,
     data_dir: &mut Option<PathBuf>,
-) -> Result<Command> {
+) -> Result<Command, CliError> {
     let mut list = None;
     let mut status = StatusFilter::Open;
     let mut tag = None;
@@ -353,7 +367,7 @@ fn parse_list(
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
-                    bail!("--data-dir cannot be empty");
+                    return Err(usage_error("--data-dir cannot be empty"));
                 }
                 *data_dir = Some(PathBuf::from(value));
             }
@@ -366,7 +380,7 @@ fn parse_list(
                 let raw = take_value(flag, inline, &mut iter)?;
                 let cleaned = raw.trim().trim_start_matches('#');
                 if cleaned.is_empty() {
-                    bail!("--tag cannot be empty");
+                    return Err(usage_error("--tag cannot be empty"));
                 }
                 tag = Some(cleaned.to_owned());
             }
@@ -375,7 +389,12 @@ fn parse_list(
                 let raw = take_value(flag, inline, &mut iter)?;
                 limit = Some(parse_limit_flag(&raw)?);
             }
-            other => bail!("unknown argument {other:?} for 'list'\n\n{LIST_USAGE}"),
+            other => {
+                return Err(usage_error_with(
+                    format!("unknown argument {other:?} for 'list'"),
+                    LIST_USAGE,
+                ));
+            }
         }
     }
 
@@ -388,7 +407,7 @@ fn parse_simple_list(
     data_dir: &mut Option<PathBuf>,
     usage: &'static str,
     is_today: bool,
-) -> Result<Command> {
+) -> Result<Command, CliError> {
     let mut include_completed = false;
     let mut limit = None;
 
@@ -400,7 +419,7 @@ fn parse_simple_list(
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
-                    bail!("--data-dir cannot be empty");
+                    return Err(usage_error("--data-dir cannot be empty"));
                 }
                 *data_dir = Some(PathBuf::from(value));
             }
@@ -409,7 +428,7 @@ fn parse_simple_list(
                 let raw = take_value(flag, inline, &mut iter)?;
                 limit = Some(parse_limit_flag(&raw)?);
             }
-            other => bail!("unknown argument {other:?}\n\n{usage}"),
+            other => return Err(usage_error_with(format!("unknown argument {other:?}"), usage)),
         }
     }
 
@@ -421,7 +440,7 @@ fn parse_done(
     mut iter: std::vec::IntoIter<String>,
     json: &mut bool,
     data_dir: &mut Option<PathBuf>,
-) -> Result<Command> {
+) -> Result<Command, CliError> {
     let mut id_prefix: Option<String> = None;
 
     while let Some(arg) = iter.next() {
@@ -432,14 +451,22 @@ fn parse_done(
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
-                    bail!("--data-dir cannot be empty");
+                    return Err(usage_error("--data-dir cannot be empty"));
                 }
                 *data_dir = Some(PathBuf::from(value));
             }
-            s if s.starts_with('-') => bail!("unknown option {arg:?} for 'done'\n\n{DONE_USAGE}"),
+            s if s.starts_with('-') => {
+                return Err(usage_error_with(
+                    format!("unknown option {arg:?} for 'done'"),
+                    DONE_USAGE,
+                ));
+            }
             _ => {
                 if id_prefix.is_some() {
-                    bail!("unexpected extra argument {arg:?} for 'done'\n\n{DONE_USAGE}");
+                    return Err(usage_error_with(
+                        format!("unexpected extra argument {arg:?} for 'done'"),
+                        DONE_USAGE,
+                    ));
                 }
                 id_prefix = Some(arg);
             }
@@ -449,7 +476,7 @@ fn parse_done(
     let id_prefix = id_prefix
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
-        .with_context(|| format!("task id or prefix is required\n\n{DONE_USAGE}"))?;
+        .ok_or_else(|| usage_error_with("task id or prefix is required", DONE_USAGE))?;
     Ok(Command::Done { id_prefix })
 }
 
@@ -457,7 +484,7 @@ fn parse_search(
     mut iter: std::vec::IntoIter<String>,
     json: &mut bool,
     data_dir: &mut Option<PathBuf>,
-) -> Result<Command> {
+) -> Result<Command, CliError> {
     let mut status = StatusFilter::All;
     let mut limit = None;
     let mut words = Vec::new();
@@ -479,7 +506,7 @@ fn parse_search(
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
-                    bail!("--data-dir cannot be empty");
+                    return Err(usage_error("--data-dir cannot be empty"));
                 }
                 *data_dir = Some(PathBuf::from(value));
             }
@@ -492,7 +519,10 @@ fn parse_search(
                 limit = Some(parse_limit_flag(&raw)?);
             }
             s if s.starts_with('-') => {
-                bail!("unknown option {arg:?} for 'search'\n\n{SEARCH_USAGE}");
+                return Err(usage_error_with(
+                    format!("unknown option {arg:?} for 'search'"),
+                    SEARCH_USAGE,
+                ));
             }
             _ => words.push(arg),
         }
@@ -500,7 +530,7 @@ fn parse_search(
 
     let query = words.join(" ").trim().to_owned();
     if query.is_empty() {
-        bail!("search query cannot be empty\n\n{SEARCH_USAGE}");
+        return Err(usage_error_with("search query cannot be empty", SEARCH_USAGE));
     }
     Ok(Command::Search(SearchOptions { query, status, limit }))
 }

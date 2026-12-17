@@ -1,9 +1,10 @@
 use std::io::Write;
 
-use anyhow::{Context as _, Result};
+use anyhow::Context as _;
 use fern_core::{Priority, Store};
 
 use crate::dto::TaskSummary;
+use crate::error::CliError;
 
 /// Computes a compact display ID prefix (at least 8 chars) that uniquely distinguishes every task
 /// in `tasks` even when multiple UUIDv7 IDs share the same millisecond timestamp prefix.
@@ -57,7 +58,7 @@ pub(crate) fn format_task_line(task: &TaskSummary, prefix_len: usize) -> String 
     parts.join("  ")
 }
 
-pub(crate) fn write_tasks_output(store: Option<&Store>, tasks: &[TaskSummary], json: bool, out: &mut impl Write) -> Result<()> {
+pub(crate) fn write_tasks_output(store: Option<&Store>, tasks: &[TaskSummary], json: bool, out: &mut impl Write) -> Result<(), CliError> {
     if json {
         serde_json::to_writer_pretty(&mut *out, tasks)?;
         writeln!(out)?;

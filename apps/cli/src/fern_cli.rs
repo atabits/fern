@@ -4,6 +4,7 @@ pub mod ipc;
 
 mod args;
 mod dto;
+mod error;
 mod exec;
 mod render;
 
@@ -12,4 +13,5 @@ pub use args::{
     StatusFilter, parse_args,
 };
 pub use dto::{DoneResult, TaskSummary};
+pub use error::{CliError, IdCandidate};
 pub use exec::{resolve_data_dir, resolve_task_by_prefix, run, run_with_data_dir};

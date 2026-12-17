@@ -361,3 +361,47 @@ fn commands_wait_for_desktop_to_finish_profile_restores() {
         }
     }
 }
+
+#[test]
+fn bogus_command_exits_with_usage_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_cli(dir.path(), &["bogus"]);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.starts_with("error: unknown command"),
+        "unexpected stderr: {stderr}"
+    );
+}
+
+#[test]
+fn done_missing_task_exits_with_not_found_code() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        store.add_task("Only task").unwrap();
+    }
+    let out = run_cli(dir.path(), &["done", "ffffffff"]);
+    assert_eq!(out.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.starts_with("error: no task matching"),
+        "unexpected stderr: {stderr}"
+    );
+}
+
+#[test]
+fn done_ambiguous_prefix_exits_with_ambiguous_id_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let first_id = {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let first = store.add_task("First task").unwrap();
+        let _second = store.add_task("Second task").unwrap();
+        first.id.to_string()
+    };
+    let prefix = &first_id[..6];
+    let out = run_cli(dir.path(), &["done", prefix]);
+    assert_eq!(out.status.code(), Some(4));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("ambiguous"), "unexpected stderr: {stderr}");
+}

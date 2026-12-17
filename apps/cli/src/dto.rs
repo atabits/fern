@@ -70,3 +70,18 @@ pub struct DoneResult {
     pub next_due_date: Option<String>,
     pub task: TaskSummary,
 }
+
+pub const JSON_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ErrorOutput {
+    pub error: ErrorBody,
+    pub json_schema: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ErrorBody {
+    pub code: &'static str,
+    pub message: String,
+    pub details: serde_json::Value,
+}

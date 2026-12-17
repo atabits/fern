@@ -7,6 +7,7 @@ use serde::Serialize;
 pub struct TaskSummary {
     pub id: String,
     pub title: String,
+    pub kind: &'static str,
     pub notes: String,
     pub status: &'static str,
     pub completed: bool,
@@ -39,6 +40,7 @@ impl TaskSummary {
         Self {
             id: task.id.to_string(),
             title: task.title.clone(),
+            kind: task.kind.as_str(),
             notes: task.notes.clone(),
             status,
             completed: task.is_completed(),

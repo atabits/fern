@@ -891,3 +891,141 @@ fn unix_update_sends_reload_signal_to_running_desktop_socket() {
     assert_eq!(received, "reload\n");
     let _ = std::fs::remove_file(&sock);
 }
+
+#[test]
+fn delete_note_moves_to_trash_hides_from_get_and_list_but_keeps_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let note_id = {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let note = store
+            .create_task(
+                fern_core::TaskDraft {
+                    title: "Trash me".into(),
+                    kind: Kind::Note,
+                    notes: "body".into(),
+                    ..fern_core::TaskDraft::default()
+                },
+                true,
+            )
+            .unwrap();
+        note.id.to_string()
+    };
+
+    let deleted = parse_json_stdout(&run_cli(dir.path(), &["delete", &note_id, "--json"]));
+    assert_eq!(deleted["id"], note_id);
+    assert_eq!(deleted["title"], "Trash me");
+    assert_eq!(deleted["kind"], "note");
+    assert_eq!(deleted["trashed"], true);
+    assert!(deleted["deleted_at"].is_i64(), "expected deleted_at number: {deleted}");
+
+    let get = run_cli(dir.path(), &["get", &note_id, "--json"]);
+    assert_eq!(get.status.code(), Some(3));
+
+    let notes = parse_json_stdout(&run_cli(dir.path(), &["list", "--kind", "note", "--json"]));
+    assert_eq!(notes, serde_json::json!([]));
+
+    let store = Store::open(dir.path().join("tasks.db")).unwrap();
+    let row = store
+        .task(fern_core::Id::parse_str(&note_id).unwrap())
+        .unwrap()
+        .expect("trashed row must still exist in the Trash");
+    assert!(row.deleted_at.is_some());
+}
+
+#[test]
+fn delete_task_moves_task_and_subtasks_to_trash() {
+    let dir = tempfile::tempdir().unwrap();
+    let (parent_id, child_id) = {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let parent = store.add_task("Parent").unwrap();
+        let child = store.add_task("Child").unwrap();
+        store.set_parent(child.id, Some(parent.id)).unwrap();
+        (parent.id.to_string(), child.id.to_string())
+    };
+
+    let deleted = parse_json_stdout(&run_cli(dir.path(), &["rm", &parent_id, "--json"]));
+    assert_eq!(deleted["trashed"], true);
+
+    let store = Store::open(dir.path().join("tasks.db")).unwrap();
+    let parent = store
+        .task(fern_core::Id::parse_str(&parent_id).unwrap())
+        .unwrap()
+        .unwrap();
+    let child = store
+        .task(fern_core::Id::parse_str(&child_id).unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(parent.deleted_at.is_some(), "parent must be trashed");
+    assert!(child.deleted_at.is_some(), "subtask must be trashed");
+}
+
+#[test]
+fn delete_in_archived_list_conflicts_without_deleting() {
+    let dir = tempfile::tempdir().unwrap();
+    let task_id = {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let list = store.create_list("Archive").unwrap();
+        let task = store
+            .create_task(
+                fern_core::TaskDraft {
+                    title: "Archived task".into(),
+                    list_id: Some(list.id),
+                    ..fern_core::TaskDraft::default()
+                },
+                true,
+            )
+            .unwrap();
+        store.set_list_archived(list.id, true).unwrap();
+        task.id.to_string()
+    };
+
+    let out = run_cli(dir.path(), &["delete", &task_id, "--json"]);
+    assert_eq!(out.status.code(), Some(5));
+    let value = parse_json_error_stderr(&out);
+    assert_eq!(value["error"]["code"], "conflict");
+
+    let store = Store::open(dir.path().join("tasks.db")).unwrap();
+    let task = store
+        .task(fern_core::Id::parse_str(&task_id).unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(task.deleted_at.is_none(), "archived-list task must stay undeleted");
+}
+
+#[test]
+fn delete_ambiguous_prefix_exits_with_ambiguous_id_code_and_deletes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first_id, second_id) = {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let first = store.add_task("First task").unwrap();
+        let second = store.add_task("Second task").unwrap();
+        (first.id.to_string(), second.id.to_string())
+    };
+    let prefix = &first_id[..6];
+    let out = run_cli(dir.path(), &["delete", prefix, "--json"]);
+    assert_eq!(out.status.code(), Some(4));
+    let value = parse_json_error_stderr(&out);
+    assert_eq!(value["error"]["code"], "ambiguous_id");
+
+    let store = Store::open(dir.path().join("tasks.db")).unwrap();
+    for id in [&first_id, &second_id] {
+        let task = store
+            .task(fern_core::Id::parse_str(id).unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(task.deleted_at.is_none(), "ambiguous delete must not delete anything");
+    }
+}
+
+#[test]
+fn delete_missing_db_exits_not_found_without_creating_db() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_cli(dir.path(), &["delete", "0190", "--json"]);
+    assert_eq!(out.status.code(), Some(3));
+    let value = parse_json_error_stderr(&out);
+    assert_eq!(value["error"]["code"], "not_found");
+    assert!(
+        !dir.path().join("tasks.db").exists(),
+        "delete must not create tasks.db"
+    );
+}

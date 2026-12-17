@@ -519,6 +519,9 @@ pub fn run_with_data_dir(
             }
             Ok(())
         }
+        Command::Update(_) => Err(CliError::Internal {
+            message: "update is not implemented yet".into(),
+        }),
         Command::Search(opts) => {
             let Some(store) = open_existing_store(data_dir)? else {
                 return write_tasks_output(None, &[], json, out);

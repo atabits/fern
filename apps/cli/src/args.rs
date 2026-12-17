@@ -25,6 +25,7 @@ COMMANDS:
     inbox                List tasks in Inbox
     get <id-or-prefix>   Show one task or note in full (including its notes)
     done <id-or-prefix>  Mark a task completed (advances repeating tasks)
+    update <id-or-prefix> Change fields of a task or note
     search <query...>    Search tasks and notes by title, notes, location, or tags
 
 GLOBAL OPTIONS:
@@ -94,6 +95,26 @@ USAGE:
 
 OPTIONS:
     --json                  Output completion result as JSON";
+
+const UPDATE_USAGE: &str = "\
+USAGE:
+    fern-cli update [OPTIONS] <id-or-prefix>
+
+Changes only the given fields; everything else is kept.
+
+OPTIONS:
+    --title <TEXT>          New title (taken literally, no quick-add parsing)
+    -n, --notes <TEXT>      Replace notes/Markdown body
+    --notes-file <PATH>     Replace notes from a file ('-' reads stdin)
+    -l, --list <NAME>       Move to list name/path (or 'inbox')
+    --add-tag <TAG>         Add a tag (repeatable)
+    --remove-tag <TAG>      Remove a tag (repeatable)
+    --clear-tags            Remove all tags (applied before --add-tag)
+    -p, --priority <LEVEL>  none|low|medium|high (or 0|3|2|1)
+    -d, --due <DATE>        Due date (YYYY-MM-DD, today, tomorrow, ...)
+    --clear-due             Remove the due date and time
+    -k, --kind <KIND>       Convert to task or note
+    --json                  Output the updated item as JSON";
 
 const SEARCH_USAGE: &str = "\
 USAGE:
@@ -181,6 +202,21 @@ pub struct AddOptions {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateOptions {
+    pub id_prefix: String,
+    pub title: Option<String>,
+    pub notes: Option<NotesInput>,
+    pub list: Option<String>,
+    pub add_tags: Vec<String>,
+    pub remove_tags: Vec<String>,
+    pub clear_tags: bool,
+    pub priority: Option<Priority>,
+    pub due: Option<String>,
+    pub clear_due: bool,
+    pub kind: Option<Kind>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListOptions {
     pub list: Option<String>,
     pub status: StatusFilter,
@@ -211,6 +247,7 @@ pub enum Command {
     Inbox(SimpleListOptions),
     Get { id_prefix: String },
     Done { id_prefix: String },
+    Update(UpdateOptions),
     Search(SearchOptions),
     Help(&'static str),
     Version,
@@ -317,6 +354,7 @@ where
                     Some("inbox") => INBOX_USAGE,
                     Some("get") => GET_USAGE,
                     Some("done") => DONE_USAGE,
+                    Some("update") => UPDATE_USAGE,
                     Some("search") => SEARCH_USAGE,
                     _ => MAIN_USAGE,
                 };
@@ -336,6 +374,7 @@ where
         "inbox" => parse_simple_list(iter, &mut json, &mut data_dir, INBOX_USAGE, false)?,
         "get" | "show" => parse_get(iter, &mut json, &mut data_dir)?,
         "done" | "complete" => parse_done(iter, &mut json, &mut data_dir)?,
+        "update" | "edit" => parse_update(iter, &mut json, &mut data_dir)?,
         "search" | "find" => parse_search(iter, &mut json, &mut data_dir)?,
         other => return Err(usage_error_with(format!("unknown command {other:?}"), MAIN_USAGE)),
     };
@@ -628,6 +667,161 @@ fn parse_done(
     Ok(Command::Done { id_prefix })
 }
 
+fn parse_update(
+    mut iter: std::vec::IntoIter<String>,
+    json: &mut bool,
+    data_dir: &mut Option<PathBuf>,
+) -> Result<Command, CliError> {
+    let mut id_prefix: Option<String> = None;
+    let mut title = None;
+    let mut notes = None;
+    let mut list = None;
+    let mut add_tags = Vec::new();
+    let mut remove_tags = Vec::new();
+    let mut clear_tags = false;
+    let mut priority = None;
+    let mut due = None;
+    let mut clear_due = false;
+    let mut kind = None;
+
+    while let Some(arg) = iter.next() {
+        let (flag, inline) = split_flag_value(&arg);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help(UPDATE_USAGE)),
+            "--json" => *json = true,
+            "--data-dir" => {
+                let value = take_value("--data-dir", inline, &mut iter)?;
+                if value.is_empty() {
+                    return Err(usage_error("--data-dir cannot be empty"));
+                }
+                *data_dir = Some(PathBuf::from(value));
+            }
+            "--title" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                if raw.trim().is_empty() {
+                    return Err(usage_error_with("--title cannot be empty", UPDATE_USAGE));
+                }
+                title = Some(raw);
+            }
+            "-n" | "--notes" => {
+                if notes.is_some() {
+                    return Err(usage_error_with(
+                        "--notes and --notes-file cannot be used together",
+                        UPDATE_USAGE,
+                    ));
+                }
+                notes = Some(NotesInput::Text(take_value(flag, inline, &mut iter)?));
+            }
+            "--notes-file" => {
+                if notes.is_some() {
+                    return Err(usage_error_with(
+                        "--notes and --notes-file cannot be used together",
+                        UPDATE_USAGE,
+                    ));
+                }
+                let raw = take_value(flag, inline, &mut iter)?;
+                notes = Some(if raw == "-" { NotesInput::Stdin } else { NotesInput::File(PathBuf::from(raw)) });
+            }
+            "-l" | "--list" => list = Some(take_value(flag, inline, &mut iter)?),
+            "--add-tag" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                let cleaned = raw.trim().trim_start_matches('#');
+                if cleaned.is_empty() {
+                    return Err(usage_error_with("--add-tag cannot be empty", UPDATE_USAGE));
+                }
+                add_tags.push(cleaned.to_owned());
+            }
+            "--remove-tag" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                let cleaned = raw.trim().trim_start_matches('#');
+                if cleaned.is_empty() {
+                    return Err(usage_error_with("--remove-tag cannot be empty", UPDATE_USAGE));
+                }
+                remove_tags.push(cleaned.to_owned());
+            }
+            "--clear-tags" => clear_tags = true,
+            "-p" | "--priority" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                priority = Some(parse_priority_flag(&raw)?);
+            }
+            "-d" | "--due" => due = Some(take_value(flag, inline, &mut iter)?),
+            "--clear-due" => clear_due = true,
+            "-k" | "--kind" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                kind = Some(match raw.trim().to_ascii_lowercase().as_str() {
+                    "task" => Kind::Task,
+                    "note" => Kind::Note,
+                    other => {
+                        return Err(usage_error_with(
+                            format!("invalid --kind value {other:?} for 'update' (expected task or note)"),
+                            UPDATE_USAGE,
+                        ));
+                    }
+                });
+            }
+            s if s.starts_with('-') => {
+                return Err(usage_error_with(
+                    format!("unknown option {arg:?} for 'update'"),
+                    UPDATE_USAGE,
+                ));
+            }
+            _ => {
+                if id_prefix.is_some() {
+                    return Err(usage_error_with(
+                        format!("unexpected extra argument {arg:?} for 'update'"),
+                        UPDATE_USAGE,
+                    ));
+                }
+                id_prefix = Some(arg);
+            }
+        }
+    }
+
+    if due.is_some() && clear_due {
+        return Err(usage_error_with(
+            "--due and --clear-due cannot be used together",
+            UPDATE_USAGE,
+        ));
+    }
+
+    let id_prefix = id_prefix
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| usage_error_with("task id or prefix is required", UPDATE_USAGE))?;
+
+    let has_update = title.is_some()
+        || notes.is_some()
+        || list.is_some()
+        || !add_tags.is_empty()
+        || !remove_tags.is_empty()
+        || clear_tags
+        || priority.is_some()
+        || due.is_some()
+        || clear_due
+        || kind.is_some();
+    if !has_update {
+        return Err(usage_error_with(
+            "nothing to update (give at least one of --title, --notes, --notes-file, --list, \
+             --add-tag, --remove-tag, --clear-tags, --priority, --due, --clear-due, --kind)",
+            UPDATE_USAGE,
+        ));
+    }
+
+    Ok(Command::Update(UpdateOptions {
+        id_prefix,
+        title,
+        notes,
+        list,
+        add_tags,
+        remove_tags,
+        clear_tags,
+        priority,
+        due,
+        clear_due,
+        kind,
+    }))
+}
+
 fn parse_search(
     mut iter: std::vec::IntoIter<String>,
     json: &mut bool,
@@ -807,5 +1001,101 @@ mod tests {
 
         let extra = parse_args(["get", "a", "b"]).unwrap_err();
         assert!(matches!(extra, CliError::Usage { .. }));
+    }
+
+    #[test]
+    fn parse_update_supports_all_flags_and_edit_alias() {
+        let update = parse_args([
+            "update",
+            "abc",
+            "--title",
+            "New title #literal",
+            "--notes-file",
+            "-",
+            "-l",
+            "Work/Sub",
+            "--add-tag",
+            "#one",
+            "--add-tag",
+            "two",
+            "--remove-tag",
+            "old",
+            "--clear-tags",
+            "-p",
+            "high",
+            "-d",
+            "2026-12-20",
+            "--kind",
+            "note",
+            "--json",
+        ])
+        .unwrap();
+        assert!(update.json);
+        assert_eq!(
+            update.command,
+            Command::Update(UpdateOptions {
+                id_prefix: "abc".into(),
+                title: Some("New title #literal".into()),
+                notes: Some(NotesInput::Stdin),
+                list: Some("Work/Sub".into()),
+                add_tags: vec!["one".into(), "two".into()],
+                remove_tags: vec!["old".into()],
+                clear_tags: true,
+                priority: Some(Priority::High),
+                due: Some("2026-12-20".into()),
+                clear_due: false,
+                kind: Some(Kind::Note),
+            })
+        );
+
+        let edit = parse_args(["edit", "abc", "--notes", "body", "--clear-due"]).unwrap();
+        assert_eq!(
+            edit.command,
+            Command::Update(UpdateOptions {
+                id_prefix: "abc".into(),
+                title: None,
+                notes: Some(NotesInput::Text("body".into())),
+                list: None,
+                add_tags: Vec::new(),
+                remove_tags: Vec::new(),
+                clear_tags: false,
+                priority: None,
+                due: None,
+                clear_due: true,
+                kind: None,
+            })
+        );
+    }
+
+    #[test]
+    fn parse_update_reports_usage_errors_with_update_usage() {
+        let check = |args: &[&str], expected: &str| {
+            let err = parse_args(args.iter().copied()).unwrap_err();
+            let CliError::Usage { message, usage } = &err else {
+                panic!("expected usage error for {args:?}, got: {err}");
+            };
+            assert!(message.contains(expected), "missing {expected:?} in {message:?}");
+            assert_eq!(*usage, Some(UPDATE_USAGE));
+        };
+
+        check(&["update"], "task id or prefix is required");
+        check(
+            &["update", "abc", "x", "--clear-tags"],
+            "unexpected extra argument \"x\" for 'update'",
+        );
+        check(
+            &["update", "abc", "--notes", "a", "--notes-file", "b"],
+            "--notes and --notes-file cannot be used together",
+        );
+        check(
+            &["update", "abc", "--due", "today", "--clear-due"],
+            "--due and --clear-due cannot be used together",
+        );
+        check(&["update", "abc", "--title", "  "], "--title cannot be empty");
+        check(
+            &["update", "abc"],
+            "nothing to update (give at least one of --title, --notes, --notes-file, --list, \
+             --add-tag, --remove-tag, --clear-tags, --priority, --due, --clear-due, --kind)",
+        );
     }
 }

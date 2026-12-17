@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use chrono::{Local, NaiveDate};
 use fern_core::list_tree::ListTree;
 use fern_core::quick_add::{Recognition, list_match_candidates, parse_quick_add_with_horizons, resolve_list_id};
@@ -10,8 +10,17 @@ use fern_core::{Id, List, Store, Task, TaskDraft, View};
 
 use crate::args::{CliArgs, Command};
 use crate::dto::{DoneResult, TaskSummary};
+use crate::error::{CliError, IdCandidate};
 use crate::ipc;
 use crate::render::{format_task_line, write_tasks_output};
+
+fn usage_error(message: impl Into<String>) -> CliError {
+    CliError::Usage { message: message.into(), usage: None }
+}
+
+fn not_found_error(message: impl Into<String>) -> CliError {
+    CliError::NotFound { message: message.into() }
+}
 
 const PORTABLE_MARKER: &str = ".portable";
 const PORTABLE_PROFILE: &str = "Data";
@@ -40,7 +49,7 @@ pub fn resolve_data_dir(
     cli_override: Option<&Path>,
     env_override: Option<&Path>,
     exe_path: Option<&Path>,
-) -> Result<PathBuf> {
+) -> Result<PathBuf, CliError> {
     if let Some(dir) = cli_override.filter(|p| !p.as_os_str().is_empty()) {
         return Ok(dir.to_path_buf());
     }
@@ -69,21 +78,21 @@ pub fn resolve_data_dir(
 fn checked_database_path(data_dir: &Path) -> Result<PathBuf> {
     for marker in ["restore.db", "restore.in-progress.db", "attachments.restore-journal"] {
         if data_dir.join(marker).try_exists()? {
-            bail!("A profile restore is pending. Open Fern Desktop to finish it before using fern-cli.");
+            anyhow::bail!("A profile restore is pending. Open Fern Desktop to finish it before using fern-cli.");
         }
     }
     let path = data_dir.join("tasks.db");
     if !path.try_exists()? {
         for suffix in ["-wal", "-shm", "-journal"] {
             if data_dir.join(format!("tasks.db{suffix}")).try_exists()? {
-                bail!("tasks.db is missing but tasks.db{suffix} is present. Check the profile before using fern-cli.");
+                anyhow::bail!("tasks.db is missing but tasks.db{suffix} is present. Check the profile before using fern-cli.");
             }
         }
     }
     Ok(path)
 }
 
-fn open_existing_store(data_dir: &Path) -> Result<Option<Store>> {
+fn open_existing_store(data_dir: &Path) -> Result<Option<Store>, CliError> {
     let path = checked_database_path(data_dir)?;
     if !path.try_exists()? {
         return Ok(None);
@@ -93,12 +102,12 @@ fn open_existing_store(data_dir: &Path) -> Result<Option<Store>> {
     })?))
 }
 
-fn open_or_create_store(data_dir: &Path) -> Result<Store> {
+fn open_or_create_store(data_dir: &Path) -> Result<Store, CliError> {
     std::fs::create_dir_all(data_dir)
         .with_context(|| format!("cannot create data directory {}", data_dir.display()))?;
     let path = checked_database_path(data_dir)?;
-    Store::open(&path)
-        .with_context(|| format!("failed to open Fern database at {}", path.display()))
+    Ok(Store::open(&path)
+        .with_context(|| format!("failed to open Fern database at {}", path.display()))?)
 }
 
 fn build_list_name_map(lists: &[List]) -> HashMap<Id, String> {
@@ -109,7 +118,7 @@ fn build_list_name_map(lists: &[List]) -> HashMap<Id, String> {
         .collect()
 }
 
-fn resolve_list_target(raw: &str, lists: &[List]) -> Result<Option<Id>> {
+fn resolve_list_target(raw: &str, lists: &[List]) -> Result<Option<Id>, CliError> {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("inbox") {
         return Ok(None);
@@ -120,13 +129,16 @@ fn resolve_list_target(raw: &str, lists: &[List]) -> Result<Option<Id>> {
     if let Some(list) = lists.iter().find(|l| l.name.eq_ignore_ascii_case(trimmed)) {
         return Ok(Some(list.id));
     }
-    bail!("list {trimmed:?} not found");
+    Err(not_found_error(format!("list {trimmed:?} not found")))
 }
 
-fn parse_due_flag(raw: &str, today: NaiveDate) -> Result<(NaiveDate, Option<chrono::NaiveTime>)> {
+fn parse_due_flag(
+    raw: &str,
+    today: NaiveDate,
+) -> Result<(NaiveDate, Option<chrono::NaiveTime>), CliError> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        bail!("--due cannot be empty");
+        return Err(usage_error("--due cannot be empty"));
     }
     if let Ok(date) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
         return Ok((date, None));
@@ -145,30 +157,32 @@ fn parse_due_flag(raw: &str, today: NaiveDate) -> Result<(NaiveDate, Option<chro
     );
     match parsed.due_date {
         Some(date) if parsed.title.trim().is_empty() => Ok((date, parsed.due_time)),
-        _ => bail!("invalid --due date {trimmed:?} (try YYYY-MM-DD, today, or tomorrow)"),
+        _ => Err(usage_error(format!(
+            "invalid --due date {trimmed:?} (try YYYY-MM-DD, today, or tomorrow)"
+        ))),
     }
 }
 
 /// Resolves a task by exact UUID or unambiguous UUID prefix (with or without dashes).
-pub fn resolve_task_by_prefix<'a>(tasks: &'a [Task], raw_prefix: &str) -> Result<&'a Task> {
+pub fn resolve_task_by_prefix<'a>(tasks: &'a [Task], raw_prefix: &str) -> Result<&'a Task, CliError> {
     let trimmed = raw_prefix.trim();
     if trimmed.is_empty() {
-        bail!("task id or prefix cannot be empty");
+        return Err(usage_error("task id or prefix cannot be empty"));
     }
     if !trimmed.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
-        bail!("invalid task id or prefix {trimmed:?}");
+        return Err(usage_error(format!("invalid task id or prefix {trimmed:?}")));
     }
     let normalized = trimmed.to_ascii_lowercase();
     let compact: String = normalized.chars().filter(|&c| c != '-').collect();
     if compact.is_empty() {
-        bail!("invalid task id or prefix {trimmed:?}");
+        return Err(usage_error(format!("invalid task id or prefix {trimmed:?}")));
     }
 
     if let Ok(exact_id) = Id::parse_str(&normalized) {
         return tasks
             .iter()
             .find(|t| !t.is_deleted() && t.id == exact_id)
-            .with_context(|| format!("no task matching {trimmed:?}"));
+            .ok_or_else(|| not_found_error(format!("no task matching {trimmed:?}")));
     }
 
     let matches: Vec<&Task> = tasks
@@ -184,26 +198,24 @@ pub fn resolve_task_by_prefix<'a>(tasks: &'a [Task], raw_prefix: &str) -> Result
         .collect();
 
     match matches.as_slice() {
-        [] => bail!("no task matching {trimmed:?}"),
+        [] => Err(not_found_error(format!("no task matching {trimmed:?}"))),
         [only] => Ok(*only),
-        many => {
-            let mut msg = format!(
-                "ambiguous task id prefix {trimmed:?} matches {} tasks:",
-                many.len()
-            );
-            for candidate in many.iter().take(5) {
-                msg.push_str(&format!("\n  {}  {}", candidate.id, candidate.title));
-            }
-            if many.len() > 5 {
-                msg.push_str(&format!("\n  ... and {} more", many.len() - 5));
-            }
-            bail!("{msg}");
-        }
+        many => Err(CliError::AmbiguousId {
+            prefix: trimmed.to_string(),
+            candidates: many
+                .iter()
+                .map(|candidate| IdCandidate {
+                    id: candidate.id.to_string(),
+                    title: candidate.title.clone(),
+                    kind: candidate.kind.as_str(),
+                })
+                .collect(),
+        }),
     }
 }
 
 /// Executes a parsed `CliArgs` command, writing output exclusively to `out`.
-pub fn run(args: CliArgs, out: &mut impl Write) -> Result<()> {
+pub fn run(args: CliArgs, out: &mut impl Write) -> Result<(), CliError> {
     let today = Local::now().date_naive();
     let env_dir = std::env::var_os("FERN_DATA_DIR")
         .filter(|v| !v.is_empty())
@@ -235,7 +247,7 @@ pub fn run_with_data_dir(
     today: NaiveDate,
     notify_ipc: bool,
     out: &mut impl Write,
-) -> Result<()> {
+) -> Result<(), CliError> {
     match command {
         Command::Help(usage) => {
             writeln!(out, "{usage}")?;
@@ -282,7 +294,7 @@ pub fn run_with_data_dir(
             };
 
             if draft.title.trim().is_empty() {
-                bail!("task title cannot be empty");
+                return Err(usage_error("task title cannot be empty"));
             }
             if let Some(raw_list) = opts.list.as_deref() {
                 draft.list_id = resolve_list_target(raw_list, &lists)?;
@@ -334,7 +346,10 @@ pub fn run_with_data_dir(
                 if let Some(raw_list) = opts.list.as_deref()
                     && !raw_list.trim().eq_ignore_ascii_case("inbox")
                 {
-                    bail!("list {:?} not found", raw_list.trim());
+                    return Err(not_found_error(format!(
+                        "list {:?} not found",
+                        raw_list.trim()
+                    )));
                 }
                 return write_tasks_output(None, &[], json, out);
             };
@@ -399,7 +414,7 @@ pub fn run_with_data_dir(
         }
         Command::Done { id_prefix } => {
             let Some(store) = open_existing_store(data_dir)? else {
-                bail!("no task matching {id_prefix:?}");
+                return Err(not_found_error(format!("no task matching {id_prefix:?}")));
             };
             let tasks = store.tasks()?;
             let target = resolve_task_by_prefix(&tasks, &id_prefix)?.clone();

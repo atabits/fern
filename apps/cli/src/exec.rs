@@ -1,0 +1,520 @@
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, bail};
+use chrono::{Local, NaiveDate};
+use fern_core::list_tree::ListTree;
+use fern_core::quick_add::{Recognition, list_match_candidates, parse_quick_add_with_horizons, resolve_list_id};
+use fern_core::{Id, List, Store, Task, TaskDraft, View};
+
+use crate::args::{CliArgs, Command};
+use crate::dto::{DoneResult, TaskSummary};
+use crate::ipc;
+use crate::render::{format_task_line, write_tasks_output};
+
+const PORTABLE_MARKER: &str = ".portable";
+const PORTABLE_PROFILE: &str = "Data";
+
+fn portable_data_dir_from(exe: &Path, app_image: Option<&Path>) -> Option<PathBuf> {
+    let bundle = cfg!(target_os = "macos")
+        .then(|| exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")))
+        .flatten();
+    let root = if let Some(bundle) = bundle {
+        let legacy = bundle.join("Contents").join("MacOS");
+        if legacy.join(PORTABLE_MARKER).is_file() {
+            return Some(legacy.join(PORTABLE_PROFILE));
+        }
+        bundle.parent()?
+    } else {
+        app_image.unwrap_or(exe).parent()?
+    };
+    root.join(PORTABLE_MARKER)
+        .is_file()
+        .then(|| root.join(PORTABLE_PROFILE))
+}
+
+/// Resolves the Fern data directory using the same precedence as `fern_desktop`:
+/// `--data-dir` > `FERN_DATA_DIR` > portable profile beside the binary > OS data dir (`fern-tasks`).
+pub fn resolve_data_dir(
+    cli_override: Option<&Path>,
+    env_override: Option<&Path>,
+    exe_path: Option<&Path>,
+) -> Result<PathBuf> {
+    if let Some(dir) = cli_override.filter(|p| !p.as_os_str().is_empty()) {
+        return Ok(dir.to_path_buf());
+    }
+    if let Some(dir) = env_override.filter(|p| !p.as_os_str().is_empty()) {
+        return Ok(dir.to_path_buf());
+    }
+    if let Some(exe) = exe_path {
+        let app_image = cfg!(target_os = "linux")
+            .then(|| {
+                std::env::var_os("APPIMAGE")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute())
+            })
+            .flatten();
+        if let Some(portable) = portable_data_dir_from(exe, app_image.as_deref()) {
+            return Ok(portable);
+        }
+    }
+    Ok(dirs::data_dir()
+        .context("cannot determine the user data directory")?
+        .join("fern-tasks"))
+}
+
+/// The CLI shares Desktop's writable profile. SQLite can discard orphan journals
+/// on first open, and Desktop applies a staged restore before its next launch.
+fn checked_database_path(data_dir: &Path) -> Result<PathBuf> {
+    for marker in ["restore.db", "restore.in-progress.db", "attachments.restore-journal"] {
+        if data_dir.join(marker).try_exists()? {
+            bail!("A profile restore is pending. Open Fern Desktop to finish it before using fern-cli.");
+        }
+    }
+    let path = data_dir.join("tasks.db");
+    if !path.try_exists()? {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            if data_dir.join(format!("tasks.db{suffix}")).try_exists()? {
+                bail!("tasks.db is missing but tasks.db{suffix} is present. Check the profile before using fern-cli.");
+            }
+        }
+    }
+    Ok(path)
+}
+
+fn open_existing_store(data_dir: &Path) -> Result<Option<Store>> {
+    let path = checked_database_path(data_dir)?;
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    Ok(Some(Store::open(&path).with_context(|| {
+        format!("failed to open Fern database at {}", path.display())
+    })?))
+}
+
+fn open_or_create_store(data_dir: &Path) -> Result<Store> {
+    std::fs::create_dir_all(data_dir)
+        .with_context(|| format!("cannot create data directory {}", data_dir.display()))?;
+    let path = checked_database_path(data_dir)?;
+    Store::open(&path)
+        .with_context(|| format!("failed to open Fern database at {}", path.display()))
+}
+
+fn build_list_name_map(lists: &[List]) -> HashMap<Id, String> {
+    let tree = ListTree::build(lists);
+    lists
+        .iter()
+        .map(|l| (l.id, tree.path_label(l.id, "/")))
+        .collect()
+}
+
+fn resolve_list_target(raw: &str, lists: &[List]) -> Result<Option<Id>> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("inbox") {
+        return Ok(None);
+    }
+    if let Some(id) = resolve_list_id(trimmed, lists) {
+        return Ok(Some(id));
+    }
+    if let Some(list) = lists.iter().find(|l| l.name.eq_ignore_ascii_case(trimmed)) {
+        return Ok(Some(list.id));
+    }
+    bail!("list {trimmed:?} not found");
+}
+
+fn parse_due_flag(raw: &str, today: NaiveDate) -> Result<(NaiveDate, Option<chrono::NaiveTime>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("--due cannot be empty");
+    }
+    if let Ok(date) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        return Ok((date, None));
+    }
+    let parsed = parse_quick_add_with_horizons(
+        trimmed,
+        today,
+        &[],
+        Recognition {
+            dates: true,
+            remove_date_text: true,
+            tags: false,
+            remove_tag_text: false,
+        },
+        false,
+    );
+    match parsed.due_date {
+        Some(date) if parsed.title.trim().is_empty() => Ok((date, parsed.due_time)),
+        _ => bail!("invalid --due date {trimmed:?} (try YYYY-MM-DD, today, or tomorrow)"),
+    }
+}
+
+/// Resolves a task by exact UUID or unambiguous UUID prefix (with or without dashes).
+pub fn resolve_task_by_prefix<'a>(tasks: &'a [Task], raw_prefix: &str) -> Result<&'a Task> {
+    let trimmed = raw_prefix.trim();
+    if trimmed.is_empty() {
+        bail!("task id or prefix cannot be empty");
+    }
+    if !trimmed.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+        bail!("invalid task id or prefix {trimmed:?}");
+    }
+    let normalized = trimmed.to_ascii_lowercase();
+    let compact: String = normalized.chars().filter(|&c| c != '-').collect();
+    if compact.is_empty() {
+        bail!("invalid task id or prefix {trimmed:?}");
+    }
+
+    if let Ok(exact_id) = Id::parse_str(&normalized) {
+        return tasks
+            .iter()
+            .find(|t| !t.is_deleted() && t.id == exact_id)
+            .with_context(|| format!("no task matching {trimmed:?}"));
+    }
+
+    let matches: Vec<&Task> = tasks
+        .iter()
+        .filter(|t| {
+            if t.is_deleted() {
+                return false;
+            }
+            let hyphenated = t.id.to_string();
+            let simple = t.id.simple().to_string();
+            hyphenated.starts_with(&normalized) || simple.starts_with(&compact)
+        })
+        .collect();
+
+    match matches.as_slice() {
+        [] => bail!("no task matching {trimmed:?}"),
+        [only] => Ok(*only),
+        many => {
+            let mut msg = format!(
+                "ambiguous task id prefix {trimmed:?} matches {} tasks:",
+                many.len()
+            );
+            for candidate in many.iter().take(5) {
+                msg.push_str(&format!("\n  {}  {}", candidate.id, candidate.title));
+            }
+            if many.len() > 5 {
+                msg.push_str(&format!("\n  ... and {} more", many.len() - 5));
+            }
+            bail!("{msg}");
+        }
+    }
+}
+
+/// Executes a parsed `CliArgs` command, writing output exclusively to `out`.
+pub fn run(args: CliArgs, out: &mut impl Write) -> Result<()> {
+    let today = Local::now().date_naive();
+    let env_dir = std::env::var_os("FERN_DATA_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let exe_path = std::env::current_exe().ok();
+    // An installed copy can live outside the original portable bundle. Explicit
+    // overrides always win, and help/version work even if that drive is offline.
+    let bound = if args.data_dir.is_none()
+        && env_dir.is_none()
+        && !matches!(args.command, Command::Help(_) | Command::Version)
+    {
+        exe_path.as_deref().map(fern_cli_install::installed_profile).transpose()?.flatten()
+    } else {
+        None
+    };
+    let data_dir = resolve_data_dir(
+        args.data_dir.as_deref(),
+        env_dir.as_deref().or(bound.as_deref()),
+        exe_path.as_deref(),
+    )?;
+    run_with_data_dir(args.command, args.json, &data_dir, today, true, out)
+}
+
+/// Executes a command against an explicit `data_dir` and `today` date (ideal for deterministic tests).
+pub fn run_with_data_dir(
+    command: Command,
+    json: bool,
+    data_dir: &Path,
+    today: NaiveDate,
+    notify_ipc: bool,
+    out: &mut impl Write,
+) -> Result<()> {
+    match command {
+        Command::Help(usage) => {
+            writeln!(out, "{usage}")?;
+            Ok(())
+        }
+        Command::Version => {
+            writeln!(out, "fern-cli {}", env!("CARGO_PKG_VERSION"))?;
+            Ok(())
+        }
+        Command::Add(opts) => {
+            let store = open_or_create_store(data_dir)?;
+            let lists = store.lists()?;
+            let preferences = store.preferences()?;
+            let mut draft = if opts.no_parse {
+                TaskDraft {
+                    title: opts.text.clone(),
+                    ..TaskDraft::default()
+                }
+            } else {
+                let candidates = list_match_candidates(&lists);
+                let parsed = parse_quick_add_with_horizons(
+                    &opts.text,
+                    today,
+                    &candidates,
+                    preferences.recognition,
+                    preferences.features.horizons,
+                );
+                let parsed_list_id = parsed
+                    .list
+                    .as_deref()
+                    .and_then(|token| resolve_list_id(token, &lists));
+                TaskDraft {
+                    title: parsed.title,
+                    list_id: parsed_list_id,
+                    priority: parsed.priority.unwrap_or(preferences.task_defaults.priority),
+                    due_date: parsed.due_date,
+                    due_time: parsed.due_time,
+                    repeat: parsed.repeat,
+                    tags: parsed.tags,
+                    horizon: parsed.horizon,
+                    deadline: parsed.deadline,
+                    ..TaskDraft::default()
+                }
+            };
+
+            if draft.title.trim().is_empty() {
+                bail!("task title cannot be empty");
+            }
+            if let Some(raw_list) = opts.list.as_deref() {
+                draft.list_id = resolve_list_target(raw_list, &lists)?;
+            } else if draft.list_id.is_none() {
+                let archived = ListTree::build(&lists).effectively_archived_ids();
+                if let Some(default_id) = preferences.default_list
+                    && lists.iter().any(|l| l.id == default_id)
+                    && !archived.contains(&default_id)
+                {
+                    draft.list_id = Some(default_id);
+                }
+            }
+            if let Some(priority) = opts.priority {
+                draft.priority = priority;
+            }
+            if let Some(raw_due) = opts.due.as_deref() {
+                let (date, time) = parse_due_flag(raw_due, today)?;
+                draft.due_date = Some(date);
+                if time.is_some() {
+                    draft.due_time = time;
+                }
+            }
+            if let Some(notes) = opts.notes {
+                draft.notes = notes;
+            }
+            for tag in opts.tags {
+                if !draft.tags.iter().any(|existing| existing.eq_ignore_ascii_case(&tag)) {
+                    draft.tags.push(tag);
+                }
+            }
+
+            draft.anchor_undated_repeat(today);
+            let created = store.create_task(draft, !preferences.task_defaults.add_to_bottom)?;
+            if notify_ipc {
+                let _ = ipc::notify_desktop_reload(data_dir);
+            }
+            let list_names = build_list_name_map(&lists);
+            let summary = TaskSummary::from_task(&created, &list_names);
+            if json {
+                serde_json::to_writer_pretty(&mut *out, &summary)?;
+                writeln!(out)?;
+            } else {
+                writeln!(out, "Added {}", format_task_line(&summary, summary.id.len()))?;
+            }
+            Ok(())
+        }
+        Command::List(opts) => {
+            let Some(store) = open_existing_store(data_dir)? else {
+                if let Some(raw_list) = opts.list.as_deref()
+                    && !raw_list.trim().eq_ignore_ascii_case("inbox")
+                {
+                    bail!("list {:?} not found", raw_list.trim());
+                }
+                return write_tasks_output(None, &[], json, out);
+            };
+            let lists = store.lists()?;
+            let view = match opts.list.as_deref() {
+                Some(raw) => match resolve_list_target(raw, &lists)? {
+                    Some(id) => View::List(id),
+                    None => View::Inbox,
+                },
+                None => View::All,
+            };
+            let mut tasks = store.tasks_in(&view, today)?;
+            tasks.retain(|t| opts.status.matches(t));
+            if let Some(tag_filter) = opts.tag.as_deref() {
+                let needle = tag_filter.to_lowercase();
+                tasks.retain(|t| t.tags.iter().any(|tag| tag.to_lowercase() == needle));
+            }
+            if let Some(limit) = opts.limit {
+                tasks.truncate(limit);
+            }
+            let list_names = build_list_name_map(&lists);
+            let summaries: Vec<TaskSummary> =
+                tasks.iter().map(|t| TaskSummary::from_task(t, &list_names)).collect();
+            write_tasks_output(Some(&store), &summaries, json, out)
+        }
+        Command::Today(opts) => {
+            let Some(store) = open_existing_store(data_dir)? else {
+                return write_tasks_output(None, &[], json, out);
+            };
+            let lists = store.lists()?;
+            let all = store.tasks()?;
+            let mut tasks = store.tasks_in_from_with_today_completed(
+                all,
+                &View::Today,
+                today,
+                opts.include_completed,
+            )?;
+            if let Some(limit) = opts.limit {
+                tasks.truncate(limit);
+            }
+            let list_names = build_list_name_map(&lists);
+            let summaries: Vec<TaskSummary> =
+                tasks.iter().map(|t| TaskSummary::from_task(t, &list_names)).collect();
+            write_tasks_output(Some(&store), &summaries, json, out)
+        }
+        Command::Inbox(opts) => {
+            let Some(store) = open_existing_store(data_dir)? else {
+                return write_tasks_output(None, &[], json, out);
+            };
+            let lists = store.lists()?;
+            let mut tasks = store.tasks_in(&View::Inbox, today)?;
+            if !opts.include_completed {
+                tasks.retain(|t| !t.is_completed());
+            }
+            if let Some(limit) = opts.limit {
+                tasks.truncate(limit);
+            }
+            let list_names = build_list_name_map(&lists);
+            let summaries: Vec<TaskSummary> =
+                tasks.iter().map(|t| TaskSummary::from_task(t, &list_names)).collect();
+            write_tasks_output(Some(&store), &summaries, json, out)
+        }
+        Command::Done { id_prefix } => {
+            let Some(store) = open_existing_store(data_dir)? else {
+                bail!("no task matching {id_prefix:?}");
+            };
+            let tasks = store.tasks()?;
+            let target = resolve_task_by_prefix(&tasks, &id_prefix)?.clone();
+            let lists = store.lists()?;
+            let list_names = build_list_name_map(&lists);
+
+            let (already_completed, completed_copy_id, updated) = if target.is_completed() {
+                (true, None, target)
+            } else {
+                let copy = store.complete(target.id, true)?;
+                if notify_ipc {
+                    let _ = ipc::notify_desktop_reload(data_dir);
+                }
+                let latest = store
+                    .task(target.id)?
+                    .context("completed task disappeared from database")?;
+                (false, copy, latest)
+            };
+
+            let repeated = completed_copy_id.is_some();
+            let next_due_date = if repeated {
+                updated.due_date.map(|d| d.format("%Y-%m-%d").to_string())
+            } else {
+                None
+            };
+            let summary = TaskSummary::from_task(&updated, &list_names);
+            let result = DoneResult {
+                id: updated.id.to_string(),
+                title: updated.title.clone(),
+                completed: updated.is_completed() || repeated,
+                already_completed,
+                repeated,
+                completed_copy_id: completed_copy_id.map(|id| id.to_string()),
+                next_due_date: next_due_date.clone(),
+                task: summary,
+            };
+            if json {
+                serde_json::to_writer_pretty(&mut *out, &result)?;
+                writeln!(out)?;
+            } else if already_completed {
+                writeln!(out, "Already completed {}  {}", result.id, result.title)?;
+            } else if let Some(next_due) = next_due_date {
+                writeln!(
+                    out,
+                    "Completed {}  {} (next due: {next_due})",
+                    result.id,
+                    result.title
+                )?;
+            } else {
+                writeln!(out, "Completed {}  {}", result.id, result.title)?;
+            }
+            Ok(())
+        }
+        Command::Search(opts) => {
+            let Some(store) = open_existing_store(data_dir)? else {
+                return write_tasks_output(None, &[], json, out);
+            };
+            let lists = store.lists()?;
+            let mut tasks = store.tasks_in(&View::Search(opts.query), today)?;
+            tasks.retain(|t| opts.status.matches(t));
+            if let Some(limit) = opts.limit {
+                tasks.truncate(limit);
+            }
+            let list_names = build_list_name_map(&lists);
+            let summaries: Vec<TaskSummary> =
+                tasks.iter().map(|t| TaskSummary::from_task(t, &list_names)).collect();
+            write_tasks_output(Some(&store), &summaries, json, out)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_data_dir_respects_cli_then_env_then_portable() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake_exe = dir.path().join("fern-cli");
+        std::fs::write(&fake_exe, b"").unwrap();
+        std::fs::write(dir.path().join(PORTABLE_MARKER), b"").unwrap();
+
+        let cli = Path::new("/custom/cli");
+        let env = Path::new("/custom/env");
+        assert_eq!(resolve_data_dir(Some(cli), Some(env), Some(&fake_exe)).unwrap(), cli);
+        assert_eq!(resolve_data_dir(None, Some(env), Some(&fake_exe)).unwrap(), env);
+        assert_eq!(
+            resolve_data_dir(None, None, Some(&fake_exe)).unwrap(),
+            dir.path().join(PORTABLE_PROFILE)
+        );
+    }
+
+    #[test]
+    fn resolve_task_by_prefix_rejects_ambiguous_and_invalid_prefixes() {
+        let store = Store::open_in_memory().unwrap();
+        let first = store.add_task("First task").unwrap();
+        let second = store.add_task("Second task").unwrap();
+        let tasks = store.tasks().unwrap();
+
+        // Full UUID always matches unambiguously.
+        assert_eq!(resolve_task_by_prefix(&tasks, &first.id.to_string()).unwrap().id, first.id);
+        assert_eq!(
+            resolve_task_by_prefix(&tasks, &second.id.simple().to_string()).unwrap().id,
+            second.id
+        );
+
+        // Two UUIDv7 IDs created back-to-back share a common hex prefix -> must fail as ambiguous.
+        let shared = &first.id.to_string()[..6];
+        let err = resolve_task_by_prefix(&tasks, shared).unwrap_err().to_string();
+        assert!(err.contains("ambiguous"), "expected ambiguity error, got: {err}");
+        assert!(err.contains("First task"));
+        assert!(err.contains("Second task"));
+
+        // Non-hex input is rejected cleanly.
+        assert!(resolve_task_by_prefix(&tasks, "not-a-uuid!").is_err());
+        assert!(resolve_task_by_prefix(&tasks, "ffffffff").is_err());
+    }
+}

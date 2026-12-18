@@ -40,10 +40,7 @@ use ui::{
     PopoverAttachment, Tooltip,
 };
 
-use crate::column::{
-    ColumnSpec, ColumnTarget, HorizonSlot, PANORAMIC_MIN_WIDTH, STRIP_MIN_WIDTH, capitalize_first,
-    format_day_subtitle,
-};
+use crate::column::{ColumnSpec, ColumnTarget, HorizonSlot, day_title, format_day_subtitle};
 use crate::drawer::ActivePopover;
 pub(crate) use crate::mutations::UndoEntry;
 
@@ -91,12 +88,20 @@ impl HorizonsMode {
     }
 }
 
+/// Only expanded time columns in the overview render these controls. The zoomed
+/// scales have their own shared pager, independent of these local offsets.
+struct ColumnPager {
+    offset: i32,
+    focus: FocusHandle,
+}
+
 /// Root GPUI view for Fern's Horizons planning section.
 pub struct HorizonsView {
     pub(crate) store: Rc<Store>,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) mode: HorizonsMode,
     pub(crate) period_offset: i32,
+    column_pagers: HashMap<HorizonSlot, ColumnPager>,
 
     // Cached SQLite data (zero DB reads in `render()`).
     pub(crate) tasks: Vec<Task>,
@@ -226,6 +231,11 @@ impl HorizonsView {
             focus_handle: cx.focus_handle(),
             mode: HorizonsMode::Horizons,
             period_offset: 0,
+            column_pagers: HorizonSlot::ALL
+                .into_iter()
+                .filter(|slot| !matches!(slot, HorizonSlot::Inbox | HorizonSlot::Life))
+                .map(|slot| (slot, ColumnPager { offset: 0, focus: cx.focus_handle() }))
+                .collect(),
             tasks: Vec::new(),
             lists: Vec::new(),
             list_meta: HashMap::new(),
@@ -280,6 +290,7 @@ impl HorizonsView {
         if let Some(slot) = matching_current_slot {
             self.mode = HorizonsMode::Horizons;
             self.period_offset = 0;
+            self.set_column_offset(slot, 0, cx);
             if self.collapsed_cols.remove(&slot) {
                 self.persist_collapsed_cols();
             }
@@ -374,23 +385,8 @@ impl HorizonsView {
         self.load_settings();
         self.invalidate_column_cache();
         let today = Self::today();
-        for (i, slot) in HorizonSlot::ALL.into_iter().enumerate() {
-            self.slot_open_counts[i] = match slot {
-                HorizonSlot::Inbox => self.open_inbox_count(),
-                HorizonSlot::Today => {
-                    let (items, rollover) =
-                        horizons_day_partition(&self.tasks, &self.lists, today, today, false);
-                    items.len() + rollover.len()
-                }
-                _ => match slot.target(today) {
-                    ColumnTarget::Horizon(h) => {
-                        let (items, rollover) =
-                            horizons_bucket_partition(&self.tasks, &self.lists, h, today, false);
-                        items.len() + rollover.len()
-                    }
-                    _ => 0,
-                },
-            };
+        for slot in HorizonSlot::ALL {
+            self.refresh_slot_count(slot, today);
         }
 
         let lists_for_detail = self.lists.clone();
@@ -624,13 +620,7 @@ impl HorizonsView {
                 .insert(day, (ti.clone(), ri.clone()));
             (ti, ri)
         };
-        let diff = (day - today).num_days();
-        let title = match diff {
-            0 => strings.today.to_owned(),
-            1 => strings.tomorrow.to_owned(),
-            -1 => strings.yesterday.to_owned(),
-            _ => capitalize_first(strings.weekdays_full[day.weekday().num_days_from_monday() as usize]),
-        };
+        let title = day_title(day, today, strings);
         let subtitle = Some(format_day_subtitle(day, today, strings));
         ColumnSpec {
             target: ColumnTarget::Day(day),
@@ -721,11 +711,24 @@ impl HorizonsView {
         }
     }
 
-    fn slot_open_count(&self, slot: HorizonSlot, _today: NaiveDate) -> usize {
-        HorizonSlot::ALL
-            .iter()
-            .position(|&s| s == slot)
-            .map_or(0, |idx| self.slot_open_counts[idx])
+    fn column_offset(&self, slot: HorizonSlot) -> i32 {
+        self.column_pagers.get(&slot).map_or(0, |pager| pager.offset)
+    }
+
+    fn column_target(&self, slot: HorizonSlot, today: NaiveDate) -> ColumnTarget {
+        slot.target(today).shift(self.column_offset(slot))
+    }
+
+    fn refresh_slot_count(&mut self, slot: HorizonSlot, today: NaiveDate) {
+        let (items, rollover) = match self.column_target(slot, today) {
+            ColumnTarget::Inbox => {
+                self.slot_open_counts[slot as usize] = self.open_inbox_count();
+                return;
+            }
+            ColumnTarget::Day(day) => horizons_day_partition(&self.tasks, &self.lists, day, today, false),
+            ColumnTarget::Horizon(h) => horizons_bucket_partition(&self.tasks, &self.lists, h, today, false),
+        };
+        self.slot_open_counts[slot as usize] = items.len() + rollover.len();
     }
 
     fn scale_range_hint(&self, today: NaiveDate, strings: &Strings) -> Option<String> {
@@ -1040,6 +1043,7 @@ impl HorizonsView {
         &self,
         base: Horizon,
         offsets: RangeInclusive<i32>,
+        window: &Window,
         today: NaiveDate,
         strings: &Strings,
         cx: &mut Context<Self>,
@@ -1053,20 +1057,13 @@ impl HorizonsView {
             .enumerate()
             .map(|(idx, h)| {
                 let spec = self.build_horizon_column(h, today, None, false, strings);
-                self.render_column(
-                    spec,
-                    today,
-                    idx == last_idx,
-                    STRIP_MIN_WIDTH,
-                    false,
-                    cx,
-                )
+                self.render_column(spec, today, idx == last_idx, window, cx)
             })
             .collect();
         self.render_horizontal_strip(cols)
     }
 
-    fn render_main_canvas(&self, today: NaiveDate, cx: &mut Context<Self>) -> AnyElement {
+    fn render_main_canvas(&self, today: NaiveDate, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
 
         match self.mode {
@@ -1077,11 +1074,11 @@ impl HorizonsView {
                 for (idx, slot) in HorizonSlot::ALL.into_iter().enumerate() {
                     let is_last = idx == last_idx;
                     if self.collapsed_cols.contains(&slot) {
-                        let count = self.slot_open_count(slot, today);
+                        let count = self.slot_open_counts[slot as usize];
                         cols.push(self.render_collapsed_strip(slot, count, today, is_last, cx));
                     } else {
-                        let spec = match slot {
-                            HorizonSlot::Inbox => ColumnSpec {
+                        let spec = match self.column_target(slot, today) {
+                            ColumnTarget::Inbox => ColumnSpec {
                                 target: ColumnTarget::Inbox,
                                 slot: Some(slot),
                                 title: strings.inbox.to_owned(),
@@ -1094,60 +1091,16 @@ impl HorizonsView {
                                 show_triage_chips: false,
                                 show_board_badge: false,
                             },
-                            HorizonSlot::Today => {
-                                self.build_day_column(today, today, Some(slot), strings)
-                            }
-                            HorizonSlot::Week => self.build_horizon_column(
-                                Horizon::current_week(today),
+                            ColumnTarget::Day(day) => self.build_day_column(day, today, Some(slot), strings),
+                            ColumnTarget::Horizon(horizon) => self.build_horizon_column(
+                                horizon,
                                 today,
                                 Some(slot),
-                                true,
-                                strings,
-                            ),
-                            HorizonSlot::Month => self.build_horizon_column(
-                                Horizon::current_month(today),
-                                today,
-                                Some(slot),
-                                false,
-                                strings,
-                            ),
-                            HorizonSlot::Quarter => self.build_horizon_column(
-                                Horizon::current_quarter(today),
-                                today,
-                                Some(slot),
-                                false,
-                                strings,
-                            ),
-                            HorizonSlot::Year => self.build_horizon_column(
-                                Horizon::current_year(today),
-                                today,
-                                Some(slot),
-                                false,
-                                strings,
-                            ),
-                            HorizonSlot::Decade => self.build_horizon_column(
-                                Horizon::current_decade(today),
-                                today,
-                                Some(slot),
-                                false,
-                                strings,
-                            ),
-                            HorizonSlot::Life => self.build_horizon_column(
-                                Horizon::Life,
-                                today,
-                                Some(slot),
-                                false,
+                                slot == HorizonSlot::Week,
                                 strings,
                             ),
                         };
-                        cols.push(self.render_column(
-                            spec,
-                            today,
-                            is_last,
-                            PANORAMIC_MIN_WIDTH,
-                            false,
-                            cx,
-                        ));
+                        cols.push(self.render_column(spec, today, is_last, window, cx));
                     }
                 }
                 self.render_horizontal_strip(cols)
@@ -1173,14 +1126,7 @@ impl HorizonsView {
                     .h_full()
                     .flex()
                     .justify_center()
-                    .child(self.render_column(
-                        spec,
-                        today,
-                        true,
-                        STRIP_MIN_WIDTH,
-                        true,
-                        cx,
-                    ))
+                    .child(self.render_column(spec, today, true, window, cx))
                     .into_any_element()
             }
             HorizonsMode::Days => {
@@ -1193,32 +1139,25 @@ impl HorizonsView {
                     .enumerate()
                     .map(|(idx, day)| {
                         let spec = self.build_day_column(day, today, None, strings);
-                        self.render_column(
-                            spec,
-                            today,
-                            idx == last_idx,
-                            STRIP_MIN_WIDTH,
-                            false,
-                            cx,
-                        )
+                        self.render_column(spec, today, idx == last_idx, window, cx)
                     })
                     .collect();
                 self.render_horizontal_strip(cols)
             }
             HorizonsMode::Weeks => {
-                self.render_horizon_strip(Horizon::current_week(today), -1..=4, today, strings, cx)
+                self.render_horizon_strip(Horizon::current_week(today), -1..=4, window, today, strings, cx)
             }
             HorizonsMode::Months => {
-                self.render_horizon_strip(Horizon::current_month(today), 0..=5, today, strings, cx)
+                self.render_horizon_strip(Horizon::current_month(today), 0..=5, window, today, strings, cx)
             }
             HorizonsMode::Quarters => {
-                self.render_horizon_strip(Horizon::current_quarter(today), 0..=3, today, strings, cx)
+                self.render_horizon_strip(Horizon::current_quarter(today), 0..=3, window, today, strings, cx)
             }
             HorizonsMode::Years => {
-                self.render_horizon_strip(Horizon::current_year(today), 0..=4, today, strings, cx)
+                self.render_horizon_strip(Horizon::current_year(today), 0..=4, window, today, strings, cx)
             }
             HorizonsMode::Decades => {
-                self.render_horizon_strip(Horizon::current_decade(today), 0..=3, today, strings, cx)
+                self.render_horizon_strip(Horizon::current_decade(today), 0..=3, window, today, strings, cx)
             }
         }
     }
@@ -1267,7 +1206,28 @@ impl Render for HorizonsView {
                     || window
                         .focused(cx)
                         .is_some_and(|focus| this.detail.read(cx).is_editor_focus(&focus, cx));
+                let mods = &event.keystroke.modifiers;
                 if !editor_focused
+                    && this.mode == HorizonsMode::Horizons
+                    && this.detail_task.is_none()
+                    && this.active_popover.is_none()
+                    && event.keystroke.key == "tab"
+                    && !mods.control && !mods.platform && !mods.alt
+                {
+                    if mods.shift {
+                        window.focus_prev(cx);
+                    } else {
+                        window.focus_next(cx);
+                    }
+                    // Make the focused column reachable in horizontally scrolled windows.
+                    for (slot, pager) in &this.column_pagers {
+                        if pager.focus.contains_focused(window, cx) {
+                            this.h_scroll.scroll_to_item(*slot as usize);
+                            break;
+                        }
+                    }
+                    cx.stop_propagation();
+                } else if !editor_focused
                     && event.keystroke.modifiers.secondary()
                     && !event.keystroke.modifiers.alt
                 {
@@ -1295,7 +1255,7 @@ impl Render for HorizonsView {
             .when_some(self.load_error.as_deref(), |el, error| {
                 el.child(desktop_common::task_snapshot::retry_banner(error, Self::reload, cx))
             })
-            .child(self.render_main_canvas(today, cx))
+            .child(self.render_main_canvas(today, window, cx))
             .when(self.show_prompt, |el| {
                 el.child(self.render_reflection_prompt(cx))
             })

@@ -93,12 +93,29 @@ impl HorizonsView {
         }
     }
 
+    pub(crate) fn set_column_offset(&mut self, slot: HorizonSlot, offset: i32, cx: &mut Context<Self>) {
+        let Some(pager) = self.column_pagers.get_mut(&slot) else {
+            return;
+        };
+        if pager.offset == offset {
+            return;
+        }
+        let previous = slot.target(Self::today()).shift(pager.offset);
+        pager.offset = offset;
+        if self.inline_add.as_ref().is_some_and(|(target, _, _)| *target == previous) {
+            self.inline_add = None;
+        }
+        cx.notify();
+    }
+
     pub(crate) fn toggle_slot_collapsed(&mut self, slot: HorizonSlot, cx: &mut Context<Self>) {
         let expanded = self.collapsed_cols.remove(&slot);
         if !expanded {
+            let today = Self::today();
+            self.refresh_slot_count(slot, today);
             self.collapsed_cols.insert(slot);
             if let Some((target, _, _)) = &self.inline_add
-                && *target == slot.target(Self::today())
+                && *target == self.column_target(slot, today)
             {
                 self.inline_add = None;
             }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::column::PANORAMIC_MIN_WIDTH;
 use fern_core::{ListDraft, TaskDraft};
 use gpui::{Modifiers, TestAppContext, size};
 
@@ -19,6 +20,237 @@ fn bounds_of(
 ) -> Option<gpui::Bounds<Pixels>> {
     let key: &'static str = Box::leak(selector.into().into_boxed_str());
     cx.debug_bounds(key)
+}
+
+fn click(cx: &mut gpui::VisualTestContext, selector: impl Into<String>) {
+    let selector = selector.into();
+    let bounds = bounds_of(cx, &selector).unwrap_or_else(|| panic!("missing {selector}"));
+    cx.simulate_mouse_move(bounds.center(), None, Modifiers::default());
+    cx.simulate_click(bounds.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+#[test]
+fn overview_period_steps_respect_calendar_and_iso_boundaries() {
+    let date = |year, month, day| NaiveDate::from_ymd_opt(year, month, day).unwrap();
+    let today = date(2026, 12, 31);
+    for (slot, next) in [
+        (HorizonSlot::Today, ColumnTarget::Day(date(2027, 1, 1))),
+        (
+            HorizonSlot::Week,
+            ColumnTarget::Horizon(Horizon::Week { year: 2027, week: 1 }),
+        ),
+        (
+            HorizonSlot::Month,
+            ColumnTarget::Horizon(Horizon::Month { year: 2027, month: 1 }),
+        ),
+        (
+            HorizonSlot::Quarter,
+            ColumnTarget::Horizon(Horizon::Quarter {
+                year: 2027,
+                quarter: 1,
+            }),
+        ),
+        (HorizonSlot::Year, ColumnTarget::Horizon(Horizon::Year(2027))),
+        (HorizonSlot::Decade, ColumnTarget::Horizon(Horizon::Decade(2030))),
+    ] {
+        let current = slot.target(today);
+        assert_eq!(current.shift(1), next);
+        assert_eq!(next.shift(-1), current);
+    }
+    assert_eq!(
+        HorizonSlot::Week.target(date(2021, 1, 1)),
+        ColumnTarget::Horizon(Horizon::Week { year: 2020, week: 53 }),
+    );
+    let february = HorizonSlot::Today.target(date(2024, 2, 28));
+    assert_eq!(february.shift(1), ColumnTarget::Day(date(2024, 2, 29)));
+    assert_eq!(february.shift(2), ColumnTarget::Day(date(2024, 3, 1)));
+}
+
+#[gpui::test]
+fn overview_pagers_change_only_their_own_period_and_never_reschedule_tasks(cx: &mut TestAppContext) {
+    setup_app(cx);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let today = HorizonsView::today();
+    let week = Horizon::current_week(today);
+    let month = Horizon::current_month(today);
+    let add = |horizon: Horizon| {
+        let task = store
+            .create_task(
+                TaskDraft {
+                    title: horizon.as_code(),
+                    horizon: Some(horizon),
+                    ..Default::default()
+                },
+                false,
+            )
+            .unwrap();
+        format!("horizons-task-{}", task.id)
+    };
+    let current = add(week);
+    let previous = add(week.shift(-1));
+    let next = add(week.shift(1));
+    let next_month = add(month.shift(1));
+    let before = store.tasks().unwrap();
+    let (view, cx) = cx.add_window_view(|window, cx| HorizonsView::new(store.clone(), window, cx));
+    cx.simulate_resize(size(px(1400.), px(720.)));
+    cx.run_until_parked();
+
+    let week_col = bounds_of(cx, format!("horizons-col-horizon-{}", week.as_code())).unwrap();
+    let task = bounds_of(cx, &current).unwrap();
+    cx.simulate_mouse_move(week_col.center(), None, Modifiers::default());
+    let panel = cx.debug_bounds("horizons-week-pager").unwrap();
+    assert!((panel.center().x - week_col.center().x).abs() <= px(1.));
+    assert!(panel.bottom() <= week_col.bottom() && panel.top() > task.bottom());
+    cx.simulate_mouse_move(panel.center(), None, Modifiers::default());
+    assert_eq!(bounds_of(cx, &current), Some(task));
+    click(cx, "horizons-week-reset");
+    assert_eq!(bounds_of(cx, &current), Some(task));
+    assert!(bounds_of(cx, &next).is_none());
+    assert!(bounds_of(cx, &previous).is_none());
+
+    click(cx, "horizons-month-next");
+    let month_row = bounds_of(cx, &next_month).unwrap();
+    for (action, delta, visible) in [("previous", -1, &previous), ("next", 1, &next)] {
+        click(cx, format!("horizons-week-{action}"));
+        let code = week.shift(delta).as_code();
+        assert!(bounds_of(cx, format!("horizons-col-title-horizon-{code}")).is_some());
+        assert!(bounds_of(cx, visible).is_some());
+        assert!(bounds_of(cx, &current).is_none());
+        assert_eq!(bounds_of(cx, &next_month), Some(month_row));
+        click(cx, "horizons-week-reset");
+        assert_eq!(bounds_of(cx, &current), Some(task));
+        assert_eq!(bounds_of(cx, &next_month), Some(month_row));
+        assert_eq!(cx.debug_bounds("horizons-week-pager"), Some(panel));
+    }
+    assert!(view.read_with(cx, |view, _| view.undo_stack.is_empty()));
+    assert_eq!(store.tasks().unwrap(), before);
+}
+
+#[gpui::test]
+fn overview_pagers_follow_expanded_time_slots_and_zoom_the_viewed_period(cx: &mut TestAppContext) {
+    setup_app(cx);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let (view, cx) = cx.add_window_view(|window, cx| HorizonsView::new(store.clone(), window, cx));
+    cx.simulate_resize(size(px(1500.), px(720.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("horizons-inbox-pager").is_none());
+    assert!(cx.debug_bounds("horizons-life-pager").is_none());
+    assert!(cx.debug_bounds("horizons-quarter-pager").is_none());
+    click(cx, "horizons-strip-quarter");
+    click(cx, "horizons-strip-decade");
+    let today = HorizonsView::today();
+    for slot in [
+        HorizonSlot::Today,
+        HorizonSlot::Week,
+        HorizonSlot::Month,
+        HorizonSlot::Quarter,
+        HorizonSlot::Year,
+        HorizonSlot::Decade,
+    ] {
+        click(cx, format!("horizons-{}-next", slot.key()));
+        let target = slot.target(today).shift(1);
+        assert!(bounds_of(cx, format!("inline-add-{}", target.debug_key())).is_some());
+    }
+    let quarter = HorizonSlot::Quarter.target(today).shift(1);
+    click(cx, "horizons-collapse-quarter");
+    assert!(cx.debug_bounds("horizons-quarter-pager").is_none());
+    click(cx, "horizons-strip-quarter");
+    click(cx, format!("horizons-col-title-{}", quarter.debug_key()));
+    assert_eq!(
+        view.read_with(cx, |v, _| (v.mode, v.period_offset)),
+        (HorizonsMode::Quarters, 1)
+    );
+    assert!(cx.debug_bounds("horizons-quarter-pager").is_none());
+    click(cx, "horizons-tab-horizons");
+    cx.update(|_, cx| view.update(cx, |v, cx| v.focus_horizon(Horizon::current_week(today), cx)));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.column_offset(HorizonSlot::Week)), 0);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.column_offset(HorizonSlot::Quarter)),
+        1
+    );
+}
+
+#[gpui::test]
+fn navigation_preserves_other_drafts_and_creation_uses_the_displayed_period(cx: &mut TestAppContext) {
+    setup_app(cx);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let (view, cx) = cx.add_window_view(|window, cx| HorizonsView::new(store.clone(), window, cx));
+    cx.simulate_resize(size(px(1400.), px(720.)));
+    cx.run_until_parked();
+
+    let today = HorizonsView::today();
+    let week = Horizon::current_week(today).shift(1);
+    click(cx, "horizons-week-next");
+    click(cx, format!("inline-add-horizon-{}", week.as_code()));
+    cx.simulate_input("Draft");
+    click(cx, "horizons-today-previous");
+    view.read_with(cx, |v, cx| {
+        let (target, input, _) = v.inline_add.as_ref().unwrap();
+        assert_eq!(*target, ColumnTarget::Horizon(week));
+        assert_eq!(input.read(cx).text(), "Draft");
+    });
+    assert!(store.tasks().unwrap().is_empty());
+    click(cx, format!("inline-add-active-horizon-{}", week.as_code()));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    click(cx, "horizons-week-reset");
+    assert!(view.read_with(cx, |v, _| v.inline_add.is_none()));
+    let yesterday = today - Duration::days(1);
+    click(cx, format!("inline-add-day-{yesterday}"));
+    cx.simulate_input("Dated");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let tasks = store.tasks().unwrap();
+    let weekly = tasks.iter().find(|t| t.title == "Draft").unwrap();
+    assert_eq!((weekly.horizon, weekly.due_date), (Some(week), None));
+    let dated = tasks.iter().find(|t| t.title == "Dated").unwrap();
+    assert_eq!((dated.horizon, dated.due_date), (None, Some(yesterday)));
+}
+
+#[gpui::test]
+fn keyboard_skips_current_reset_and_retains_focus_after_reset(cx: &mut TestAppContext) {
+    setup_app(cx);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let (view, cx) = cx.add_window_view(|window, cx| HorizonsView::new(store.clone(), window, cx));
+    cx.simulate_resize(size(px(1000.), px(720.)));
+    cx.update(|window, cx| window.focus(&view.read(cx).focus_handle.clone(), cx));
+    cx.run_until_parked();
+    let press = |cx: &mut gpui::VisualTestContext, key: &str| {
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+        cx.run_until_parked();
+    };
+    let focused = |cx: &mut gpui::VisualTestContext, slot| {
+        cx.update(|window, cx| {
+            view.read(cx).column_pagers[&slot]
+                .focus
+                .contains_focused(window, cx)
+        })
+    };
+    // Two tab stops on the current day. The disabled reset is skipped.
+    press(cx, "tab");
+    assert!(focused(cx, HorizonSlot::Today));
+    press(cx, "tab");
+    press(cx, "tab");
+    assert!(focused(cx, HorizonSlot::Week));
+    press(cx, "enter");
+    assert_eq!(view.read_with(cx, |v, _| v.column_offset(HorizonSlot::Week)), -1);
+    press(cx, "tab");
+    press(cx, "space");
+    assert_eq!(view.read_with(cx, |v, _| v.column_offset(HorizonSlot::Week)), 0);
+    assert!(focused(cx, HorizonSlot::Week));
+    press(cx, "tab");
+    assert!(focused(cx, HorizonSlot::Month));
+    press(cx, "shift-tab");
+    press(cx, "enter");
+    assert_eq!(view.read_with(cx, |v, _| v.column_offset(HorizonSlot::Week)), 1);
+    click(cx, "horizons-week-reset");
+    press(cx, "tab");
+    assert!(focused(cx, HorizonSlot::Month));
 }
 
 #[gpui::test]

@@ -1,7 +1,7 @@
 //! Reusable TimeStripe-inspired column renderer, collapsed horizon strips, rollover strip,
 //! task rows, and inline task creator.
 
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate};
 use desktop_common::{calendar, completion_mark};
 use fern_core::{Horizon, Id, Task};
 use fern_i18n as i18n;
@@ -102,31 +102,6 @@ impl HorizonSlot {
         }
     }
 
-    /// Compact label sized to fit cleanly inside the 28 px collapsed vertical strip.
-    pub(crate) fn strip_label(self, today: NaiveDate, strings: &Strings) -> String {
-        match self {
-            Self::Inbox => take_chars(strings.inbox, 3),
-            Self::Today => take_chars(strings.today, 3),
-            Self::Week => calendar::format_horizon_badge(Horizon::current_week(today), strings),
-            Self::Month => calendar::format_horizon_badge(Horizon::current_month(today), strings),
-            Self::Quarter => {
-                let q = (today.month() - 1) / 3 + 1;
-                format!("{}{q}", strings.horizons_quarter_prefix)
-            }
-            Self::Year => format!("'{:02}", today.year().rem_euclid(100)),
-            Self::Decade => {
-                let decade = today.year().div_euclid(10) * 10;
-                let short_two = decade.rem_euclid(100);
-                if strings.horizons_decade_suffix == "年代" {
-                    format!("{short_two:02}代")
-                } else {
-                    format!("{short_two:02}{}", strings.horizons_decade_suffix)
-                }
-            }
-            Self::Life => take_chars(strings.horizons_life, 3),
-        }
-    }
-
     pub(crate) fn zoom_mode(self) -> Option<HorizonsMode> {
         match self {
             Self::Inbox => Some(HorizonsMode::Inbox),
@@ -154,6 +129,57 @@ pub(crate) enum ColumnTarget {
 }
 
 impl ColumnTarget {
+    pub(crate) fn shift(self, offset: i32) -> Self {
+        match self {
+            Self::Inbox => self,
+            Self::Day(day) => Self::Day(
+                day.checked_add_signed(Duration::days(i64::from(offset))).unwrap_or(day),
+            ),
+            Self::Horizon(horizon) => Self::Horizon(horizon.shift(offset)),
+        }
+    }
+
+    fn label(self, today: NaiveDate, strings: &Strings) -> String {
+        match self {
+            Self::Inbox => strings.inbox.to_owned(),
+            Self::Day(day) => format!(
+                "{} · {}",
+                day_title(day, today, strings),
+                format_day_subtitle(day, today, strings)
+            ),
+            Self::Horizon(horizon) => {
+                let (title, subtitle) = calendar::format_horizon_heading(horizon, today, strings);
+                match subtitle {
+                    Some(sub) => format!("{title} · {sub}"),
+                    None => title,
+                }
+            }
+        }
+    }
+
+    /// Compact label for the 28 px collapsed strip.
+    fn strip_label(self, today: NaiveDate, strings: &Strings) -> String {
+        match self {
+            Self::Inbox => take_chars(strings.inbox, 3),
+            Self::Day(day) if day == today => take_chars(strings.today, 3),
+            Self::Day(day) => day.day().to_string(),
+            Self::Horizon(Horizon::Quarter { quarter, .. }) => {
+                format!("{}{quarter}", strings.horizons_quarter_prefix)
+            }
+            Self::Horizon(Horizon::Year(year)) => format!("'{:02}", year.rem_euclid(100)),
+            Self::Horizon(Horizon::Decade(decade)) => {
+                let short_two = decade.rem_euclid(100);
+                if strings.horizons_decade_suffix == "年代" {
+                    format!("{short_two:02}代")
+                } else {
+                    format!("{short_two:02}{}", strings.horizons_decade_suffix)
+                }
+            }
+            Self::Horizon(Horizon::Life) => take_chars(strings.horizons_life, 3),
+            Self::Horizon(horizon) => calendar::format_horizon_badge(horizon, strings),
+        }
+    }
+
     pub(crate) fn debug_key(&self) -> String {
         match *self {
             Self::Inbox => "inbox".to_owned(),
@@ -178,6 +204,15 @@ pub(crate) struct ColumnSpec<'a> {
     pub(crate) show_board_badge: bool,
 }
 
+pub(crate) fn day_title(day: NaiveDate, today: NaiveDate, strings: &Strings) -> String {
+    match (day - today).num_days() {
+        0 => strings.today.to_owned(),
+        1 => strings.tomorrow.to_owned(),
+        -1 => strings.yesterday.to_owned(),
+        _ => capitalize_first(strings.weekdays_full[day.weekday().num_days_from_monday() as usize]),
+    }
+}
+
 /// Formats a day's compact TimeStripe-style subtitle (e.g. `"23 ноя"`, `"Nov 23"`, `"11月23日"`).
 pub(crate) fn format_day_subtitle(day: NaiveDate, today: NaiveDate, strings: &Strings) -> String {
     let base = if strings.year_first_dates {
@@ -195,7 +230,7 @@ pub(crate) fn format_day_subtitle(day: NaiveDate, today: NaiveDate, strings: &St
 }
 
 /// Capitalizes the first Unicode scalar of a localized weekday name (e.g. Russian `"среда"` -> `"Среда"`).
-pub(crate) fn capitalize_first(s: &str) -> String {
+fn capitalize_first(s: &str) -> String {
     let mut chars = s.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -232,21 +267,11 @@ impl HorizonsView {
         is_last: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let target = slot.target(today);
+        let target = self.column_target(slot, today);
         let colors = cx.theme().colors();
         let strings = i18n::t(cx);
-        let strip_text = slot.strip_label(today, strings);
-        let tooltip_text = match target {
-            ColumnTarget::Horizon(h) => {
-                let (title, sub) = calendar::format_horizon_heading(h, today, strings);
-                match sub {
-                    Some(s) => format!("{title} · {s}"),
-                    None => title,
-                }
-            }
-            ColumnTarget::Day(day) => format!("{} · {}", strings.today, format_day_subtitle(day, today, strings)),
-            ColumnTarget::Inbox => strings.inbox.to_owned(),
-        };
+        let strip_text = target.strip_label(today, strings);
+        let tooltip_text = target.label(today, strings);
         let slot_key = slot.key();
 
         div()
@@ -315,14 +340,12 @@ impl HorizonsView {
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_column(
         &self,
         spec: ColumnSpec<'_>,
         today: NaiveDate,
         is_last: bool,
-        min_width: f32,
-        full_width: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -333,7 +356,11 @@ impl HorizonsView {
         let col_key_for_selector = col_key.clone();
         let header_group = SharedString::from(format!("col-hdr-{col_key}"));
 
+        let pager = spec.slot.and_then(|slot| {
+            self.column_pagers.get(&slot).map(|pager| (slot, pager))
+        });
         let zoom_mode = spec.slot.and_then(HorizonSlot::zoom_mode);
+        let zoom_offset = pager.map_or(0, |(_, pager)| pager.offset);
         let show_current_accent = spec.is_current && spec.slot.is_none();
 
         let title_el = div()
@@ -342,17 +369,19 @@ impl HorizonsView {
                 let key = col_key.clone();
                 move || format!("horizons-col-title-{key}")
             })
-            .flex_none()
-            .whitespace_nowrap()
+            .min_w_0()
+            .truncate()
             .text_size(px(18.5))
             .line_height(px(24.))
             .font_weight(FontWeight::BOLD)
             .text_color(colors.text)
             .when_some(zoom_mode, |el, mode| {
                 el.cursor_pointer()
+                    .tooltip(Tooltip::text(target.label(today, strings)))
                     .hover(|s| s.text_color(colors.accent))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_mode(mode, cx);
+                        this.period_offset = zoom_offset;
                     }))
             })
             .child(spec.title);
@@ -430,7 +459,7 @@ impl HorizonsView {
         let mut body_items = div()
             .id(SharedString::from(format!("horizons-col-body-{col_key}")))
             .px(px(9.))
-            .pb(px(56.))
+            .pb(px(if pager.is_some() { 12. } else { 56. }))
             .flex()
             .flex_col()
             .gap(px(2.));
@@ -515,8 +544,11 @@ impl HorizonsView {
         // 5. Inline "Добавить…" creator at bottom of column.
         body_items = body_items.child(self.render_inline_add(&col_key, target, cx));
 
+        // Keep the focus handles of the controls stable as their period changes.
+        // The scroll viewport and task body remain keyed by the exact target.
+        let column_id = spec.slot.map(HorizonSlot::key).unwrap_or(&col_key);
         let mut col = div()
-            .id(SharedString::from(format!("horizons-col-{col_key}")))
+            .id(SharedString::from(format!("horizons-col-{column_id}")))
             .debug_selector(move || format!("horizons-col-{col_key_for_selector}"))
             .when_some(self.landed.filter(|(to, _)| *to == target), |el, (_, start)| {
                 let t = ui::motion::elapsed(start, cx.background_executor().now(), ui::motion::FLOURISH);
@@ -545,13 +577,116 @@ impl HorizonsView {
                     .min_h_0(),
             );
 
-        if full_width {
+        if let Some((slot, pager)) = pager {
+            let group = SharedString::from(format!("horizons-column-{}", slot.key()));
+            let focused = window.last_input_was_keyboard() && pager.focus.contains_focused(window, cx);
+            col = col
+                .group(group.clone())
+                .track_focus(&pager.focus)
+                .child(self.render_column_pager(slot, target, today, group, focused, cx));
+        }
+
+        if spec.slot.is_none() && target == ColumnTarget::Inbox {
             col = col.w_full().max_w(px(720.)).mx_auto();
         } else {
+            let min_width = if spec.slot.is_some() { PANORAMIC_MIN_WIDTH } else { STRIP_MIN_WIDTH };
             col = col.flex_1().min_w(px(min_width));
         }
 
         col.into_any_element()
+    }
+
+    fn render_column_pager(
+        &self,
+        slot: HorizonSlot,
+        target: ColumnTarget,
+        today: NaiveDate,
+        group: SharedString,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let colors = cx.theme().colors();
+        let strings = i18n::t(cx);
+        let key = slot.key();
+        let at_current = target == slot.target(today);
+        let button = |action: &'static str, label: String, step: Option<i32>| {
+            div()
+                .id(action)
+                .debug_selector(move || format!("horizons-{key}-{action}"))
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(26.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .when(step.is_some() || !at_current, |el| {
+                    el.role(gpui::Role::Button)
+                        .aria_label(label)
+                        .tab_index(0)
+                        .focus_visible(|s| s.border_color(colors.accent))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(colors.ghost_element_hover))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            let destination = if let Some(delta) = step {
+                                this.column_offset(slot).saturating_add(delta)
+                            } else {
+                                // The reset button loses its focus handle when disabled.
+                                window.focus_next(cx);
+                                0
+                            };
+                            this.set_column_offset(slot, destination, cx);
+                        }))
+                })
+        };
+        let arrow = |action, icon, delta| {
+            button(action, target.shift(delta).label(today, strings), Some(delta))
+                .w(px(26.))
+                .flex_none()
+                .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+        };
+
+        // A permanent footer keeps the scroll viewport fixed, including when
+        // the cursor crosses the space between the list and the controls.
+        h_flex()
+            .flex_none()
+            .w_full()
+            .justify_center()
+            .pt(px(4.))
+            .pb(px(14.))
+            .px(px(6.))
+            .child(
+                h_flex()
+                    .id("period-controls")
+                    .debug_selector(move || format!("horizons-{key}-pager"))
+                    .role(gpui::Role::Group)
+                    .aria_label(target.label(today, strings))
+                    .tab_group()
+                    .max_w_full()
+                    .rounded(px(8.))
+                    .bg(colors.element_hover.opacity(0.7))
+                    .p(px(2.))
+                    .opacity(if focused { 1. } else { 0. })
+                    .group_hover(group, |s| s.opacity(1.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(arrow("previous", IconName::ChevronLeft, -1))
+                    .child(
+                        button("reset", strings.today.to_owned(), None)
+                            .min_w_0()
+                            .px(px(6.))
+                            .when(at_current, |el| el.opacity(0.46))
+                            .child(
+                                Label::new(strings.today)
+                                    .size(LabelSize::Small)
+                                    .weight(FontWeight::MEDIUM)
+                                    .color(if at_current { Color::Muted } else { Color::Default })
+                                    .truncate(),
+                            ),
+                    )
+                    .child(arrow("next", IconName::ChevronRight, 1)),
+            )
+            .into_any_element()
     }
 
     fn render_rollover_strip(

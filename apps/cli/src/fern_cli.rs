@@ -634,9 +634,28 @@ pub fn resolve_data_dir(
         .join("fern-tasks"))
 }
 
-fn open_existing_store(data_dir: &Path) -> Result<Option<Store>> {
+/// The CLI shares Desktop's writable profile. SQLite can discard orphan journals
+/// on first open, and Desktop applies a staged restore before its next launch.
+fn checked_database_path(data_dir: &Path) -> Result<PathBuf> {
+    for marker in ["restore.db", "restore.in-progress.db", "attachments.restore-journal"] {
+        if data_dir.join(marker).try_exists()? {
+            bail!("A profile restore is pending. Open Fern Desktop to finish it before using fern-cli.");
+        }
+    }
     let path = data_dir.join("tasks.db");
-    if !path.exists() {
+    if !path.try_exists()? {
+        for suffix in ["-wal", "-shm", "-journal"] {
+            if data_dir.join(format!("tasks.db{suffix}")).try_exists()? {
+                bail!("tasks.db is missing but tasks.db{suffix} is present. Check the profile before using fern-cli.");
+            }
+        }
+    }
+    Ok(path)
+}
+
+fn open_existing_store(data_dir: &Path) -> Result<Option<Store>> {
+    let path = checked_database_path(data_dir)?;
+    if !path.try_exists()? {
         return Ok(None);
     }
     Ok(Some(Store::open(&path).with_context(|| {
@@ -647,7 +666,7 @@ fn open_existing_store(data_dir: &Path) -> Result<Option<Store>> {
 fn open_or_create_store(data_dir: &Path) -> Result<Store> {
     std::fs::create_dir_all(data_dir)
         .with_context(|| format!("cannot create data directory {}", data_dir.display()))?;
-    let path = data_dir.join("tasks.db");
+    let path = checked_database_path(data_dir)?;
     Store::open(&path)
         .with_context(|| format!("failed to open Fern database at {}", path.display()))
 }

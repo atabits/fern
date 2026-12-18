@@ -5,6 +5,9 @@ on:
   pull_request:
     paths:
       - "apps/desktop/**"
+      - "apps/cli/**"
+      - "crates/cli_install/**"
+      - "script/build-bundle"
       - "crates/desktop_common/**"
       - "crates/sticky_ui/**"
       - "crates/focus_ui/**"
@@ -19,6 +22,12 @@ env:
   GUI_SMOKE: |
     ldd /usr/bin/fern | grep -q "not found" && exit 1 || true
     fern --version
+    test -x /usr/libexec/fern/fern-cli || test -f /etc/arch-release
+    if command -v fern-cli; then echo "CLI was activated without consent"; exit 1; fi
+    if test -x /usr/libexec/fern/fern-cli; then
+      /usr/libexec/fern/fern-cli --help
+      test "$(/usr/libexec/fern/fern-cli --data-dir /tmp/empty-fern list --json)" = '[]'
+    fi
     fern --help > /dev/null
     export XDG_DATA_HOME=/tmp/data XDG_RUNTIME_DIR=/tmp/run
     mkdir -p "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
@@ -61,7 +70,7 @@ jobs:
         with:
           key: linux-distros
       - run: |
-          cargo build --release --locked --target x86_64-unknown-linux-gnu -p fern_desktop -p fern_server
+          script/build-bundle x86_64-unknown-linux-gnu
           FERN_PREBUILT=1 script/package x86_64-unknown-linux-gnu
       - uses: actions/upload-artifact@v4
         with:

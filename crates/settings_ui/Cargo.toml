@@ -17,6 +17,7 @@ chrono.workspace = true
 desktop_common.workspace = true
 desktop_sync.workspace = true
 fern_core.workspace = true
+fern_cli_install.workspace = true
 fern_i18n.workspace = true
 gpui.workspace = true
 icons.workspace = true

@@ -26,7 +26,14 @@ modules:
   - name: fern
     buildsystem: simple
     build-commands:
-      - cargo --offline build --release --locked -p fern_desktop
+      # The previous release tag predates the standalone CLI.
+      - |
+        if test -f apps/cli/Cargo.toml; then
+          cargo --offline build --release --locked -p fern_desktop -p fern_cli
+          install -Dm0755 target/release/fern-cli /app/libexec/fern/fern-cli
+        else
+          cargo --offline build --release --locked -p fern_desktop
+        fi
       - install -Dm0755 target/release/fern /app/bin/fern
       - sed 's|^Icon=fern$|Icon=io.github.atabits.fern|; s|^StartupWMClass=fern-tasks$|StartupWMClass=io.github.atabits.fern|' assets/linux/fern-tasks.desktop > io.github.atabits.fern.desktop
       - install -Dm0644 io.github.atabits.fern.desktop /app/share/applications/io.github.atabits.fern.desktop

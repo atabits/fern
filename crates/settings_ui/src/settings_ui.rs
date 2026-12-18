@@ -27,6 +27,7 @@ mod appearance_view;
 mod backups;
 mod backups_diagnostics;
 mod cloud_page;
+mod cli;
 mod integrations;
 mod pages;
 mod shortcuts_settings_view;
@@ -146,6 +147,7 @@ pub type SettingsObserverFn = Rc<dyn Fn(&mut Context<SettingsWindow>) -> Option<
 pub type GlobalShortcutsFn = Rc<dyn Fn(&'static Strings, &App) -> Vec<GlobalShortcutEntry>>;
 pub type SetGlobalHotkeyFn = Rc<dyn Fn(usize, Option<&Keystroke>, &mut App) -> bool>;
 pub type AutoUpdateToggleFn = Rc<dyn Fn(bool, &mut App)>;
+pub type CliHost = Arc<dyn Fn(fern_cli_install::Action) -> anyhow::Result<fern_cli_install::Snapshot> + Send + Sync>;
 
 /// Host capabilities injected by `apps/desktop` so `settings_ui` has zero sibling `*_ui`
 /// or OS tray/hotkey/updater dependencies.
@@ -167,6 +169,7 @@ pub struct SettingsHost {
     pub global_shortcuts: GlobalShortcutsFn,
     pub set_global_hotkey: SetGlobalHotkeyFn,
     pub reset_global_hotkeys: Rc<dyn Fn(&mut App)>,
+    pub cli: Option<CliHost>,
     pub updater_snapshot: Rc<dyn Fn(&App) -> UpdateSnapshot>,
     pub set_auto_update: AutoUpdateToggleFn,
     pub check_for_updates: Rc<dyn Fn(&mut App)>,
@@ -204,6 +207,7 @@ impl SettingsHost {
             global_shortcuts: Rc::new(|_, _| Vec::new()),
             set_global_hotkey: Rc::new(|_, _, _| false),
             reset_global_hotkeys: Rc::new(|_| {}),
+            cli: None,
             updater_snapshot: Rc::new(|_| UpdateSnapshot::default()),
             set_auto_update: Rc::new(|_, _| {}),
             check_for_updates: Rc::new(|_| {}),
@@ -287,6 +291,7 @@ pub struct SettingsWindow {
     cloud: cloud_page::CloudSettingsState,
     sync: SyncSettingsState,
     subs: SubscriptionSettingsState,
+    cli: cli::CliView,
     backups: BackupSettingsState,
     shortcuts: ShortcutSettingsState,
     themes: ThemeSettingsState,
@@ -491,6 +496,7 @@ impl SettingsWindow {
                 discovered: Vec::new(),
                 discover_error: None,
             },
+            cli: cli::CliView::default(),
             backups: BackupSettingsState {
                 message: None,
                 auto_backups: Vec::new(),
@@ -657,6 +663,7 @@ impl SettingsWindow {
         self.shortcuts.rejected = false;
         self.themes.save_error = None;
         if page == Page::About {
+            self.cli_action(fern_cli_install::Action::Inspect, cx);
             self.refresh_auto_backups(cx);
         }
         if matches!(page, Page::Cloud | Page::Sync) {

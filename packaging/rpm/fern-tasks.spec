@@ -49,10 +49,17 @@ It works offline, needs no account, and keeps all tasks, calendars, habits, and 
 %autosetup -n fern-%{version}
 
 %build
+# The previous release tag predates the standalone CLI.
 cargo build --release --locked -p fern_desktop
+if test -f apps/cli/Cargo.toml; then cargo build --release --locked -p fern_cli; fi
 
 %install
 install -Dm0755 target/release/fern %{buildroot}%{_bindir}/fern
+: > fern-cli.files
+if test -f apps/cli/Cargo.toml; then
+  install -Dm0755 target/release/fern-cli %{buildroot}%{_prefix}/libexec/fern/fern-cli
+  echo "%{_prefix}/libexec/fern/fern-cli" > fern-cli.files
+fi
 install -Dm0644 assets/linux/fern-tasks.desktop %{buildroot}%{_datadir}/applications/fern-tasks.desktop
 install -Dm0644 assets/linux/io.github.atabits.fern.metainfo.xml %{buildroot}%{_datadir}/metainfo/io.github.atabits.fern.metainfo.xml
 install -Dm0644 assets/icon/icon-256.png %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/fern.png
@@ -62,7 +69,7 @@ install -Dm0644 assets/linux/fern.svg %{buildroot}%{_datadir}/icons/hicolor/scal
 desktop-file-validate %{buildroot}%{_datadir}/applications/fern-tasks.desktop
 appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/io.github.atabits.fern.metainfo.xml
 
-%files
+%files -f fern-cli.files
 %license LICENSE
 %doc README.md
 %{_bindir}/fern

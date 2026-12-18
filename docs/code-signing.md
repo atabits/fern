@@ -27,8 +27,18 @@ certificate issued to the foundation.
    - Add the variable `SIGNPATH_ORGANIZATION_ID`.
    - Add the secret `SIGNPATH_API_TOKEN`, a CI user's token from SignPath.
 
-The workflow first signs the programs, then builds the installer from them, and finally signs
-the installer.
+The workflow signs the desktop and server, builds the installer, and signs the installer last.
+
+### Optional Windows CLI signing
+
+Unsigned development and release packages include the CLI. When SignPath is enabled, the
+two configurations above still build the same signed desktop, server and installer. In that
+case the workflow warns and omits the optional CLI until it can sign the CLI too.
+
+To include the CLI in signed packages, configure a ZIP containing `fern-cli.exe` in the
+SignPath project (for example `windows-cli`). After the configuration is available, set the
+Actions variable `SIGNPATH_CLI_ARTIFACT_CONFIGURATION` to its slug. The workflow signs and
+checks the CLI before embedding it in `fern.exe`. A signing failure stops the build.
 
 ## macOS: Developer ID and notarization
 
@@ -49,7 +59,7 @@ This needs the Apple Developer Program (99 USD a year).
 | `APPLE_APP_PASSWORD` | the app-specific password |
 
 `script/package` then:
-- signs `Fern.app` with the hardened runtime;
+- signs the nested `Contents/MacOS/fern-cli` and then `Fern.app` with the hardened runtime;
 - signs the DMG;
 - sends the DMG to Apple for notarization;
 - staples the ticket to the DMG, so it opens without a warning even offline.
@@ -65,8 +75,8 @@ This policy applies to signed Windows releases.
 - Approvers, who approve every signing request: [Amin Atabiev](https://github.com/atabits).
 - Everyone in these roles uses multi-factor authentication on GitHub and SignPath.
 - Signed programs carry their product name and version in their file properties.
-- Fern can be removed completely: the installer comes with an uninstaller, and the data folder
-  is listed in Settings → Data & Sync.
+- If you installed the optional CLI, remove it in Settings → About → Command line before
+  uninstalling Fern. The data folder is listed in Settings → Data & Sync.
 
 Only binaries built by this repository's GitHub Actions from its own source are signed.
 

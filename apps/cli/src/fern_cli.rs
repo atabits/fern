@@ -851,9 +851,19 @@ pub fn run(args: CliArgs, out: &mut impl Write) -> Result<()> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     let exe_path = std::env::current_exe().ok();
+    // An installed copy can live outside the original portable bundle. Explicit
+    // overrides always win, and help/version work even if that drive is offline.
+    let bound = if args.data_dir.is_none()
+        && env_dir.is_none()
+        && !matches!(args.command, Command::Help(_) | Command::Version)
+    {
+        exe_path.as_deref().map(fern_cli_install::installed_profile).transpose()?.flatten()
+    } else {
+        None
+    };
     let data_dir = resolve_data_dir(
         args.data_dir.as_deref(),
-        env_dir.as_deref(),
+        env_dir.as_deref().or(bound.as_deref()),
         exe_path.as_deref(),
     )?;
     run_with_data_dir(args.command, args.json, &data_dir, today, true, out)

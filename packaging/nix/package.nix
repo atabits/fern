@@ -41,7 +41,7 @@ rustPlatform.buildRustPackage rec {
   cargoLock.lockFile = ../../Cargo.lock;
 
   cargoBuildFlags =
-    if buildServerOnly then [ "-p" "fern_server" ] else [ "-p" "fern_desktop" ];
+    if buildServerOnly then [ "-p" "fern_server" ] else [ "-p" "fern_desktop" "-p" "fern_cli" ];
 
   doCheck = false;
 
@@ -64,6 +64,9 @@ rustPlatform.buildRustPackage rec {
     install -Dm0644 assets/linux/io.github.atabits.fern.metainfo.xml "$out/share/metainfo/io.github.atabits.fern.metainfo.xml"
     install -Dm0644 assets/linux/fern.svg "$out/share/icons/hicolor/scalable/apps/fern.svg"
     install -Dm0644 assets/icon/icon-256.png "$out/share/icons/hicolor/256x256/apps/fern.png"
+
+    mkdir -p "$out/libexec/fern"
+    mv "$out/bin/fern-cli" "$out/libexec/fern/fern-cli"
 
     wrapProgram "$out/bin/fern" \
       --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"

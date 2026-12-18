@@ -96,6 +96,7 @@ fn build_host_with_plugins(
             true
         }),
         reset_global_hotkeys: Rc::new(hotkeys::reset_defaults),
+        cli: Some(std::sync::Arc::new(crate::cli_install::run)),
         updater_snapshot: Rc::new(|cx| {
             let Some(updater) = updater::updater(cx) else {
                 return UpdateSnapshot::default();

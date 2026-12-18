@@ -322,3 +322,42 @@ fn bare_daily_repeats_and_displayed_ids_work_after_filtering() {
     let list = parse_json_stdout(&run_cli(dir.path(), &["list", "--json"]));
     assert_eq!(list.as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn missing_database_with_orphan_sidecars_is_never_recreated() {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let dir = tempfile::tempdir().unwrap();
+        let sidecar = dir.path().join(format!("tasks.db{suffix}"));
+        std::fs::write(&sidecar, b"recoverable data").unwrap();
+        for args in [&["list", "--json"][..], &["add", "Do not overwrite"][..]] {
+            let out = run_cli(dir.path(), args);
+            assert!(!out.status.success(), "unexpected success for {suffix} and {args:?}");
+            assert!(String::from_utf8_lossy(&out.stderr).contains(suffix));
+            assert!(!dir.path().join("tasks.db").exists());
+            assert_eq!(std::fs::read(&sidecar).unwrap(), b"recoverable data");
+        }
+    }
+}
+
+#[test]
+fn commands_wait_for_desktop_to_finish_profile_restores() {
+    for marker in ["restore.db", "restore.in-progress.db", "attachments.restore-journal"] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("tasks.db");
+        let id = Store::open(&db).unwrap().add_task("Original task").unwrap().id.to_string();
+        let pending = dir.path().join(marker);
+        if marker.ends_with(".db") {
+            std::fs::copy(&db, &pending).unwrap();
+        } else {
+            std::fs::create_dir(&pending).unwrap();
+        }
+        let before = std::fs::read(&db).unwrap();
+        for args in [&["add", "Would be lost"][..], &["done", id.as_str()][..]] {
+            let out = run_cli(dir.path(), args);
+            assert!(!out.status.success(), "unexpected success for {marker} and {args:?}");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("restore"));
+            assert_eq!(std::fs::read(&db).unwrap(), before);
+            assert!(pending.exists());
+        }
+    }
+}

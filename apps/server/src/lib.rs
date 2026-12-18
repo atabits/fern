@@ -1,6 +1,6 @@
 //! Fern's sync server: it keeps the latest change of every synced row and hands each device the
-//! changes it has not seen. It does not look into the rows; devices decide what they mean (see
-//! `fern_core::sync`).
+//! changes it has not seen. It can replay an unacknowledged task note conflict to the writer.
+//! Devices decrypt and merge rows (see `fern_core::sync`).
 //!
 //! One request does a whole sync, `POST /sync` with a bearer token:
 //!
@@ -105,6 +105,24 @@ impl GcStats {
     }
 }
 
+// Only a task with a potentially recoverable note needs a retry copy. Do not keep
+// plaintext through a change of encryption mode. Encrypted rows stay opaque.
+fn needs_note_replay(previous: &Value, current: &Value) -> bool {
+    let (Some(old), Some(new)) = (previous.as_object(), current.as_object()) else {
+        return false;
+    };
+    let old_encrypted = fern_core::e2ee::is_encrypted_row(old);
+    let new_encrypted = fern_core::e2ee::is_encrypted_row(new);
+    if old_encrypted || new_encrypted {
+        return old_encrypted && new_encrypted;
+    }
+    previous["deleted_at"].is_null()
+        && current["deleted_at"].is_null()
+        && previous["notes"].as_str().is_some_and(|s| !s.trim().is_empty())
+        && current["notes"].as_str().is_some_and(|s| !s.trim().is_empty())
+        && previous["notes"] != current["notes"]
+}
+
 pub struct Server {
     conn: Connection,
     /// Where attached files are kept (`<data>.files`), sent with `PUT /files/<name>`, fetched with
@@ -132,7 +150,7 @@ impl Server {
         self.files.as_deref()
     }
 
-    fn init(conn: Connection, files: Option<std::path::PathBuf>) -> Result<Self> {
+    fn init(mut conn: Connection, files: Option<std::path::PathBuf>) -> Result<Self> {
         conn.busy_timeout(Duration::from_secs(5))?;
         // Fail fast before opening WAL or migrating if the SQLite database file is corrupt.
         let issues: Vec<String> = {
@@ -155,27 +173,32 @@ impl Server {
                  row      TEXT,
                  device   TEXT NOT NULL,
                  file_key TEXT,
+                 pending_task_conflict TEXT,
                  UNIQUE (entity, key)
              );",
         )?;
 
-        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version < 1 {
-            let has_file_key = {
-                let mut stmt = conn.prepare("PRAGMA table_info(changes)")?;
-                let columns: Vec<String> = stmt
-                    .query_map([], |row| row.get::<_, String>(1))?
-                    .collect::<std::result::Result<Vec<_>, _>>()?;
-                columns.iter().any(|column| column == "file_key")
+        let schema = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = schema.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version < 2 {
+            let columns = {
+                let mut stmt = schema.prepare("PRAGMA table_info(changes)")?;
+                stmt.query_map([], |row| row.get::<_, String>(1))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?
             };
-            if !has_file_key {
-                conn.execute_batch("ALTER TABLE changes ADD COLUMN file_key TEXT;")?;
+            if !columns.iter().any(|name| name == "file_key") {
+                schema.execute_batch("ALTER TABLE changes ADD COLUMN file_key TEXT;")?;
             }
-            conn.pragma_update(None, "user_version", 1)?;
+            if !columns.iter().any(|name| name == "pending_task_conflict") {
+                schema.execute_batch("ALTER TABLE changes ADD COLUMN pending_task_conflict TEXT;")?;
+            }
+            schema.pragma_update(None, "user_version", 2)?;
         }
-        conn.execute_batch(
-            "CREATE INDEX IF NOT EXISTS idx_changes_file_gc ON changes(entity, file_key) WHERE row IS NOT NULL;",
+        schema.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_changes_file_gc ON changes(entity, file_key) WHERE row IS NOT NULL;
+             CREATE INDEX IF NOT EXISTS idx_changes_pending ON changes(device, seq) WHERE pending_task_conflict IS NOT NULL;",
         )?;
+        schema.commit()?;
 
         if let Some(dir) = &files {
             std::fs::create_dir_all(dir)?;
@@ -241,15 +264,24 @@ impl Server {
         let mut used_bytes = 256usize;
         let mut superseded: Vec<Value> = Vec::new();
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Only the sender's cursor acknowledges delivery. A disconnected writer
+        // can retry after the transaction commits but before the response arrives.
+        tx.execute(
+            "UPDATE changes SET pending_task_conflict = NULL
+             WHERE device = ?1 AND seq <= ?2 AND pending_task_conflict IS NOT NULL",
+            params![device, since],
+        )?;
         {
             let mut select_existing = tx.prepare_cached(
-                "SELECT seq, at, row, device FROM changes WHERE entity = ?1 AND key = ?2",
+                "SELECT seq, at, row, device, pending_task_conflict FROM changes WHERE entity = ?1 AND key = ?2",
             )?;
             let mut delete_change =
                 tx.prepare_cached("DELETE FROM changes WHERE entity = ?1 AND key = ?2")?;
             let mut insert_change = tx.prepare_cached(
-                "INSERT INTO changes (entity, key, at, row, device, file_key) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO changes (entity, key, at, row, device, file_key, pending_task_conflict)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )?;
+            let mut returned_tasks = HashSet::new();
             for change in incoming {
                 let entity = change["entity"]
                     .as_str()
@@ -273,27 +305,39 @@ impl Server {
                     }
                     _ => return Err(client_err("a change's row must be an object or null")),
                 };
-                let existing: Option<(i64, i64, Option<String>, String)> = select_existing
-                    .query_row(params![entity, key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                type Stored = (i64, i64, Option<String>, String, Option<String>);
+                let existing: Option<Stored> = select_existing
+                    .query_row(params![entity, key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
                     .optional()?;
-                if let Some((stored_seq, stored_at, stored_row, stored_device)) = existing {
+                let mut conflict = None;
+                let mut retry = false;
+                if let Some((stored_seq, stored_at, stored_row, stored_device, unacked)) = existing {
                     if stored_at > at {
                         continue;
                     }
-                    // Protocol v3: if this write overwrites an unseen row from another device,
-                    // return the superseded row so the pushing client can 3-way merge or keep a
-                    // conflict copy in a single round-trip without silent data loss.
-                    if client_proto >= 3 && stored_device != device && stored_seq > since {
-                        let prev_row = match stored_row {
-                            Some(text) => serde_json::from_str(&text)?,
-                            None => Value::Null,
-                        };
-                        let conflict = json!({
-                            "entity": entity,
-                            "key": key,
-                            "at": stored_at,
-                            "row": prev_row,
-                        });
+                    if client_proto >= 3 && stored_seq > since {
+                        // A retry can include more edits and fresh E2EE nonces.
+                        // Match the writer, row and cursor instead of the request bytes.
+                        if stored_device == device {
+                            retry = true;
+                            conflict = unacked.as_deref().map(serde_json::from_str::<Value>).transpose()?;
+                        } else {
+                            let prev_row = match stored_row {
+                                Some(text) => serde_json::from_str(&text)?,
+                                None => Value::Null,
+                            };
+                            conflict = Some(json!({"entity": entity, "key": key, "at": stored_at, "row": prev_row}));
+                        }
+                    }
+                }
+
+                let mut pending = None;
+                if let Some(conflict) = conflict {
+                    // One predecessor at most. Replacing or deleting the row drops its copy.
+                    if entity == "tasks" && needs_note_replay(&conflict["row"], &change["row"]) {
+                        pending = Some(conflict.to_string());
+                    }
+                    if (!retry || pending.is_some()) && (entity != "tasks" || returned_tasks.insert(key)) {
                         if paginated {
                             used_bytes += serde_json::to_vec(&conflict)?.len() + 1;
                             if used_bytes > max_bytes {
@@ -305,7 +349,7 @@ impl Server {
                 }
                 // A new sequence number, so that devices that saw the old change get this one.
                 delete_change.execute(params![entity, key])?;
-                insert_change.execute(params![entity, key, at, row, device, stored_file_key])?;
+                insert_change.execute(params![entity, key, at, row, device, stored_file_key, pending])?;
             }
         }
         // Read inside the same transaction. An unrepresentable first row or

@@ -54,6 +54,10 @@ pub fn color(value: Option<&str>, cx: &App) -> Hsla {
     parse_color(value).unwrap_or(cx.theme().colors().text_muted)
 }
 
+fn project_ring_color(list_color: Option<Hsla>, colors: &theme::ThemeColors) -> Hsla {
+    list_color.unwrap_or(colors.icon_muted)
+}
+
 /// The sidebar entry currently lifted by the pointer during live-sliding drag-and-drop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActiveDragItem {
@@ -532,7 +536,7 @@ pub fn render(
         }
         let highlighted = !muted && highlight_target == Some(&HighlightTarget::List(id));
         let list_color = parse_color(list.color.as_deref());
-        let ring_color = list_color.unwrap_or(colors.accent);
+        let ring_color = project_ring_color(list_color, colors);
         let prog = project_progress.get(&id).copied().unwrap_or_default();
         let display_count = if !muted && collapsed && has_children {
             index.subtree_open_counts.get(&id).copied().unwrap_or(list.open_count)
@@ -1393,4 +1397,24 @@ fn mini_calendar(
         .child(selection.background("mini-day-choice".into(), colors.accent, None, px(13.)))
         .child(body.py_2().px_2().border_t_1().border_color(colors.border))
         .child(tab)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_ring_uses_muted_icon_color_only_when_unset() {
+        for theme in [theme::Theme::light(), theme::Theme::dark()] {
+            let colors = theme.colors();
+            let neutral = project_ring_color(None, colors);
+            assert_eq!(neutral, colors.icon_muted);
+            assert_ne!(neutral, colors.accent);
+
+            for swatch in LIST_COLORS {
+                let color = parse_color(Some(swatch)).unwrap();
+                assert_eq!(project_ring_color(Some(color), colors), color);
+            }
+        }
+    }
 }

@@ -3,8 +3,8 @@
 //! - **Windows**: Named mutex (`Local\FernInstance-...`), window handle file (`instance.hwnd`),
 //!   `pending_link`, and `PostMessageW` activation.
 //! - **Unix (Linux / macOS)**: Unix domain socket (`0o600`) in `$XDG_RUNTIME_DIR` (or `/tmp` /
-//!   `<data_dir>`) forwarding activation, `--quick-add`, `--toggle`, `--focus-mini`, and `fern://`
-//!   deep links to the primary running instance.
+//!   `<data_dir>`) forwarding activation, `--quick-add`, `--toggle`, `--focus-mini`, `--quick-note`,
+//!   `--new-note`, and `fern://` deep links to the primary running instance.
 
 use std::path::Path;
 
@@ -18,6 +18,7 @@ pub enum IpcCommand {
     Toggle,
     FocusMini,
     NewNote,
+    QuickNote,
     Reload,
     DeepLink(String),
 }
@@ -31,6 +32,7 @@ impl IpcCommand {
             Self::Toggle => "toggle\n".to_owned(),
             Self::FocusMini => "focus-mini\n".to_owned(),
             Self::NewNote => "new-note\n".to_owned(),
+            Self::QuickNote => "quick-note\n".to_owned(),
             Self::Reload => "reload\n".to_owned(),
             Self::DeepLink(uri) => {
                 let sanitized: String = uri.chars().filter(|&c| c != '\n' && c != '\r').collect();
@@ -50,6 +52,8 @@ impl IpcCommand {
             Self::FocusMini
         } else if trimmed == "new-note" {
             Self::NewNote
+        } else if trimmed == "quick-note" {
+            Self::QuickNote
         } else if trimmed == "reload" {
             Self::Reload
         } else if let Some(uri) = trimmed.strip_prefix("link ") {
@@ -462,6 +466,7 @@ mod tests {
             IpcCommand::Toggle,
             IpcCommand::FocusMini,
             IpcCommand::NewNote,
+            IpcCommand::QuickNote,
             IpcCommand::Reload,
             IpcCommand::DeepLink("fern://plugin/pomodoro/start?minutes=25".into()),
         ] {
@@ -519,6 +524,7 @@ mod tests {
             IpcCommand::Toggle,
             IpcCommand::FocusMini,
             IpcCommand::NewNote,
+            IpcCommand::QuickNote,
             IpcCommand::Reload,
             IpcCommand::DeepLink("fern://plugin/pomodoro/start?minutes=25".into()),
         ] {
@@ -578,11 +584,13 @@ mod tests {
 
         assert!(acquire(&dir, IpcCommand::QuickAdd).unwrap().is_none());
         assert!(acquire(&dir, IpcCommand::Toggle).unwrap().is_none());
+        assert!(acquire(&dir, IpcCommand::QuickNote).unwrap().is_none());
+        assert!(acquire(&dir, IpcCommand::NewNote).unwrap().is_none());
         assert!(acquire(&dir, IpcCommand::Reload).unwrap().is_none());
         assert!(acquire(&dir, IpcCommand::DeepLink("fern://task/123".into())).unwrap().is_none());
 
         let mut received = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..6 {
             received.push(rx.try_recv().expect("queued command"));
         }
         assert_eq!(
@@ -590,6 +598,8 @@ mod tests {
             vec![
                 IpcCommand::QuickAdd,
                 IpcCommand::Toggle,
+                IpcCommand::QuickNote,
+                IpcCommand::NewNote,
                 IpcCommand::Reload,
                 IpcCommand::DeepLink("fern://task/123".into()),
             ]

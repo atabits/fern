@@ -93,7 +93,7 @@ impl Hotkey {
             Self::ShowHide => "hotkey_show_hide",
             Self::FocusMini => "hotkey_focus_mini",
             Self::PinWindow => "hotkey_pin_window",
-            Self::NewBlankNote => "hotkey_new_blank_note",
+            Self::NewBlankNote => desktop_common::sticky_settings::QUICK_NOTE_HOTKEY,
         }
     }
 
@@ -113,7 +113,7 @@ impl Hotkey {
             Self::ShowHide => strings.global_show_hide,
             Self::FocusMini => strings.global_focus_mini,
             Self::PinWindow => strings.global_pin_window,
-            Self::NewBlankNote => strings.global_new_blank_note,
+            Self::NewBlankNote => strings.global_quick_note,
         }
     }
 }
@@ -388,6 +388,16 @@ pub fn shutdown(cx: &App) {
 
 /// Registers the shortcuts for the main window.
 pub fn init(window: WindowHandle<AppView>, store: Rc<Store>, cx: &mut App) {
+    let tx = install_listener(window, store, cx);
+    let global = cx.global::<GlobalHotkeys>();
+    platform::start(global.shared.clone(), global.stopped_cv.clone(), tx);
+}
+
+fn install_listener(
+    window: WindowHandle<AppView>,
+    store: Rc<Store>,
+    cx: &mut App,
+) -> futures::channel::mpsc::UnboundedSender<Event> {
     let bindings = std::array::from_fn(|i| {
         let hotkey = Hotkey::ALL[i];
         match store.setting(hotkey.setting_key()).ok().flatten() {
@@ -398,18 +408,13 @@ pub fn init(window: WindowHandle<AppView>, store: Rc<Store>, cx: &mut App) {
     });
     let shared = Arc::new(Mutex::new(Shared { bindings, ..Default::default() }));
     let stopped_cv = Arc::new(Condvar::new());
-    cx.set_global(GlobalHotkeys {
-        store,
-        shared: shared.clone(),
-        stopped_cv: stopped_cv.clone(),
-    });
+    cx.set_global(GlobalHotkeys { store, shared, stopped_cv });
     // Debug builds: `FERN_DEV_STATE=quick-add-window` opens Quick Add, as its shortcut would.
     if desktop_common::dev_state_value().is_some_and(|state| state.contains("quick-add-window")) {
         cx.defer(move |cx| crate::quick_add_window::open(window, cx));
     }
 
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
-    platform::start(shared, stopped_cv, tx);
     cx.spawn(async move |cx| {
         while let Some(event) = rx.next().await {
             let handled = match event {
@@ -446,7 +451,7 @@ pub fn init(window: WindowHandle<AppView>, store: Rc<Store>, cx: &mut App) {
                 Event::Pressed(Hotkey::NewBlankNote) => {
                     cx.update(|cx| {
                         if let Some(store) = cx.try_global::<GlobalHotkeys>().map(|g| g.store.clone()) {
-                            crate::sticky_note::open_blank_note(store, cx);
+                            crate::sticky_note::open_quick_note(store, cx);
                         }
                     });
                     Ok(())
@@ -462,11 +467,82 @@ pub fn init(window: WindowHandle<AppView>, store: Rc<Store>, cx: &mut App) {
         }
     })
     .detach();
+    tx
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    #[cfg(all(debug_assertions, any(windows, unix)))]
+    fn quick_note_shortcut_switch_changes_the_live_hotkey_but_not_explicit_new(cx: &mut gpui::TestAppContext) {
+        use crate::settings_window::{self, Page};
+        use desktop_common::sticky_settings::StickySettings;
+        use gpui::{Modifiers, VisualContext as _, VisualTestContext, px, size};
+
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        store.set_setting("hotkey_new_blank_note", "ctrl-alt-n").unwrap();
+        store.set_setting("sticky_settings", r#"{"color":3,"font":2}"#).unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            crate::keymap::load_default(&assets::Assets, cx).unwrap();
+            cx.set_global(crate::i18n::CurrentLocale(crate::i18n::Locale::Ru));
+        });
+        let (_, main) = cx.add_window_view(|window, cx| AppView::new(store.clone(), false, window, cx));
+        let handle = main.window_handle().downcast::<AppView>().unwrap();
+        // Inject at the platform boundary. The real event loop, Settings bridge and note windows run.
+        let tx = main.update(|_, cx| install_listener(handle, store.clone(), cx));
+        let settings = main.update(|window, cx| {
+            settings_window::open(store.clone(), None, Some(Page::Shortcuts), Rc::new(|_| {}), window, cx).unwrap()
+        });
+        let mut settings = VisualTestContext::from_window(settings.into(), cx);
+        settings.simulate_resize(size(px(840.), px(1400.)));
+        let held = cx.update(|cx| bindings(cx)[Hotkey::NewBlankNote.index()].1.as_ref().unwrap().to_setting());
+        assert_eq!(held, "ctrl-alt-n");
+        let binding = settings.debug_bounds("global-shortcut-4").unwrap();
+        let switch = settings.debug_bounds("resume-last-quick-note").unwrap();
+        assert!(switch.top() >= binding.bottom());
+        let press = |cx: &mut gpui::TestAppContext| {
+            tx.unbounded_send(Event::Pressed(Hotkey::NewBlankNote)).unwrap();
+            cx.run_until_parked();
+            store.tasks().unwrap().len()
+        };
+        let active = |cx: &gpui::TestAppContext| cx.update(|cx| cx.active_window().unwrap());
+        assert_eq!(press(cx), 1);
+        let first = active(cx);
+        assert_eq!(press(cx), 2);
+        let second = active(cx);
+        assert_ne!(first, second);
+        settings.simulate_click(switch.center(), Modifiers::default());
+        let saved = StickySettings::load(&store);
+        assert!(saved.resume_last_quick_note);
+        assert_eq!((saved.color, saved.font), (3, 2));
+        let windows = cx.windows().len();
+        assert_eq!(press(cx), 2);
+        assert_eq!(cx.windows().len(), windows);
+        assert_eq!(active(cx), second);
+
+        let invoke = |arg, cx: &mut gpui::TestAppContext| {
+            let cmd = crate::parse_cli_args([arg]).ipc_command();
+            let forwarded = crate::single_instance::IpcCommand::decode(&cmd.encode());
+            crate::handle_ipc_command(forwarded, handle, &mut cx.to_async());
+            cx.run_until_parked();
+            active(cx)
+        };
+        assert_eq!(invoke("--quick-note", cx), second);
+        let third = invoke("--new-note", cx);
+        assert_ne!(third, second);
+        assert_eq!(invoke("--quick-note", cx), third);
+        assert_eq!(press(cx), 3);
+        assert_eq!(active(cx), third);
+        settings.simulate_click(switch.center(), Modifiers::default());
+        assert!(!StickySettings::load(&store).resume_last_quick_note);
+        assert_eq!(press(cx), 4);
+        invoke("--quick-note", cx);
+        assert_eq!(store.tasks().unwrap().len(), 5);
+        assert_eq!(store.setting("hotkey_new_blank_note").unwrap().as_deref(), Some("ctrl-alt-n"));
+    }
 
     #[test]
     fn hotkey_ids_roundtrip_and_reject_out_of_bounds() {

@@ -3,6 +3,9 @@ use fern_core::Store;
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 
+/// Stable key for the existing binding in Settings → Shortcuts.
+pub const QUICK_NOTE_HOTKEY: &str = "hotkey_new_blank_note";
+
 pub const PALETTE: [(u32, u32); 12] = [
     (0xfff2aa, 0xffed92), (0xffd4c4, 0xffcebe), (0xffadad, 0xffa5a5),
     (0xcaf1ff, 0xbeedff), (0xc4d4ff, 0xbbceff), (0xd4c9fc, 0xd0c3ff),
@@ -18,12 +21,22 @@ pub struct StickySettings {
     pub font: usize,
     pub pin_default: bool,
     pub hide_from_taskbar: bool,
+    pub resume_last_quick_note: bool,
 }
 
 impl Global for StickySettings {}
 
 impl Default for StickySettings {
-    fn default() -> Self { Self { color: 0, opacity: 100, font: 1, pin_default: false, hide_from_taskbar: false } }
+    fn default() -> Self {
+        Self {
+            color: 0,
+            opacity: 100,
+            font: 1,
+            pin_default: false,
+            hide_from_taskbar: false,
+            resume_last_quick_note: false,
+        }
+    }
 }
 
 impl StickySettings {
@@ -57,10 +70,28 @@ impl StickySettings {
 mod tests {
     use super::*;
     #[test]
+    fn old_settings_keep_new_note_behavior_and_the_existing_binding() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(!StickySettings::load(&store).resume_last_quick_note);
+        store.set_setting(QUICK_NOTE_HOTKEY, "ctrl-alt-n").unwrap();
+        store.set_setting("sticky_settings",
+            r#"{"color":4,"opacity":60,"font":2,"pin_default":true,"hide_from_taskbar":true}"#,
+        ).unwrap();
+        let mut settings = StickySettings::load(&store);
+        assert!(!settings.resume_last_quick_note);
+        assert_eq!((settings.color, settings.opacity, settings.font), (4, 60, 2));
+        assert!(settings.pin_default && settings.hide_from_taskbar);
+        settings.resume_last_quick_note = true;
+        settings.save(&store).unwrap();
+        assert_eq!(StickySettings::load(&store), settings);
+        assert_eq!(store.setting(QUICK_NOTE_HOTKEY).unwrap().as_deref(), Some("ctrl-alt-n"));
+    }
+
+    #[test]
     fn persistence_and_invalid_preferences() {
         let store = Store::open_in_memory().unwrap();
         assert_eq!(StickySettings::load(&store), StickySettings::default());
-        let saved = StickySettings { color: 10, opacity: 60, font: 3, pin_default: true, hide_from_taskbar: true };
+        let saved = StickySettings { color: 10, opacity: 60, font: 3, pin_default: true, hide_from_taskbar: true, ..Default::default() };
         saved.save(&store).unwrap();
         assert_eq!(StickySettings::load(&store), saved);
         store.set_setting("sticky_settings", r#"{"color":99,"opacity":0,"font":99,"pin_default":true}"#).unwrap();

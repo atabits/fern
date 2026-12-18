@@ -480,6 +480,18 @@ impl TaskDetail {
         window.focus(&self.title.focus_handle(cx), cx);
     }
 
+    /// Keep a live selection intact. A reopened note continues at the end of its text.
+    pub fn resume_editing(&self, window: &mut Window, cx: &mut App) {
+        if self.has_focused_input(window, cx) || self.is_read_only() {
+            return;
+        }
+        if self.title.read(cx).text().is_empty() && self.notes.read(cx).text().is_empty() {
+            self.focus_title(window, cx);
+        } else {
+            window.focus(&self.notes.focus_handle(cx), cx);
+        }
+    }
+
     pub fn set_lists(&mut self, lists: Vec<List>) {
         self.session.lists = lists;
     }

@@ -771,3 +771,154 @@ fn open_blank_note_creates_note_and_focuses_title(cx: &mut TestAppContext) {
         );
     });
 }
+
+fn quick_note_store(cx: &mut TestAppContext) -> Rc<Store> {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    StickySettings { resume_last_quick_note: true, ..Default::default() }.save(&store).unwrap();
+    cx.update(theme::init);
+    store
+}
+
+#[gpui::test]
+fn quick_note_reuses_the_live_editor_after_a_move_and_ignores_other_notes(cx: &mut TestAppContext) {
+    let store = quick_note_store(cx);
+    let (id, handle) = cx.update(|cx| {
+        let id = open_quick_note(store.clone(), cx).unwrap();
+        (id, cx.global::<OpenNotes>().0[0])
+    });
+    let mut editor = gpui::VisualTestContext::from_window(handle.into(), cx);
+    editor.simulate_input("First");
+    cx.update(|cx| {
+        let version = DataVersion::snapshot(cx);
+        for _ in 0..5 {
+            assert_eq!(open_quick_note(store.clone(), cx), Some(id));
+        }
+        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(DataVersion::snapshot(cx), version);
+    });
+    editor.simulate_input(" entry");
+    editor.executor().advance_clock(std::time::Duration::from_millis(260));
+    editor.run_until_parked();
+    assert_eq!(store.task(id).unwrap().unwrap().title, "First entry");
+
+    let list = store.create_list("Work").unwrap();
+    store.set_list(id, Some(list.id)).unwrap();
+    let other = store.create_task(fern_core::TaskDraft {
+        kind: fern_core::Kind::Note,
+        ..Default::default()
+    }, true).unwrap();
+    cx.update(|cx| {
+        handle.update(cx, |note, window, cx| note.toggle_compact(window, cx)).unwrap();
+        open(store.clone(), other.id, cx);
+        let other_window = cx.global::<OpenNotes>().0[1];
+        other_window.update(cx, |_, window, _| window.activate_window()).unwrap();
+        store.set_notes(other.id, "More recently edited").unwrap();
+        assert_eq!(cx.active_window(), Some(other_window.into()));
+        assert_eq!(open_quick_note(store.clone(), cx), Some(id));
+        assert_eq!(cx.active_window(), Some(handle.into()));
+        assert!(!handle.read(cx).unwrap().compact);
+        assert_eq!(cx.windows().len(), 2);
+        assert_eq!(store.tasks().unwrap().len(), 2);
+        assert_eq!(store.task(id).unwrap().unwrap().list_id, Some(list.id));
+    });
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn quick_note_plus_always_creates_and_selects_a_new_note(cx: &mut TestAppContext) {
+    let store = quick_note_store(cx);
+    let first = cx.update(|cx| open_quick_note(store.clone(), cx).unwrap());
+    let handle = cx.update(|cx| cx.global::<OpenNotes>().0[0]);
+    let mut editor = gpui::VisualTestContext::from_window(handle.into(), cx);
+    editor.simulate_resize(size(px(MIN_WIDTH), px(HEIGHT)));
+    editor.simulate_input("Keep this text");
+    let button = editor.debug_bounds("sticky-new-note").unwrap();
+    assert!(button.right() <= editor.debug_bounds("sticky-title-bar").unwrap().left());
+    editor.simulate_click(button.center(), Modifiers::default());
+    editor.executor().advance_clock(std::time::Duration::from_millis(260));
+    cx.run_until_parked();
+    assert_eq!(store.task(first).unwrap().unwrap().title, "Keep this text");
+    let second = last_quick_note(&store).unwrap().unwrap();
+    assert_ne!(first, second.id);
+    assert!(second.title.is_empty() && second.notes.is_empty());
+    cx.update(|cx| {
+        assert_eq!(open_quick_note(store.clone(), cx), Some(second.id));
+        assert_eq!(cx.windows().len(), 2);
+    });
+    assert_eq!(store.tasks().unwrap().len(), 2);
+}
+
+#[gpui::test]
+fn quick_note_survives_close_and_restart_with_or_without_a_restored_window(cx: &mut TestAppContext) {
+    let store = quick_note_store(cx);
+    let id = cx.update(|cx| {
+        let id = open_quick_note(store.clone(), cx).unwrap();
+        store.set_title(id, "Shopping").unwrap();
+        store.set_notes(id, "Milk").unwrap();
+        let handle = cx.global::<OpenNotes>().0[0];
+        handle.update(cx, |note, window, cx| note.close_and_forget(window, cx)).unwrap();
+        assert!(cx.windows().is_empty());
+        id
+    });
+    let reopened = Rc::new(Store::open_from_bytes(&store.to_bytes().unwrap()).unwrap());
+    let next = cx.new_app();
+    let handle = next.update(|cx| {
+        theme::init(cx);
+        restore(reopened.clone(), cx);
+        assert!(cx.windows().is_empty());
+        assert_eq!(open_quick_note(reopened.clone(), cx), Some(id));
+        cx.global::<OpenNotes>().0[0]
+    });
+    let mut editor = gpui::VisualTestContext::from_window(handle.into(), &next);
+    editor.simulate_input(" and eggs");
+    editor.executor().advance_clock(std::time::Duration::from_millis(260));
+    editor.run_until_parked();
+    assert_eq!(reopened.task(id).unwrap().unwrap().notes, "Milk and eggs");
+    let snapshot = reopened.to_bytes().unwrap();
+    next.quit();
+
+    let restored = Rc::new(Store::open_from_bytes(&snapshot).unwrap());
+    let final_app = cx.new_app();
+    final_app.update(|cx| {
+        theme::init(cx);
+        restore(restored.clone(), cx);
+        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(open_quick_note(restored.clone(), cx), Some(id));
+        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(restored.tasks().unwrap().len(), 1);
+    });
+    final_app.quit();
+}
+
+#[gpui::test]
+fn quick_note_replaces_unavailable_targets_once(cx: &mut TestAppContext) {
+    let store = quick_note_store(cx);
+    let press = || cx.update(|cx| open_quick_note(store.clone(), cx).unwrap());
+    let replace = |old| {
+        let id = press();
+        assert_ne!(old, id);
+        assert_eq!(press(), id);
+        assert!(!store.is_task_read_only(id).unwrap());
+        id
+    };
+    let first = press();
+    store.delete_task(first).unwrap();
+    let second = replace(first);
+    assert!(store.task(first).unwrap().unwrap().is_deleted());
+    store.delete_task(second).unwrap();
+    store.purge_task(second).unwrap();
+    let third = replace(second);
+    assert!(store.task(second).unwrap().is_none());
+    store.set_kind(third, fern_core::Kind::Task).unwrap();
+    let fourth = replace(third);
+    let parent = store.create_list("Parent").unwrap();
+    let child = store.create_list("Child").unwrap();
+    store.set_list_parent(child.id, Some(parent.id)).unwrap();
+    store.set_list(fourth, Some(child.id)).unwrap();
+    store.set_setting("default_list", &child.id.to_string()).unwrap();
+    store.set_list_archived(parent.id, true).unwrap();
+    let fifth = replace(fourth);
+    assert!(store.task(fifth).unwrap().unwrap().list_id.is_none());
+    store.set_setting(LAST_QUICK_NOTE, "invalid").unwrap();
+    replace(fifth);
+}

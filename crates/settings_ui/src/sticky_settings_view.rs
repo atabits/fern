@@ -167,6 +167,52 @@ impl SettingsWindow {
             .into_any_element()
     }
 
+    /// Displayed immediately below the global Quick Note binding, even on Wayland.
+    pub(super) fn quick_note_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let label = i18n::t(cx).resume_last_quick_note;
+        let enabled = StickySettings::current(&self.store, cx).resume_last_quick_note;
+        let colors = cx.theme().colors();
+        let toggle = |this: &mut Self, cx: &mut Context<Self>| {
+            this.update_sticky(cx, |s| s.resume_last_quick_note = !s.resume_last_quick_note);
+        };
+        v_flex()
+            .child(
+                h_flex()
+                    .id("resume-last-quick-note")
+                    .debug_selector(|| "resume-last-quick-note".to_owned())
+                    .tab_index(0)
+                    .role(gpui::Role::Switch)
+                    .aria_label(label)
+                    .aria_toggled(enabled.into())
+                    .min_h(px(super::ROW_HEIGHT))
+                    .px_4()
+                    .py_1()
+                    .gap_2()
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(colors.ghost_element_hover))
+                    .focus_visible(|s| s.border_color(colors.accent))
+                    .child(div().flex_1().min_w_0().text_size(px(14.)).child(label))
+                    .child(Switch::new().toggle_state(enabled))
+                    .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                        if event.keystroke.modifiers == gpui::Modifiers::default()
+                            && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                        {
+                            cx.stop_propagation();
+                            if !event.is_held {
+                                toggle(this, cx);
+                            }
+                        }
+                    })),
+            )
+            .children(self.themes.sticky_error.clone().map(|message| {
+                div().px_4().child(Label::new(message).color(Color::Error))
+            }))
+    }
+
     fn update_sticky(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut StickySettings)) {
         let mut settings = StickySettings::current(&self.store, cx);
         change(&mut settings);

@@ -28,7 +28,8 @@ Fern compiles natively against Wayland and X11 using **GPUI** (`wgpu`/Vulkan + O
     - `fern --quick-add` — open Quick Add anywhere
     - `fern --toggle` — show/hide the main window
     - `fern --focus-mini` — toggle the floating Focus Mini timer
-    - `fern --new-note` — create and open a focused blank Sticky Note
+    - `fern --quick-note` — use the Quick Note shortcut. Enable **Resume the last quick note** in **Settings → Shortcuts → Global Actions** to continue the same note.
+    - `fern --new-note` — always start a new quick note, just like **+** in the sticky note’s title bar. Existing bindings keep this behavior.
   - Bind those commands in **GNOME Settings → Keyboard → Custom Shortcuts**, **KDE System Settings → Shortcuts → Add Command**, or `~/.config/hypr/hyprland.conf` (`bind = SUPER ALT, T, exec, fern --quick-add`).
 - **System Tray & Notifications:**
   - Uses `org.kde.StatusNotifierWatcher` (`ksni`) for native panel icons and `org.freedesktop.Notifications` with `desktop-entry=fern-tasks` (or `$FLATPAK_ID` in Flatpak). On GNOME Shell, enable the standard *AppIndicator and KStatusNotifierItem Support* extension if you want minimize-to-tray.

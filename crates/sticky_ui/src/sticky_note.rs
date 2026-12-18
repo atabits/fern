@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use fern_core::{Id, Store};
+use fern_core::{Id, Store, Task};
 use gpui::{App, Bounds, Entity, FocusHandle, FontWeight, Global, MouseButton, Pixels, TitlebarOptions, WindowBounds, WindowControlArea, WindowDecorations, WindowHandle, WindowKind, WindowOptions, point, size};
 use ui::prelude::*;
 
@@ -27,10 +27,21 @@ mod taskbar;
 struct OpenNotes(Vec<WindowHandle<StickyNote>>);
 impl Global for OpenNotes {}
 
+// Independent of which task was last edited or which window was last moved.
+const LAST_QUICK_NOTE: &str = "local_last_quick_note";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenMode {
+    Restore,
+    Show,
+    Create,
+    Resume,
+}
+
 pub fn restore(store: Rc<Store>, cx: &mut App) {
     for note in sticky_windows::load(&store).into_iter().filter(|n| n.open) {
-        if store.task(note.task).ok().flatten().is_some_and(|task| !task.is_deleted()) {
-            open_note(store.clone(), note.task, false, false, cx);
+        if let Some(task) = store.task(note.task).ok().flatten().filter(|task| !task.is_deleted()) {
+            open_note(store.clone(), &task, OpenMode::Restore, cx);
         } else if let Err(err) = sticky_windows::close(&store, note.task) {
             desktop_common::logging::log_error(
                 "sticky_ui",
@@ -63,7 +74,7 @@ fn has_open_note(id: Id, cx: &App) -> bool {
     })
 }
 
-fn activate_existing(id: Id, cx: &mut App) -> bool {
+fn activate_existing(id: Id, mode: OpenMode, cx: &mut App) -> bool {
     let handles = cx.default_global::<OpenNotes>().0.clone();
     handles.into_iter().any(|handle| {
         handle.update(cx, |note, window, cx| {
@@ -82,6 +93,9 @@ fn activate_existing(id: Id, cx: &mut App) -> bool {
                 }
                 #[cfg(not(windows))]
                 window.activate_window();
+                if mode == OpenMode::Resume {
+                    note.resume_editing(window, cx);
+                }
             }
             matches
         }).unwrap_or(false)
@@ -91,45 +105,81 @@ fn activate_existing(id: Id, cx: &mut App) -> bool {
 /// Opens a task as a sticky note: a window of its own, drawn by the app as the main one, which
 /// its pin keeps over the others.
 pub fn open(store: Rc<Store>, id: Id, cx: &mut App) {
-    open_note(store, id, true, false, cx);
+    if let Some(task) = store.task(id).ok().flatten().filter(|task| !task.is_deleted()) {
+        open_note(store, &task, OpenMode::Show, cx);
+    }
+}
+
+/// The global shortcut and its compositor equivalent share one preference.
+pub fn open_quick_note(store: Rc<Store>, cx: &mut App) -> Option<Id> {
+    if StickySettings::current(&store, cx).resume_last_quick_note {
+        match last_quick_note(&store) {
+            Ok(Some(task)) => return open_note(store, &task, OpenMode::Resume, cx),
+            Ok(None) => {}
+            Err(err) => {
+                // A transient read failure must not replace the user's saved target.
+                desktop_common::logging::log_error("sticky_ui", format!("failed to read quick note: {err:#}"));
+                return None;
+            }
+        }
+    }
+    open_blank_note(store, cx)
+}
+
+fn last_quick_note(store: &Store) -> anyhow::Result<Option<Task>> {
+    let Some(id) = store.setting(LAST_QUICK_NOTE)?.and_then(|s| s.parse().ok()) else {
+        return Ok(None);
+    };
+    let Some(task) = store.task(id)?.filter(|task| task.kind == fern_core::Kind::Note && !task.is_deleted()) else {
+        return Ok(None);
+    };
+    if let Some(list) = task.list_id
+        && store.list_name_and_archived(list)?.is_none_or(|(_, archived)| archived)
+    {
+        return Ok(None);
+    }
+    Ok(Some(task))
 }
 
 /// Creates a new blank note in the store and immediately opens it as a focused sticky note window.
 pub fn open_blank_note(store: Rc<Store>, cx: &mut App) -> Option<Id> {
     let prefs = store.preferences().unwrap_or_default();
-    let lists = store.lists().unwrap_or_default();
-    let list_id = prefs
-        .default_list
-        .filter(|id| lists.iter().any(|list| list.id == *id && !list.archived));
+    let list_id = prefs.default_list.filter(|id| {
+        store.list_name_and_archived(*id).ok().flatten().is_some_and(|(_, archived)| !archived)
+    });
     let draft = fern_core::TaskDraft {
         kind: fern_core::Kind::Note,
         list_id,
         ..Default::default()
     };
-    let task = match store.create_task(draft, !prefs.task_defaults.add_to_bottom) {
+    // Commit the note and its local pointer together, including explicit + and --new-note.
+    let task = match store.create_task_with_setup(draft, !prefs.task_defaults.add_to_bottom, |store, id| {
+        store.set_setting(LAST_QUICK_NOTE, &id.to_string())
+    }) {
         Ok(task) => task,
         Err(err) => {
             desktop_common::logging::log_error("sticky_ui", format!("failed to create blank note: {err:#}"));
             return None;
         }
     };
-    open_note(store, task.id, true, true, cx);
-    Some(task.id)
+    open_note(store, &task, OpenMode::Create, cx)
 }
 
-fn open_note(store: Rc<Store>, id: Id, activate: bool, focus_title: bool, cx: &mut App) {
-    let Some(task) = store.task(id).ok().flatten().filter(|task| !task.is_deleted()) else { return };
-    if activate {
-        if activate_existing(id, cx) {
-            return;
-        }
-    } else if has_open_note(id, cx) {
-        return;
+fn open_note(store: Rc<Store>, task: &Task, mode: OpenMode, cx: &mut App) -> Option<Id> {
+    let id = task.id;
+    let activate = mode != OpenMode::Restore;
+    if (mode == OpenMode::Restore && has_open_note(id, cx))
+        || (matches!(mode, OpenMode::Show | OpenMode::Resume) && activate_existing(id, mode, cx))
+    {
+        return Some(id);
     }
     let settings = StickySettings::current(&store, cx);
-    let note = sticky_windows::load(&store).into_iter().find(|n| n.task == id).unwrap_or_else(|| {
+    let mut note = sticky_windows::load(&store).into_iter().find(|n| n.task == id).unwrap_or_else(|| {
         NoteWindow::capture(id, settings.pin_default, Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx))
     });
+    if mode == OpenMode::Resume {
+        note.compact = false;
+    }
     let bounds = note.bounds(cx);
     // GPUI normally shows the HWND before it builds the view. Install the
     // saved taskbar policy first, then let GPUI show it at its initial placement.
@@ -149,7 +199,7 @@ fn open_note(store: Rc<Store>, id: Id, activate: bool, focus_title: bool, cx: &m
         #[cfg(windows)]
         let scale = window.scale_factor();
         let initial_bounds = if show { window.window_bounds().get_bounds() } else { bounds };
-        let view = cx.new(|cx| StickyNote::new(store, note, initial_bounds, settings, focus_title, window, cx));
+        let view = cx.new(|cx| StickyNote::new(store, note, initial_bounds, settings, mode == OpenMode::Create, window, cx));
         if !show {
             if activate {
                 window.activate_window();
@@ -163,17 +213,23 @@ fn open_note(store: Rc<Store>, id: Id, activate: bool, focus_title: bool, cx: &m
         view
     }) {
         Ok(handle) => {
-            if activate && focus_title {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
+            if matches!(mode, OpenMode::Create | OpenMode::Resume) {
+                let _ = handle.update(cx, |note, window, cx| {
+                    window.activate_window();
+                    if mode == OpenMode::Resume {
+                        note.resume_editing(window, cx);
+                    }
+                });
             }
             let live = cx.default_global::<OpenNotes>().0.clone().into_iter().filter(|h| h.read(cx).is_ok()).collect();
             cx.default_global::<OpenNotes>().0 = live;
             cx.default_global::<OpenNotes>().0.push(handle);
+            Some(id)
         }
-        Err(err) => desktop_common::logging::log_error(
-            "sticky_ui",
-            format!("failed to open the sticky note: {err:#}"),
-        ),
+        Err(err) => {
+            desktop_common::logging::log_error("sticky_ui", format!("failed to open the sticky note: {err:#}"));
+            None
+        }
     }
 }
 
@@ -339,6 +395,13 @@ impl StickyNote {
         window.remove_window();
     }
 
+    fn resume_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.compact {
+            self.toggle_compact(window, cx);
+        }
+        self.detail.update(cx, |detail, cx| detail.resume_editing(window, cx));
+    }
+
     fn toggle_compact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.compact = !self.compact;
         self.should_move = false;
@@ -481,7 +544,7 @@ impl StickyNote {
     }
 
     fn navigate(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
-        if self.detail.read(cx).task_id() == Some(id) || activate_existing(id, cx) {
+        if self.detail.read(cx).task_id() == Some(id) || activate_existing(id, OpenMode::Show, cx) {
             return;
         }
         self.show(id, window, cx);
@@ -620,6 +683,21 @@ impl Render for StickyNote {
                     .h_full()
                     .pr(px(5.))
                     .when(!self.compact, |bar| bar.h(px(20.)).bg(titlebar))
+                    .child(
+                        div().flex_none().ml(px(5.)).debug_selector(|| "sticky-new-note".into()).child(
+                            IconButton::new("sticky-new", IconName::Plus)
+                                .size(px(20.)).icon_size(IconSize::Small).icon_color(Color::Custom(foreground))
+                                .hover_color(foreground.opacity(0.12))
+                                .tooltip(popup::tooltip(strings.global_new_blank_note))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.dismiss_transients(window, cx);
+                                    let store = this.store.clone();
+                                    cx.defer(move |cx| {
+                                        open_blank_note(store, cx);
+                                    });
+                                })),
+                        ),
+                    )
                     .child(
                         // As the title bar: Windows moves the window from the tagged area, the
                         // others once the pressed mouse moves. The close button stays out of it.

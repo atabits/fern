@@ -663,13 +663,17 @@ impl SettingsWindow {
                     cx,
                 );
 
-                h_flex()
+                let row = h_flex()
                     .h(px(ROW_HEIGHT))
                     .px_4()
                     .gap_3()
                     .child(div().flex_1().min_w_0().child(Label::new(entry.label).truncate()))
-                    .child(pill)
-                    .into_any_element()
+                    .child(pill);
+                if entry.id == desktop_common::sticky_settings::QUICK_NOTE_HOTKEY {
+                    v_flex().child(row).child(self.quick_note_switch(cx)).into_any_element()
+                } else {
+                    row.into_any_element()
+                }
             })
             .collect()
     }

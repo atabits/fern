@@ -261,6 +261,8 @@ Use <kbd>Ctrl</kbd> on Windows and Linux or <kbd>⌘</kbd> on macOS. Press <kbd>
 
 Keep a color-coded **Sticky Note** on top of other windows, capture a task with **Quick Add** or check the running timer from the tray.
 
+Set a **Quick Note** shortcut in **Settings → Shortcuts → Global Actions**. Each press creates a new note by default. Turn on **Resume the last quick note** to return to the same note, even after restarting Fern. Click **+** in a sticky note’s title bar to start a new quick note.
+
 <details>
 <summary><strong>Wayland shortcuts</strong></summary>
 
@@ -271,7 +273,8 @@ Bind these commands in your desktop environment or compositor. They forward to t
 | `fern --quick-add` | Open Quick Add |
 | `fern --toggle` | Show or hide Fern |
 | `fern --focus-mini` | Toggle the floating timer |
-| `fern --new-note` | Create a sticky note |
+| `fern --quick-note` | Use the Quick Note shortcut and its resume setting |
+| `fern --new-note` | Always create a new quick note |
 
 </details>
 

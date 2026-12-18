@@ -655,6 +655,8 @@ pub struct Strings {
     pub global_show_hide: &'static str,
     pub global_focus_mini: &'static str,
     pub global_pin_window: &'static str,
+    pub global_quick_note: &'static str,
+    pub resume_last_quick_note: &'static str,
     pub global_new_blank_note: &'static str,
     pub press_shortcut: &'static str,
     pub shortcut_off: &'static str,

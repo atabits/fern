@@ -72,6 +72,7 @@ struct CliOptions {
     toggle: bool,
     focus_mini: bool,
     new_note: bool,
+    quick_note: bool,
     deep_link: Option<fern_core::link::DeepLink>,
     deep_link_raw: Option<String>,
 }
@@ -89,6 +90,8 @@ impl CliOptions {
             single_instance::IpcCommand::FocusMini
         } else if self.new_note {
             single_instance::IpcCommand::NewNote
+        } else if self.quick_note {
+            single_instance::IpcCommand::QuickNote
         } else {
             single_instance::IpcCommand::Activate
         }
@@ -111,6 +114,7 @@ where
             "--toggle" => out.toggle = true,
             "--focus-mini" => out.focus_mini = true,
             "--new-note" => out.new_note = true,
+            "--quick-note" => out.quick_note = true,
             _ if out.deep_link.is_none() => {
                 if let Some(link) = fern_core::link::parse_deep_link(s) {
                     out.deep_link = Some(link);
@@ -132,12 +136,13 @@ fn print_help() {
          \x20   --quick-add     Open the Quick Add popup (forwards to running instance)\n\
          \x20   --toggle        Show or hide the main Fern window (forwards to running instance)\n\
          \x20   --focus-mini    Toggle the floating Focus timer mini window\n\
-         \x20   --new-note      Create and open a blank note as a Sticky Note\n\
+         \x20   --quick-note    Run the Quick Note shortcut (uses the resume setting)\n\
+         \x20   --new-note      Always create and open a blank Sticky Note\n\
          \x20   --safe-mode     Start with plugins disabled\n\
          \x20   -V, --version   Print version information and exit\n\
          \x20   -h, --help      Print this help message and exit\n\n\
          WAYLAND SHORTCUTS:\n\
-         \x20   Bind compositor shortcuts directly to `fern --quick-add`, `fern --toggle`, or `fern --focus-mini`.",
+         \x20   Bind compositor shortcuts directly to `fern --quick-add`, `fern --toggle`, `fern --focus-mini`, or `fern --quick-note`.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -399,6 +404,8 @@ fn main() -> Result<()> {
         }
         if cli.new_note {
             sticky_note::open_blank_note(store_for_cli, cx);
+        } else if cli.quick_note {
+            sticky_note::open_quick_note(store_for_cli, cx);
         }
         cx.activate(true);
     });
@@ -439,10 +446,14 @@ pub(crate) fn handle_ipc_command(
         single_instance::IpcCommand::FocusMini => {
             let _ = main_window.update(cx, |view, _, cx| view.toggle_focus_mini(cx));
         }
-        single_instance::IpcCommand::NewNote => {
+        single_instance::IpcCommand::NewNote | single_instance::IpcCommand::QuickNote => {
             if let Ok(store) = main_window.read_with(cx, |view, _| view.store.clone()) {
                 cx.update(|cx| {
-                    sticky_note::open_blank_note(store, cx);
+                    if cmd == single_instance::IpcCommand::NewNote {
+                        sticky_note::open_blank_note(store, cx);
+                    } else {
+                        sticky_note::open_quick_note(store, cx);
+                    }
                 });
             }
         }
@@ -496,6 +507,15 @@ mod tests {
         assert!(flags.new_note);
         assert!(flags.show_version);
         assert!(flags.show_help);
+    }
+
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn quick_note_and_explicit_new_note_forward_distinct_commands() {
+        use super::single_instance::IpcCommand;
+        assert_eq!(parse_cli_args(["--quick-note"]).ipc_command(), IpcCommand::QuickNote);
+        assert_eq!(parse_cli_args(["--new-note"]).ipc_command(), IpcCommand::NewNote);
+        assert_eq!(parse_cli_args(["--quick-note", "--new-note"]).ipc_command(), IpcCommand::NewNote);
     }
 
     #[test]

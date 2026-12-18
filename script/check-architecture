@@ -8,7 +8,7 @@ import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-HEADLESS = {"fern_core", "fern_cli", "fern_server", "plugins"}
+HEADLESS = {"fern_core", "fern_cli", "fern_cli_install", "fern_server", "plugins"}
 # task_ui supplies shared controls. The Tasks screen embeds the Summary view.
 FEATURE_EDGES = {("todo_ui", "summary_ui")}
 

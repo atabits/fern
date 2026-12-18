@@ -19,6 +19,7 @@ anyhow.workspace = true
 chrono.workspace = true
 dirs.workspace = true
 fern_core.workspace = true
+fern_cli_install = { workspace = true, features = ["profile"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -27,5 +28,9 @@ uuid.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
 [dev-dependencies]
+fern_cli_install = { workspace = true, features = ["manager"] }
 tempfile.workspace = true

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/assets",
     "crates/calendar_ui",
+    "crates/cli_install",
     "crates/core",
     "crates/countdown_ui",
     "crates/desktop_common",
@@ -50,6 +51,7 @@ countdown_ui = { path = "crates/countdown_ui" }
 desktop_common = { path = "crates/desktop_common" }
 desktop_sync = { path = "crates/desktop_sync" }
 fern_cli = { path = "apps/cli" }
+fern_cli_install = { path = "crates/cli_install" }
 fern_core = { path = "crates/core" }
 fern_i18n = { path = "crates/i18n" }
 fern_server = { path = "apps/server" }
@@ -179,6 +181,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_Input_Pointer",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
+    "Win32_System_Environment",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

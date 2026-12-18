@@ -1755,12 +1755,27 @@ dependencies = [
  "anyhow",
  "chrono",
  "dirs",
+ "fern_cli_install",
  "fern_core",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "uuid",
+ "windows 0.62.2",
+ "winresource",
+]
+
+[[package]]
+name = "fern_cli_install"
+version = "0.4.2"
+dependencies = [
+ "anyhow",
+ "dirs",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "windows 0.62.2",
 ]
 
@@ -1806,6 +1821,7 @@ dependencies = [
  "desktop_common",
  "desktop_sync",
  "dispatch2",
+ "fern_cli_install",
  "fern_core",
  "fern_i18n",
  "focus_ui",
@@ -5546,6 +5562,7 @@ dependencies = [
  "chrono",
  "desktop_common",
  "desktop_sync",
+ "fern_cli_install",
  "fern_core",
  "fern_i18n",
  "gpui",

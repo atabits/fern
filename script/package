@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds Fern and its sync server in release mode for a target and packs them into `dist/`:
 #   macOS    fern-<version>-macos-<arch>.dmg               Fern.app, drag into Applications
-#   Linux    fern-<version>-linux-<arch>.AppImage / .deb / .tar.gz
+#   Linux    fern-<version>-linux-<arch>.AppImage / .deb / .rpm / .tar.gz
 #   Windows  fern-<version>-windows-<arch>-setup.exe / .zip  installer, or fern.exe to unpack
 #   and      fern-server-<version>-<os>-<arch>.tar.gz/.zip the self-hosted sync server
 # usage: script/package <rust target triple> [version]
@@ -27,7 +27,7 @@ case "$target" in
 esac
 
 if [ -z "${FERN_PREBUILT:-}" ]; then
-    cargo build --release --locked --target "$target" -p fern_desktop -p fern_server
+    script/build-bundle "$target"
 fi
 
 bin="${CARGO_TARGET_DIR:-target}/$target/release"
@@ -37,6 +37,24 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$dist"
 exe=""
 [ "$os" = windows ] && exe=".exe"
+
+# Do not ship a stale prebuilt desktop or a mismatched CLI.
+if [ "$os" = windows ] && [ "${FERN_WINDOWS_CLI:-build}" = omit ]; then
+    # Existing SignPath projects sign the GUI, server and installer only.
+    echo "Packaging Windows without a CLI, as requested by the signing workflow."
+elif [ ! -s "$bin/fern-cli$exe" ]; then
+    echo "missing fern-cli$exe" >&2
+    exit 1
+elif [ "$os" != macos ]; then
+    python=python3
+    [ "$os" != windows ] || python=python
+    "$python" - "$bin/fern$exe" "$bin/fern-cli$exe" <<'PY'
+from pathlib import Path
+import sys
+if Path(sys.argv[2]).read_bytes() not in Path(sys.argv[1]).read_bytes():
+    sys.exit("Desktop does not contain this CLI. Rebuild with script/build-bundle.")
+PY
+fi
 
 # The sync server, for every platform.
 server="fern-server-$version-$os-$arch"
@@ -54,6 +72,7 @@ case "$os" in
         app="$work/Fern.app/Contents"
         mkdir -p "$app/MacOS" "$app/Resources"
         cp "$bin/fern" "$app/MacOS/fern"
+        cp "$bin/fern-cli" "$app/MacOS/fern-cli"
         iconset="$work/AppIcon.iconset"
         mkdir -p "$iconset"
         for size in 16 32 128 256 512; do
@@ -92,11 +111,14 @@ case "$os" in
 EOF
         if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
             # Notarization wants the hardened runtime and a secure timestamp.
+            codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$app/MacOS/fern-cli"
             codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$work/Fern.app"
         else
             # An ad-hoc signature: without one Apple Silicon refuses to run the app at all.
-            codesign --force --deep --sign - "$work/Fern.app"
+            codesign --force --sign - "$app/MacOS/fern-cli"
+            codesign --force --sign - "$work/Fern.app"
         fi
+        codesign --verify --deep --strict "$work/Fern.app"
         mkdir -p "$work/dmg"
         mv "$work/Fern.app" "$work/dmg/"
         ln -s /Applications "$work/dmg/Applications"
@@ -118,7 +140,7 @@ EOF
         # The installer, with Inno Setup (`choco install innosetup` puts it in Program Files).
         iscc=$(command -v iscc || echo "/c/Program Files (x86)/Inno Setup 6/ISCC.exe")
         # Git Bash would turn the /switches into paths.
-        MSYS2_ARG_CONV_EXCL='*' "$iscc" /Q "/DVersion=$version" "/DFileVersion=${version%%-*}" "/DSourceDir=$(cygpath -w "$PWD/$bin")" \
+        MSYS2_ARG_CONV_EXCL='*' "$iscc" /Q "/DVersion=$version" "/DFileVersion=${version%%-*}" "/DSourceDir=$(cygpath -aw "$bin")" \
             "/DOutputDir=$(cygpath -w "$PWD/$dist")" "/DOutputName=$name-setup" assets/windows/fern.iss
         ;;
     linux)
@@ -138,6 +160,7 @@ EOF
                 "$deb/usr/share/doc/fern-tasks"
             cp "$bin/fern" "$deb/usr/bin/fern"
             chmod 0755 "$deb/usr/bin/fern"
+            install -Dm0755 "$bin/fern-cli" "$deb/usr/libexec/fern/fern-cli"
             cp assets/linux/fern-tasks.desktop "$deb/usr/share/applications/"
             cp assets/linux/io.github.atabits.fern.metainfo.xml "$deb/usr/share/metainfo/"
             cp assets/icon/icon-256.png "$deb/usr/share/icons/hicolor/256x256/apps/fern.png"
@@ -169,6 +192,7 @@ EOF
             rpm_stage="$work/rpm-stage"
             mkdir -p "$rpm_stage"
             cp "$bin/fern" "$rpm_stage/fern"
+            cp "$bin/fern-cli" "$rpm_stage/fern-cli"
             cp assets/linux/fern-tasks.desktop "$rpm_stage/"
             cp assets/linux/io.github.atabits.fern.metainfo.xml "$rpm_stage/"
             cp assets/icon/icon-256.png "$rpm_stage/fern.png"
@@ -204,6 +228,7 @@ It works offline, needs no account, and keeps your data locally in SQLite.
 
 %install
 install -Dm0755 "$rpm_stage/fern" %{buildroot}%{_bindir}/fern
+install -Dm0755 "$rpm_stage/fern-cli" %{buildroot}%{_prefix}/libexec/fern/fern-cli
 install -Dm0644 "$rpm_stage/fern-tasks.desktop" %{buildroot}%{_datadir}/applications/fern-tasks.desktop
 install -Dm0644 "$rpm_stage/io.github.atabits.fern.metainfo.xml" %{buildroot}%{_datadir}/metainfo/io.github.atabits.fern.metainfo.xml
 install -Dm0644 "$rpm_stage/fern.png" %{buildroot}%{_datadir}/icons/hicolor/256x256/apps/fern.png
@@ -213,6 +238,7 @@ install -Dm0644 "$rpm_stage/LICENSE" %{buildroot}%{_datadir}/licenses/fern-tasks
 %files
 %{_datadir}/licenses/fern-tasks/LICENSE
 %{_bindir}/fern
+%{_prefix}/libexec/fern/fern-cli
 %{_datadir}/applications/fern-tasks.desktop
 %{_datadir}/metainfo/io.github.atabits.fern.metainfo.xml
 %{_datadir}/icons/hicolor/256x256/apps/fern.png

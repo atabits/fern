@@ -14,6 +14,7 @@ crates/
                          Chip, ListItem, Modal, Popover, Scrollbar); import via ui::prelude::*
   i18n/                  Static translation tables (13 locales: EN, RU, ZH_CN, ZH_TW, DE, ES, FR,
                          PT_BR, JA, KO, PL, IT, TR) and CurrentLocale global
+  cli_install/           Per-user CLI registration, profile lookup and offline updates (no GPUI)
   desktop_common/        Shared actions, keymap, text_input, calendar helpers, audio synthesis,
                          export, undo, paths, DataVersion, task snapshots and plugin events
   desktop_sync/          Cloud and self-hosted exchange, two-way CalDAV and iCal subscriptions

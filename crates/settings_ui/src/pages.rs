@@ -26,11 +26,11 @@ fn default_reminders_mut(prefs: &mut fern_core::Preferences, has_time: bool) -> 
     }
 }
 
-fn page_group(surface: Hsla) -> Div {
+pub(super) fn page_group(surface: Hsla) -> Div {
     v_flex().py_1p5().rounded(px(8.)).bg(surface)
 }
 
-fn page_title(text: &'static str) -> Div {
+pub(super) fn page_title(text: &'static str) -> Div {
     div()
         .pb_3()
         .child(Label::new(text).weight(FontWeight::MEDIUM))
@@ -1693,6 +1693,7 @@ impl SettingsWindow {
                 .child(row(strings.license, "AGPL-3.0-or-later")),
         )
         .children(self.render_updates(cx))
+        .children(self.render_cli(cx))
         .child(
             v_flex()
                 .child(page_title(strings.backup_restore))

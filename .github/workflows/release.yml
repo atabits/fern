@@ -46,6 +46,9 @@ jobs:
     # without them the packages are built unsigned, as before.
     env:
       APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      # A two-configuration SignPath project must keep producing its existing signed packages.
+      # Opt in to a separate CLI policy only after its artifact configuration is ready.
+      FERN_WINDOWS_CLI: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' && 'build' || vars.SIGNPATH_CLI_ARTIFACT_CONFIGURATION != '' && 'signed' || 'omit' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -76,8 +79,48 @@ jobs:
             echo "version=$crate_version-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
 
+      # The CLI is embedded in fern.exe, so it must be signed before the desktop is built.
+      - name: Build Windows CLI for signing
+        if: runner.os == 'Windows' && env.FERN_WINDOWS_CLI == 'signed'
+        run: cargo build --release --locked --target ${{ matrix.target }} -p fern_cli
+
+      - name: Upload the CLI for signing
+        id: unsigned-cli
+        if: runner.os == 'Windows' && env.FERN_WINDOWS_CLI == 'signed'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-cli-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/fern-cli.exe
+          if-no-files-found: error
+
+      - name: Sign the CLI with SignPath
+        if: steps.unsigned-cli.outcome == 'success'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: fern
+          signing-policy-slug: ${{ env.RELEASE == 'true' && 'release-signing' || 'test-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_CLI_ARTIFACT_CONFIGURATION }}
+          github-artifact-id: ${{ steps.unsigned-cli.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: target/${{ matrix.target }}/release
+
+      - name: Check the signed CLI before embedding it
+        if: steps.unsigned-cli.outcome == 'success'
+        shell: pwsh
+        run: |
+          $signature = Get-AuthenticodeSignature "target/${{ matrix.target }}/release/fern-cli.exe"
+          if (-not $signature.SignerCertificate -or $signature.Status -in 'NotSigned', 'HashMismatch', 'NotSupportedFileFormat', 'Incompatible') {
+            throw "SignPath did not return a signed CLI"
+          }
+          if ($env:RELEASE -eq 'true' -and $signature.Status -ne 'Valid') {
+            throw "Invalid CLI release signature: $($signature.Status)"
+          }
+
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p fern_desktop -p fern_server
+        run: script/build-bundle ${{ matrix.target }}
 
       # Windows: SignPath signs the programs with an Authenticode certificate.
       - name: Upload the programs for signing

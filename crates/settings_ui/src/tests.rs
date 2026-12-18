@@ -971,3 +971,47 @@ fn notifications_page_gates_and_wires_macos_dock_and_badge_settings(cx: &mut gpu
         assert!(s.menu.is_none(), "picking a badge count mode must close the menu");
     });
 }
+
+#[gpui::test]
+fn cli_install_retry_and_remove_are_available_without_the_updater(cx: &mut gpui::TestAppContext) {
+    use std::sync::{Arc, Mutex};
+    use fern_cli_install::{Action, Snapshot, Status};
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(Locale::Ru));
+    });
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let results = calls.clone();
+    let (_settings, cx) = cx.add_window_view(|_, cx| {
+        let mut host = SettingsHost::noop(cx);
+        host.cli = Some(Arc::new(move |action| {
+            let mut seen = results.lock().unwrap();
+            seen.push(action);
+            let status = match action {
+                Action::Inspect | Action::Remove => Status::Available,
+                Action::Install if seen.len() == 2 => anyhow::bail!("busy"),
+                Action::Install => Status::Installed { version: "1.0.0".into(), on_path: false },
+                Action::Startup => panic!("opening Settings must not install or update"),
+            };
+            Ok(Snapshot {
+                can_remove: matches!(status, Status::Installed { .. }),
+                status,
+                path: Some("/home/name/.local/bin/fern-cli".into()),
+            })
+        }));
+        let mut window = SettingsWindow::new(store, host, cx);
+        window.set_page(Page::About, cx);
+        window
+    });
+    cx.simulate_resize(gpui::size(px(660.), px(780.)));
+    cx.run_until_parked();
+    assert_eq!(*calls.lock().unwrap(), [Action::Inspect]);
+    for button in ["cli-action", "cli-action", "cli-remove"] {
+        let bounds = cx.debug_bounds(button).expect("CLI action visible");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+    assert_eq!(*calls.lock().unwrap(), [Action::Inspect, Action::Install, Action::Install, Action::Remove]);
+    assert!(cx.debug_bounds("cli-action").is_some());
+}

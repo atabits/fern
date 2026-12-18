@@ -293,14 +293,17 @@ cargo run-fast --locked
 
 ### Command line
 
-Install [`fern-cli`](./apps/cli) from the main branch by running `cargo install --locked --path apps/cli` in the repository root. You can list today’s tasks and overdue items as JSON or search for the proposal.
+In a desktop package that includes the CLI, go to **Settings → About → Command line → Install CLI**. This optional, per-user step works offline. The CLI updates automatically with Fern. Open a new terminal on Windows. On macOS and Linux, follow the instructions in Settings if `~/.local/bin` is missing from your PATH.
+
+`fern-cli` uses the same local tasks as Fern, even with the desktop closed.
 
 ```sh
+fern-cli --help
 fern-cli today --json
 fern-cli search "proposal"
 ```
 
-The CLI also supports `add`, `list`, `inbox` and `done`. Set `FERN_DATA_DIR` to an empty directory for an isolated development profile.
+The CLI also supports `add`, `list`, `inbox` and `done`. See the [CLI guide](./apps/cli/README.md) for portable profiles, Flatpak and developer installation.
 
 [Architecture](./docs/architecture.md) · [Contributing](./CONTRIBUTING.md) · [Contributor agreement](./CLA.md) · [Security](./SECURITY.md)
 

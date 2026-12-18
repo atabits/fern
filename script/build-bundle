@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Build the standalone CLI before the desktop. On Windows the release job
+# optionally signs it first. macOS ships it as signed nested code instead.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+target=$1
+bin="${CARGO_TARGET_DIR:-target}/$target/release"
+mode=build
+case "$target" in
+    *-windows-*) mode=${FERN_WINDOWS_CLI:-build} ;;
+esac
+unset FERN_BUNDLED_CLI
+case "$mode" in
+    build) cargo build --release --locked --target "$target" -p fern_cli ;;
+    signed) test -s "$bin/fern-cli.exe" || { echo "missing signed CLI" >&2; exit 1; } ;;
+    omit)
+        echo "::warning::No CLI signing configuration. Keeping the signed Windows package without the optional CLI."
+        exec cargo build --release --locked --target "$target" -p fern_desktop -p fern_server
+        ;;
+    *) echo "invalid Windows CLI mode" >&2; exit 1 ;;
+esac
+# Resolve the release directory before Cargo changes to apps/desktop for build.rs.
+bin=$(cd "$bin" && pwd -P)
+case "$target" in
+    *-windows-*)
+        FERN_BUNDLED_CLI=$(cygpath -w "$bin/fern-cli.exe")
+        export FERN_BUNDLED_CLI
+        ;;
+    *-linux-*) export FERN_BUNDLED_CLI="$bin/fern-cli" ;;
+esac
+cargo build --release --locked --target "$target" -p fern_desktop -p fern_server

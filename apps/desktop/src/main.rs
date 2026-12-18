@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod feature_regressions;
 mod app_view;
+mod cli_install;
 #[cfg(debug_assertions)]
 mod dev_state;
 
@@ -278,6 +279,11 @@ fn main() -> Result<()> {
                 .for_each(|err| desktop_common::logging::log_warn("keymap", err)),
             Err(err) => desktop_common::logging::log_error("keymap", format!("failed to load the keymap: {err:#}")),
         }
+        // Run independently of network update checks and package manager support.
+        cx.background_spawn(async {
+            let _ = cli_install::run(fern_cli_install::Action::Startup);
+        })
+        .detach();
         updater::init(store.clone(), cx);
         subscriptions::init(store.clone(), cx);
 

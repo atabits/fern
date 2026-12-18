@@ -392,8 +392,15 @@ impl SettingsWindow {
         let updates = (host.observe_updater)(cx);
         let feeds = subscriptions::feeds(cx).map(|feeds| cx.observe(&feeds, |_, _, cx| cx.notify()));
         let tray_sub = (host.observe_tray)(cx);
-        cx.observe_global::<desktop_common::sync::LiveCloudSnapshot>(|_, cx| cx.notify())
-            .detach();
+        cx.observe_global::<desktop_common::sync::LiveCloudSnapshot>(|this, cx| {
+            if cx.global::<desktop_common::sync::LiveCloudSnapshot>().0.realtime
+                == desktop_common::sync::RealtimeStatus::SessionExpired
+            {
+                this.cloud.close_mcp_guide();
+            }
+            cx.notify();
+        })
+        .detach();
         cx.observe_global::<desktop_sync::LiveSyncStatus>(|this, cx| {
             if this.page == Page::Cloud {
                 cx.notify();
@@ -638,6 +645,7 @@ impl SettingsWindow {
             (self.host.close_plugin_page)(cx);
         }
         if changed {
+            self.cloud.close_mcp_guide();
             self.page_scroll.set_offset(point(px(0.), px(0.)));
         }
         self.page = page;
@@ -698,6 +706,10 @@ impl SettingsWindow {
             self.back_to_about(window, cx);
         } else if self.subs.form.is_some() {
             self.subs.form = None;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        } else if self.cloud.mcp_expanded {
+            self.cloud.close_mcp_guide();
             window.focus(&self.focus_handle, cx);
             cx.notify();
         } else if self.page == Page::Plugins && (self.host.handle_plugin_escape)(cx) {
@@ -1034,13 +1046,15 @@ impl SettingsWindow {
                                 .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Sticky, cx))),
                         )
                         .child(
-                            item(
-                                "settings-sync",
-                                IconName::RefreshCw,
-                                strings.data_and_sync,
-                                self.page == Page::Sync || (self.page == Page::Cloud && !signed_in),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Sync, cx))),
+                            div().flex_none().debug_selector(|| "settings-sync".to_owned()).child(
+                                item(
+                                    "settings-sync",
+                                    IconName::RefreshCw,
+                                    strings.data_and_sync,
+                                    self.page == Page::Sync || (self.page == Page::Cloud && !signed_in),
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Sync, cx))),
+                            ),
                         )
                         .child(
                             item("settings-integrations", IconName::CalendarDays, strings.integrations, self.page == Page::Integrations)
@@ -1234,6 +1248,9 @@ impl Render for SettingsWindow {
             .track_focus(&self.focus_handle)
             .tab_group()
             .key_context("Settings")
+            .when(matches!(self.page, Page::Sync | Page::Cloud), |root| {
+                root.on_key_down(cx.listener(|this, event, window, cx| this.handle_cloud_key(event, window, cx)))
+            })
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
                 this.handle_shortcut_key_down(event, cx);
             }))

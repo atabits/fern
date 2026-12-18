@@ -1,6 +1,8 @@
 //! Fern Cloud zero-knowledge account, real-time sync dashboard, storage quota, connected devices,
 //! and vault security controls (`Page::Cloud`) plus compact status summary card for `Page::Sync`.
 
+mod mcp;
+
 use desktop_common::sync::{CloudSyncSnapshot, LiveCloudSnapshot, RealtimeStatus};
 use desktop_common::text_input::{Mode, Submitted, TextInput};
 use fern_core::cloud::{
@@ -44,6 +46,12 @@ pub(super) struct CloudSettingsState {
     pub status_message: Option<(String, bool)>,
     pub pending_recovery_key: Option<String>,
     pub copied_recovery: bool,
+    open_account: mcp::CloudButton,
+    mcp_guide: mcp::CloudButton,
+    mcp_copy: mcp::CloudButton,
+    mcp_devices: mcp::CloudButton,
+    pub(super) mcp_expanded: bool,
+    mcp_copy_feedback: Option<gpui::Task<()>>,
     pub account_profile: Option<AccountProfile>,
     pub devices: Vec<DeviceSessionInfo>,
     pub devices_loading: bool,
@@ -111,6 +119,12 @@ impl CloudSettingsState {
             status_message: None,
             pending_recovery_key: None,
             copied_recovery: false,
+            open_account: mcp::CloudButton::new(cx),
+            mcp_guide: mcp::CloudButton::new(cx),
+            mcp_copy: mcp::CloudButton::new(cx),
+            mcp_devices: mcp::CloudButton::new(cx),
+            mcp_expanded: false,
+            mcp_copy_feedback: None,
             account_profile: None,
             devices: Vec::new(),
             devices_loading: false,
@@ -148,6 +162,7 @@ impl CloudSettingsState {
     }
 
     fn set_auth_tab(&mut self, tab: CloudAuthTab, cx: &mut Context<SettingsWindow>) {
+        self.close_mcp_guide();
         self.auth_tab = tab;
         self.status_message = None;
         let strings = i18n::t(cx);
@@ -394,6 +409,7 @@ impl SettingsWindow {
                             this.cloud.status_message = Some((format!("{err:#}"), true));
                         } else {
                             this.cloud.clear_sensitive_inputs(cx);
+                            this.cloud.close_mcp_guide();
                             if recovery_key.is_some() {
                                 this.cloud.pending_recovery_key = recovery_key;
                             }
@@ -438,6 +454,7 @@ impl SettingsWindow {
                 this.cloud.details_generation = this.cloud.details_generation.wrapping_add(1);
                 this.cloud.devices_loading = false;
                 this.cloud.account_profile = None;
+                this.cloud.close_mcp_guide();
                 this.cloud.devices.clear();
                 this.cloud.pending_recovery_key = None;
                 this.cloud.security_action = None;
@@ -574,6 +591,7 @@ impl SettingsWindow {
                         this.cloud.clear_sensitive_inputs(cx);
                         this.cloud.security_action = None;
                         if deleted {
+                            this.cloud.close_mcp_guide();
                             let _ = this.store.set_cloud_meta(None);
                             this.cloud.account_profile = None;
                             this.cloud.devices.clear();
@@ -606,7 +624,7 @@ impl SettingsWindow {
         .detach();
     }
 
-    /// Compact 1-row banner rendered at the top of `Page::Sync` (`Data & Sync`), linking to `Page::Cloud`
+    /// Cloud banner rendered at the top of `Page::Sync` (`Data & Sync`), linking to `Page::Cloud`
     /// without duplicating the full auth form alongside self-hosted `fern-server` fields.
     pub(super) fn render_cloud_summary_card(&self, cx: &mut Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
@@ -619,6 +637,9 @@ impl SettingsWindow {
             .map(|g| g.0.clone())
             .unwrap_or_default();
 
+        let preview = meta.is_none() && cloud_server_url() == DEFAULT_CLOUD_URL;
+        let has_mcp = meta.as_ref().is_some_and(|m| m.server_url == DEFAULT_CLOUD_URL)
+            && live_snap.realtime != RealtimeStatus::SessionExpired;
         let (subtitle, badge, cta) = if let Some(meta) = meta {
             let rt_chip = match live_snap.realtime {
                 RealtimeStatus::Live => Some((strings.cloud_live_badge, status.success)),
@@ -635,14 +656,9 @@ impl SettingsWindow {
             )
         };
 
-        h_flex()
-            .p_3p5()
+        let account = h_flex()
             .gap_3()
             .items_center()
-            .rounded(px(10.))
-            .bg(colors.surface_background)
-            .border_1()
-            .border_color(colors.border_variant)
             .child(
                 div()
                     .size(px(36.))
@@ -667,7 +683,9 @@ impl SettingsWindow {
                     .gap_0p5()
                     .child(
                         h_flex()
-                            .gap_2()
+                            .flex_wrap()
+                            .gap_y_1()
+                            .gap_x_2()
                             .items_center()
                             .child(
                                 Label::new(strings.cloud_title)
@@ -675,7 +693,7 @@ impl SettingsWindow {
                                     .weight(FontWeight::SEMIBOLD),
                             )
                             .when_some(badge, |row, (text, color)| {
-                                row.child(Chip::new(text, color))
+                                row.child(Chip::new(text, color).truncate())
                             }),
                     )
                     .child(
@@ -683,16 +701,37 @@ impl SettingsWindow {
                             .size(LabelSize::XSmall)
                             .color(Color::Muted)
                             .truncate(),
-                    ),
+                    )
+                    .when(has_mcp, |column| {
+                        column.child(
+                            Label::new(strings.cloud_mcp_title)
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted)
+                                .truncate(),
+                        )
+                    }),
             )
             .child(
-                Button::new("sync-open-cloud-page", cta)
-                    .variant(ButtonVariant::Secondary)
-                    .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                self.cloud
+                    .open_account
+                    .button("sync-open-cloud-page", cta, cx)
+                    .child(Button::new("sync-open-cloud", cta).size(ButtonSize::Sm))
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.set_page(Page::Cloud, cx);
+                        window.focus(&this.focus_handle, cx);
                     })),
-            )
+            );
+        v_flex()
+            .p_3p5()
+            .gap_2p5()
+            .rounded(px(10.))
+            .bg(colors.surface_background)
+            .border_1()
+            .border_color(colors.border_variant)
+            .child(account)
+            .when(preview, |card| {
+                card.child(Divider::horizontal()).child(self.render_mcp(None, cx))
+            })
             .into_any_element()
     }
 
@@ -969,6 +1008,7 @@ impl SettingsWindow {
                 .unwrap_or(live_snap.synced_rows_count);
             let pct = ((used as f64 / quota.max(1) as f64).clamp(0.0, 1.0) * 100.0) as f32;
             let has_other_devices = self.cloud.devices.iter().any(|d| !d.is_current);
+            let devices_anchor = gpui::ScrollAnchor::for_handle(self.page_scroll.clone());
 
             let sec_form = self.cloud.security_action.map(|action| {
                 let is_delete = action == CloudSecurityAction::DeleteAccount;
@@ -1209,6 +1249,17 @@ impl SettingsWindow {
                                         ),
                                 ),
                         )
+                        .when(meta.server_url == DEFAULT_CLOUD_URL, |body| {
+                            body.child(
+                                div()
+                                    .p_4()
+                                    .rounded(px(10.))
+                                    .bg(colors.surface_background)
+                                    .border_1()
+                                    .border_color(colors.border_variant)
+                                    .child(self.render_mcp(Some(devices_anchor.clone()), cx)),
+                            )
+                        })
                         // Storage & Vault Stats Card
                         .children((quota > 0).then(|| {
                             v_flex()
@@ -1282,6 +1333,9 @@ impl SettingsWindow {
                         // Connected Devices Card
                         .child(
                             v_flex()
+                                .id("cloud-devices-section")
+                                .debug_selector(|| "cloud-devices-section".to_owned())
+                                .anchor_scroll(Some(devices_anchor))
                                 .gap_2()
                                 .child(
                                     h_flex()
@@ -1450,6 +1504,12 @@ impl SettingsWindow {
         // ==================== SIGNED-OUT AUTH EXPERIENCE ====================
         let tab = self.cloud.auth_tab;
         let is_recover = tab == CloudAuthTab::Recover;
+        let hosted = cloud_server_url() == DEFAULT_CLOUD_URL;
+        let encryption_note = if hosted {
+            format!("{} {}", strings.cloud_e2ee_note, strings.cloud_mcp_privacy)
+        } else {
+            strings.cloud_e2ee_note.to_owned()
+        };
         let pw_text = self.cloud.password.read(cx).text();
         let show_strength =
             matches!(tab, CloudAuthTab::Register | CloudAuthTab::Recover) && !pw_text.is_empty();
@@ -1560,6 +1620,9 @@ impl SettingsWindow {
                                 .child(strings.cloud_hero_subtitle),
                         ),
                 )
+                .when(!is_recover && hosted, |column| {
+                    column.child(self.render_mcp(None, cx))
+                })
                 .children(recovery_banner)
                 // Segmented Control (Sign In | Create Account) OR Recover Back Header
                 .child(if !is_recover {
@@ -1724,7 +1787,7 @@ impl SettingsWindow {
                                 .id("cloud-e2ee-trust-pill")
                                 .gap_1p5()
                                 .items_center()
-                                .tooltip(Tooltip::text(strings.cloud_e2ee_note))
+                                .tooltip(Tooltip::text(encryption_note))
                                 .child(
                                     div()
                                         .size(px(6.))

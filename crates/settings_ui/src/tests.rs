@@ -228,6 +228,208 @@ fn format_bytes_produces_human_readable_units() {
 }
 
 #[gpui::test]
+fn mcp_guide_opens_in_data_and_sync_without_changing_the_profile(cx: &mut gpui::TestAppContext) {
+    use fern_core::sync::{SyncConfig, SyncMode};
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    cx.update(|cx| {
+        theme::init(cx);
+        desktop_common::keymap::load_default(&assets::Assets, cx).unwrap();
+        cx.set_global(CurrentLocale(Locale::Ru));
+    });
+    let (settings, cx) = cx.add_window_view(|window, cx| {
+        let mut host = SettingsHost::noop(cx);
+        host.sync_now = Rc::new(|_| panic!("the guide must not start a sync"));
+        let settings = SettingsWindow::new(store.clone(), host, cx);
+        window.focus(&settings.focus_handle, cx);
+        settings
+    });
+    cx.simulate_resize(gpui::size(px(840.), px(680.)));
+    let nav = cx.debug_bounds("settings-sync").unwrap();
+    cx.simulate_click(nav.center(), gpui::Modifiers::default());
+    assert!(cx.debug_bounds("sync-server-input").is_some());
+    assert!(cx.debug_bounds("cloud-mcp-address").is_none());
+    let guide = cx.debug_bounds("cloud-mcp-guide").unwrap();
+    cx.simulate_click(guide.center(), gpui::Modifiers::default());
+    assert!(cx.debug_bounds("cloud-mcp-steps").is_some());
+    assert!(cx.debug_bounds("cloud-mcp-privacy").is_some());
+    assert!(cx.debug_bounds("cloud-mcp-devices").is_none());
+    let copy = cx.debug_bounds("cloud-mcp-copy").unwrap();
+    cx.simulate_click(copy.center(), gpui::Modifiers::default());
+    cx.update(|_, cx| {
+        assert_eq!(settings.read(cx).page, Page::Sync);
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("https://fern.atabits.com/mcp")
+        );
+    });
+    assert_eq!(store.sync_mode().unwrap(), SyncMode::Off);
+    assert!(store.cloud_meta().unwrap().is_none());
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("cloud-mcp-steps").is_none());
+    assert!(cx.debug_bounds("sync-server-input").is_some());
+
+    // The existing login button still opens the account page. The guide works there, too.
+    let config = SyncConfig {
+        server: "https://sync.example.org".into(),
+        token: "test-only".into(),
+        ..Default::default()
+    };
+    store.set_sync_config(&config).unwrap();
+    let account = cx.debug_bounds("sync-open-cloud-page").unwrap();
+    cx.simulate_click(account.center(), gpui::Modifiers::default());
+    cx.update(|_, cx| assert_eq!(settings.read(cx).page, Page::Cloud));
+    assert!(cx.debug_bounds("cloud-mcp-steps").is_none());
+    // GPUI activates buttons on key-up. simulate_keystrokes sends only the key-down.
+    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    assert!(cx.debug_bounds("cloud-mcp-steps").is_some());
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("unchanged".into())));
+    cx.simulate_keystrokes("tab");
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("https://fern.atabits.com/mcp")
+        );
+        assert!(!settings.read(cx).cloud.busy);
+    });
+    assert_eq!(store.sync_mode().unwrap(), SyncMode::SelfHosted(config));
+    assert!(store.cloud_meta().unwrap().is_none());
+}
+
+#[gpui::test]
+fn mcp_dashboard_uses_existing_devices_and_tracks_the_session(cx: &mut gpui::TestAppContext) {
+    use desktop_common::sync::{CloudSyncSnapshot, LiveCloudSnapshot, RealtimeStatus};
+    use fern_core::cloud::{CloudMeta, DEFAULT_CLOUD_URL, DeviceSessionInfo};
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let mut meta = CloudMeta {
+        server_url: DEFAULT_CLOUD_URL.into(),
+        email: "test@example.org".into(),
+        user_id: "test-user".into(),
+        ..Default::default()
+    };
+    store.set_cloud_meta(Some(&meta)).unwrap();
+    let mut snapshot = CloudSyncSnapshot::from_meta(&meta);
+    snapshot.realtime = RealtimeStatus::Live;
+    snapshot.storage_quota_bytes = 1024;
+    cx.update(|cx| {
+        theme::init(cx);
+        theme::set(theme::Theme::dark(), cx);
+        cx.set_global(CurrentLocale(Locale::Ru));
+        cx.set_global(LiveCloudSnapshot(snapshot.clone()));
+    });
+    let (settings, cx) = cx.add_window_view(|window, cx| {
+        let mut host = SettingsHost::noop(cx);
+        host.sync_now = Rc::new(|_| panic!("the guide must not start a sync"));
+        let mut settings = SettingsWindow::new(store.clone(), host, cx);
+        // Supply a snapshot without starting any real account or device requests.
+        settings.cloud.devices_loading = true;
+        settings.cloud.devices.push(DeviceSessionInfo {
+            session_id: "example-session".into(),
+            device_id: "test-assistant".into(),
+            device_name: "Assistant (MCP)".into(),
+            platform: "mcp".into(),
+            created_at: 0,
+            last_seen_at: 0,
+            ip_hint: String::new(),
+            is_current: false,
+        });
+        window.focus(&settings.focus_handle, cx);
+        settings
+    });
+    cx.simulate_resize(gpui::size(px(840.), px(680.)));
+    for id in ["settings-sync", "sync-open-cloud-page"] {
+        let item = cx.debug_bounds(id).unwrap();
+        cx.simulate_click(item.center(), gpui::Modifiers::default());
+    }
+    assert!(cx.debug_bounds("cloud-mcp-privacy").is_some());
+    assert!(cx.debug_bounds("cloud-mcp-steps").is_none());
+    let copy = cx.debug_bounds("cloud-mcp-copy").unwrap();
+    cx.simulate_click(copy.center(), gpui::Modifiers::default());
+    cx.update(|_, cx| {
+        assert_eq!(
+            cx.read_from_clipboard().unwrap().text().as_deref(),
+            Some("https://fern.atabits.com/mcp")
+        );
+    });
+    let before = cx.debug_bounds("cloud-devices-section").unwrap();
+    let devices = cx.debug_bounds("cloud-mcp-devices").unwrap();
+    cx.simulate_click(devices.center(), gpui::Modifiers::default());
+    // GPUI resolves ScrollAnchor at the start of the next platform frame.
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let after = cx.debug_bounds("cloud-devices-section").unwrap();
+    let page = cx.debug_bounds("settings-page").unwrap();
+    assert!(
+        after.top() < before.top() && page.contains(&after.center()),
+        "expected the devices section to scroll into view: {before:?} -> {after:?}, {page:?}"
+    );
+    cx.update(|_, cx| {
+        let view = settings.read(cx);
+        assert_eq!(view.page, Page::Cloud);
+        assert_eq!(view.cloud.devices.len(), 1);
+        assert!(!view.cloud.busy);
+    });
+    assert_eq!(store.cloud_meta().unwrap(), Some(meta.clone()));
+
+    settings.update(cx, |view, cx| {
+        view.page_scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let toggle = cx.debug_bounds("cloud-mcp-guide").unwrap();
+    cx.simulate_click(toggle.center(), gpui::Modifiers::default());
+    assert!(cx.debug_bounds("cloud-mcp-steps").is_some());
+
+    // The long guide can push the device link below the viewport. Tabbing must reveal it
+    // and reverse tabbing must bring the disclosure back without activating either one.
+    cx.simulate_resize(gpui::size(px(640.), px(400.)));
+    cx.update(|window, cx| {
+        let focus = settings.read(cx).focus_handle.clone();
+        window.focus(&focus, cx);
+    });
+    cx.simulate_keystrokes("tab tab tab");
+    let page = cx.debug_bounds("settings-page").unwrap();
+    let devices = cx.debug_bounds("cloud-mcp-devices").unwrap();
+    assert!(page.contains(&devices.center()), "{devices:?} outside {page:?}");
+    cx.simulate_keystrokes("shift-tab shift-tab");
+    let guide = cx.debug_bounds("cloud-mcp-guide").unwrap();
+    assert!(page.contains(&guide.center()), "{guide:?} outside {page:?}");
+    assert!(cx.debug_bounds("cloud-mcp-steps").is_some());
+    cx.simulate_keystrokes("pagedown");
+    assert!(cx.debug_bounds("cloud-mcp-guide").unwrap().top() < guide.top());
+    cx.simulate_keystrokes("pageup");
+    assert!(page.contains(&cx.debug_bounds("cloud-mcp-guide").unwrap().center()));
+    cx.simulate_resize(gpui::size(px(840.), px(680.)));
+
+    snapshot.realtime = RealtimeStatus::SessionExpired;
+    cx.update(|_, cx| cx.set_global(LiveCloudSnapshot(snapshot.clone())));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("cloud-reauth-password").is_some());
+    assert!(cx.debug_bounds("cloud-mcp").is_none());
+    cx.update(|_, cx| assert!(!settings.read(cx).cloud.mcp_expanded));
+    snapshot.realtime = RealtimeStatus::Disconnected;
+    cx.update(|_, cx| cx.set_global(LiveCloudSnapshot(snapshot)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("cloud-mcp-copy").is_some());
+
+    // An alternate Cloud deployment must never send its users to the hosted MCP endpoint.
+    meta.server_url = "https://other.example.org".into();
+    store.set_cloud_meta(Some(&meta)).unwrap();
+    settings.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("cloud-mcp").is_none());
+}
+
+#[gpui::test]
 fn locked_cloud_shows_relogin_and_keeps_offline_edits(cx: &mut gpui::TestAppContext) {
     use desktop_common::sync::{CloudSyncSnapshot, LiveCloudSnapshot, RealtimeStatus};
     use fern_core::cloud::{CloudMeta, DEFAULT_CLOUD_URL};

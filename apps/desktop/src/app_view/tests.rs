@@ -41,6 +41,39 @@ fn update_notification_opens_the_installed_notes_without_an_updater(cx: &mut gpu
 }
 
 #[gpui::test]
+fn settings_shortcut_opens_the_cloud_mcp_guide_without_enabling_sync(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store.clone(), true, window, cx));
+    cx.simulate_keystrokes("secondary-,");
+    let handle = cx.update(|_, cx| app.read(cx).settings.unwrap());
+    let mut settings = gpui::VisualTestContext::from_window(handle.into(), cx);
+    let nav = settings.debug_bounds("settings-sync").unwrap();
+    settings.simulate_click(nav.center(), gpui::Modifiers::default());
+    assert!(settings.debug_bounds("cloud-mcp-scope").is_some());
+    assert!(settings.debug_bounds("cloud-mcp-address").is_none());
+
+    // Move past the existing account button, then exercise reverse tab order and activation.
+    settings.simulate_keystrokes("tab tab enter");
+    settings.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    assert!(settings.debug_bounds("cloud-mcp-steps").is_some());
+    settings.simulate_keystrokes("tab shift-tab space");
+    settings.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    assert!(settings.debug_bounds("cloud-mcp-steps").is_none());
+    settings.simulate_keystrokes("escape");
+    cx.update(|_, cx| assert!(app.read(cx).settings.is_none()));
+    assert!(store.cloud_meta().unwrap().is_none());
+    assert_eq!(store.sync_mode().unwrap(), fern_core::sync::SyncMode::Off);
+}
+
+#[gpui::test]
 fn escape_dismisses_focused_ui_and_keeps_the_main_view(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         theme::init(cx);

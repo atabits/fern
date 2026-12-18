@@ -1,5 +1,5 @@
 Name:           fern-tasks
-Version:        0.4.2
+Version:        0.4.3
 Release:        1%{?dist}
 Summary:        Tasks, horizons, calendar, habits, focus, and plugins in one native app
 
@@ -79,6 +79,10 @@ appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/io.github.atabit
 %{_datadir}/icons/hicolor/scalable/apps/fern.svg
 
 %changelog
+* Fri Dec 18 2026 Fern contributors - 0.4.3-1
+- Add independent Horizons navigation, quick note resume, live Markdown and project icon options
+- Offer optional fern-cli installation and improve Timeline, profile restores and offline sync
+
 * Sat Dec 12 2026 Amin Atabiev <endlessspring.of@gmail.com> - 0.4.2-1
 - Keep completed subtasks nested under open parents in tree lists, and add rich title links, editable comments and completion time, Kanban subprojects, fullscreen mode, blank-note shortcut, context menu and image paste, custom default reminders, and macOS Dock/badge controls
 - Fix calendar subtask navigation, expanded card header wrapping, Kanban badge wrapping, modal Search backdrop and overlay click isolation, sync FK reconciliation, and legacy Not Sectioned cleanup

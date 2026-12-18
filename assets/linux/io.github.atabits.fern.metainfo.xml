@@ -62,6 +62,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.3" date="2026-12-18">
+      <description>
+        <p>Browse Horizons periods independently, resume quick notes, preview Markdown while editing, choose project icons and install the optional command line tool. This update also improves Timeline, backup recovery and offline sync.</p>
+      </description>
+    </release>
     <release version="0.4.2" date="2026-12-12">
       <description>
         <p>Nested completed subtasks under open parents, rich clickable task title links, inline comment and completion-time editing, Kanban subprojects, fullscreen mode, blank-note shortcut, right-click editing and clipboard image paste, custom default reminders, macOS Dock and badge controls, modal Search with overlay click isolation, calendar and Kanban layout fixes, and sync reliability improvements.</p>

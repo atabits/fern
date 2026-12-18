@@ -303,7 +303,7 @@ fern-cli today --json
 fern-cli search "proposal"
 ```
 
-The CLI also supports `add`, `list`, `inbox` and `done`. See the [CLI guide](./apps/cli/README.md) for portable profiles, Flatpak and developer installation.
+The CLI also supports `add`, `get`, `list`, `inbox`, `update`, `delete` and `done`, and it can create and edit Markdown notes; see the [CLI guide](./apps/cli/README.md) for portable profiles, Flatpak and developer installation. Set `FERN_DATA_DIR` to an empty directory for an isolated development profile.
 
 [Architecture](./docs/architecture.md) · [Contributing](./CONTRIBUTING.md) · [Contributor agreement](./CLA.md) · [Security](./SECURITY.md)
 

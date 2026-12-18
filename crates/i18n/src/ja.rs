@@ -819,6 +819,8 @@ pub const JA: Strings = Strings {
     theme_once: "今回のみ",
     theme_always: "このテーマを維持",
     theme_save_failed: "テーマを保存できませんでした",
+    project_icons: "プロジェクトのアイコン",
+    project_icon_styles: ["進捗リング", "フォルダとリスト"],
     motion_title: "アニメーション",
     motion_reduced_by_system: "システム設定により動きを軽減中",
     motion_milestones: ["今日最初のタスク完了","今日のタスクはすべて完了","習慣を達成","7日間連続","今日の集中目標を達成","月のタスクをすべて完了"],

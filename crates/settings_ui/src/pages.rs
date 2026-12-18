@@ -637,7 +637,7 @@ impl SettingsWindow {
         value: SharedString,
         menu: Menu,
         options: Vec<SelectOption>,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let open = self.menu == Some(menu);
         let dropdown = open.then(|| {
@@ -685,10 +685,13 @@ impl SettingsWindow {
             .px_4()
             .gap_2()
             .children(icon.map(|icon| Icon::new(icon).color(Color::Muted)))
-            .child(div().flex_1().child(Label::new(label)))
+            .child(div().flex_1().min_w_0().child(Label::new(label).truncate()))
             .child(
                 h_flex()
                     .id(SharedString::from(format!("settings-value-{label}")))
+                    .min_w_0()
+                    .max_w_full()
+                    .flex_shrink(1.)
                     .relative()
                     .gap_1()
                     .px_2()
@@ -697,7 +700,7 @@ impl SettingsWindow {
                     .cursor_pointer()
                     .when(open, |el| el.bg(hover_bg))
                     .hover(move |s| s.bg(hover_bg))
-                    .child(Label::new(value).color(Color::Muted))
+                    .child(Label::new(value).color(Color::Muted).truncate())
                     .child(
                         Icon::new(IconName::ChevronsUpDown)
                             .size(IconSize::XSmall)
@@ -709,6 +712,29 @@ impl SettingsWindow {
                     .children(dropdown),
             )
             .into_any_element()
+    }
+
+    pub(super) fn project_icons_row(&self, cx: &Context<Self>) -> AnyElement {
+        let strings = i18n::t(cx);
+        let current = self.preferences.folder_list_icons;
+        let options = [false, true]
+            .into_iter()
+            .zip(strings.project_icon_styles)
+            .map(|(folders, label)| {
+                let pick: SelectPick = Box::new(move |this, window, cx| {
+                    this.update(window, cx, |p| p.folder_list_icons = folders)
+                });
+                (label.into(), current == folders, pick)
+            })
+            .collect();
+        self.select_row(
+            None,
+            strings.project_icons,
+            strings.project_icon_styles[current as usize].into(),
+            Menu::ProjectIcons,
+            options,
+            cx,
+        )
     }
 
     pub(super) fn render_page(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {

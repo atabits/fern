@@ -819,6 +819,8 @@ pub const DE: Strings = Strings {
     theme_once: "Nur dieses Mal",
     theme_always: "Design behalten",
     theme_save_failed: "Design konnte nicht gespeichert werden",
+    project_icons: "Projektsymbole",
+    project_icon_styles: ["Fortschrittsringe", "Ordner und Listen"],
     motion_title: "Animationen",
     motion_reduced_by_system: "Bewegung vom System reduziert",
     motion_milestones: ["Erste Aufgabe des Tages","Heute alles erledigt","Gewohnheit geschafft","Sieben Tage in Folge","Tagesziel für Fokuszeit erreicht","Alle Monatsaufgaben erledigt"],

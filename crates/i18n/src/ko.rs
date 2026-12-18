@@ -819,6 +819,8 @@ pub const KO: Strings = Strings {
     theme_once: "이번만 사용",
     theme_always: "이 테마 유지",
     theme_save_failed: "테마를 저장하지 못했습니다",
+    project_icons: "프로젝트 아이콘",
+    project_icon_styles: ["진행률 링", "폴더 및 목록"],
     motion_title: "동작 효과",
     motion_reduced_by_system: "시스템 설정에 따라 동작 효과 줄임",
     motion_milestones: ["오늘의 첫 작업 완료","오늘 할 일 모두 완료","습관 달성","7일 연속 달성","오늘의 집중 목표 달성","월간 작업 모두 완료"],

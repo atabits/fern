@@ -40,6 +40,23 @@ fn animations_default_on_and_preserve_earlier_choices() -> Result<()> {
 }
 
 #[test]
+fn project_icons_default_to_rings_and_survive_reopening_and_unrelated_updates() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("tasks.db");
+    let store = Store::open(&db)?;
+    assert!(!store.preferences()?.folder_list_icons);
+    store.set_setting(PROJECT_ICONS, "unknown")?;
+    assert!(!store.preferences()?.folder_list_icons);
+    drop(store);
+    for enabled in [true, false] {
+        Store::open(&db)?.update_preferences(|p| p.folder_list_icons = enabled)?;
+        Store::open(&db)?.update_preferences(|p| p.animations = !p.animations)?;
+        assert_eq!(Store::open(&db)?.preferences()?.folder_list_icons, enabled);
+    }
+    Ok(())
+}
+
+#[test]
 fn roundtrip() -> Result<()> {
     let store = Store::open_in_memory()?;
     let list = store.create_list("Work")?;

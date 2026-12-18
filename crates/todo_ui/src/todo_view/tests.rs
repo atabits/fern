@@ -3570,6 +3570,28 @@ fn sidebar_project_chevrons_stay_inside_rows_with_breathing_room_across_depths_0
     cx.run_until_parked();
     cx.update(|_, cx| assert!(!view.read(cx).collapsed_folders.contains(&chain[0].id)));
     assert!(cx.debug_bounds(format!("lists-item-list-{}", chain[1].id).leak()).is_some());
+
+    // Even the deepest label needs space between the glyph and the trailing progress ring.
+    store.update_preferences(|p| p.folder_list_icons = true).unwrap();
+    let glyph: &str = format!("project-icon-list-{}", chain[8].id).leak();
+    let progress: &str = format!("project-ring-{}", chain[8].id).leak();
+    let depth_hint: &str = format!("project-depth-{}", chain[7].id).leak();
+    let fold: &str = format!("project-fold-{}", chain[7].id).leak();
+    cx.simulate_resize(gpui::size(px(1190.), px(900.)));
+    for width in [lists_panel::MIN_WIDTH, lists_panel::WIDTH, lists_panel::MAX_WIDTH] {
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.lists_width = width;
+                v.reload_external(cx);
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("lists-column").unwrap().size.width, px(width));
+        let icon = cx.debug_bounds(glyph).unwrap();
+        let ring = cx.debug_bounds(progress).unwrap();
+        assert!(cx.debug_bounds(depth_hint).unwrap().right() <= cx.debug_bounds(fold).unwrap().left());
+        assert!(icon.right() + px(48.) <= ring.left(), "no room for label at width {width}: {icon:?} {ring:?}");
+    }
 }
 
 #[gpui::test]
@@ -3936,6 +3958,69 @@ fn cached_archived_list_ids_tracks_transitive_archive_changes(cx: &mut TestAppCo
             assert!(!v.is_list_archived(child.id));
         });
     });
+}
+
+#[gpui::test]
+fn sidebar_project_icons_follow_active_children_and_keep_progress_aligned(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let parent = store.create_list("Work").unwrap();
+    let child = store.add_list(&fern_core::ListDraft {
+        name: "Design".into(),
+        parent_id: Some(parent.id),
+        ..Default::default()
+    }).unwrap();
+    let task = store.add_task("Sketch").unwrap();
+    store.set_list(task.id, Some(child.id)).unwrap();
+    let emoji = store.add_list(&fern_core::ListDraft {
+        name: "Ideas".into(),
+        icon: Some("⭐".into()),
+        color: Some("#F97316".into()),
+        ..Default::default()
+    }).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.simulate_resize(gpui::size(px(1100.), px(900.)));
+    cx.run_until_parked();
+    let parent_ring: &str = format!("project-ring-{}", parent.id).leak();
+    let parent_folder: &str = format!("project-icon-folder-{}", parent.id).leak();
+    let child_list: &str = format!("project-icon-list-{}", child.id).leak();
+    let emoji_icon: &str = format!("project-ring-{}", emoji.id).leak();
+    let initial = cx.debug_bounds(parent_ring).unwrap();
+    let star = cx.debug_bounds(emoji_icon).unwrap();
+    assert!(cx.debug_bounds(parent_folder).is_none());
+
+    store.update_preferences(|p| p.folder_list_icons = true).unwrap();
+    cx.update(|_, cx| view.update(cx, |v, cx| v.reload_external(cx)));
+    cx.run_until_parked();
+    let folder = cx.debug_bounds(parent_folder).unwrap();
+    let list = cx.debug_bounds(child_list).unwrap();
+    let progress = cx.debug_bounds(parent_ring).unwrap();
+    let nested_progress = cx.debug_bounds(format!("project-ring-{}", child.id).leak()).unwrap();
+    let dot = cx.debug_bounds(format!("lists-dot-list-{}", emoji.id).leak()).unwrap();
+    assert_eq!(folder.left(), initial.left());
+    assert_eq!(list.left() - folder.left(), px(12.));
+    assert!(progress.left() > list.right());
+    assert_eq!(progress.center().x, nested_progress.center().x);
+    assert!((progress.center().x - dot.center().x).abs() <= px(1.));
+    assert_eq!(cx.debug_bounds(emoji_icon).unwrap(), star);
+    assert!(cx.debug_bounds(format!("project-icon-list-{}", emoji.id).leak()).is_none());
+
+    let fold = cx.debug_bounds(format!("project-fold-{}", parent.id).leak()).unwrap();
+    cx.simulate_click(fold.center(), Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(child_list).is_none());
+    assert!(cx.debug_bounds(parent_folder).is_some());
+    assert_eq!(cx.debug_bounds(parent_ring).unwrap().center().x, progress.center().x);
+
+    store.set_list_archived(child.id, true).unwrap();
+    cx.update(|_, cx| view.update(cx, |v, cx| v.reload_external(cx)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(parent_folder).is_none());
+    assert!(cx.debug_bounds(format!("project-icon-list-{}", parent.id).leak()).is_some());
 }
 
 #[gpui::test]

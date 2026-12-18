@@ -58,6 +58,15 @@ fn project_ring_color(list_color: Option<Hsla>, colors: &theme::ThemeColors) -> 
     list_color.unwrap_or(colors.icon_muted)
 }
 
+const PROJECT_ICON_SIZE: f32 = 15.;
+const COLOR_DOT_SIZE: f32 = 6.;
+
+/// A single marker before the task count, including when the count is zero.
+enum RowMarker {
+    Dot(Hsla),
+    Progress(AnyElement),
+}
+
 /// The sidebar entry currently lifted by the pointer during live-sliding drag-and-drop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ActiveDragItem {
@@ -311,7 +320,7 @@ pub fn render(
                 label: SharedString,
                 icon: AnyElement,
                 count: Option<usize>,
-                dot: Option<Hsla>,
+                marker: Option<RowMarker>,
                 menu: Option<SmartList>,
                 highlighted: bool| {
         let on_select = on_select.clone();
@@ -322,6 +331,7 @@ pub fn render(
         let drop_view = view.clone();
         let accent = colors.accent;
         let dot_id = id.clone();
+        let reserve_count = marker.is_some() || count.is_some_and(|c| c > 0);
         // Every entry is also a drop target for dragged tasks.
         let item = ListItem::new(SharedString::from(id.clone()))
             .height(px(38.))
@@ -338,18 +348,21 @@ pub fn render(
                 h_flex()
                     .flex_none()
                     .items_center()
-                    .gap_2()
-                    .when_some(dot, |el, color| {
-                        el.child(
+                    .when_some(marker, |el, marker| match marker {
+                        RowMarker::Dot(color) => el.gap_2().child(
                             div()
                                 .debug_selector(move || format!("lists-dot-{dot_id}"))
                                 .flex_none()
-                                .size(px(6.))
+                                .size(px(COLOR_DOT_SIZE))
                                 .rounded_full()
                                 .bg(color),
-                        )
+                        ),
+                        // Keep the larger ring centered on the same axis as tag and emoji dots.
+                        RowMarker::Progress(ring) => el
+                            .gap(px(8. - (PROJECT_ICON_SIZE - COLOR_DOT_SIZE) / 2.))
+                            .child(ring),
                     })
-                    .when(dot.is_some() || count.is_some_and(|c| c > 0), |el| {
+                    .when(reserve_count, |el| {
                         let shown_count = count.filter(|c| *c > 0);
                         el.child(
                             div()
@@ -504,17 +517,22 @@ pub fn render(
             .child(button)
     };
 
-    // Recursive SingularityApp-style project tree: every item is a project with a colored
-    // progress ring (or emoji), clamped indentation (max 6 * 12px = 72px) + subtle vertical guide
-    // lines and compact depth badge (`·7`, `·8`) for ultra-deep branches.
+    // Both styles use the same project tree. Explicit depth numbers begin where indentation stops.
     const MAX_TREE_INDENT_DEPTH: usize = 6;
     const TREE_INDENT_STEP: f32 = 12.0;
     const CHEVRON_SLOT_W: f32 = 16.0;
-    const CHEVRON_RING_GAP: f32 = 4.0;
+    const CHEVRON_ICON_GAP: f32 = 4.0;
+    // With both a glyph and a progress ring, leave room for the name on narrow panels.
+    // The minimum panel fits one full step. Each additional 12 px buys another step.
+    let max_indent_depth = if preferences.folder_list_icons {
+        (1 + ((width - MIN_WIDTH) / TREE_INDENT_STEP) as usize).min(MAX_TREE_INDENT_DEPTH)
+    } else {
+        MAX_TREE_INDENT_DEPTH
+    };
     let any_nested = !index.active_has_children.is_empty();
     let project_entry = |list: &List, depth: usize, has_children: bool, collapsed: bool, muted: bool| -> AnyElement {
         let id = list.id;
-        let visual_depth = depth.min(MAX_TREE_INDENT_DEPTH);
+        let visual_depth = depth.min(max_indent_depth);
         let indent_px = visual_depth as f32 * TREE_INDENT_STEP;
         if !muted && active_drag == Some(&ActiveDragItem::List(id)) {
             return div()
@@ -543,7 +561,7 @@ pub fn render(
         } else {
             list.open_count
         };
-        let label_text: SharedString = if depth > MAX_TREE_INDENT_DEPTH {
+        let label_text: SharedString = if depth > max_indent_depth && !preferences.folder_list_icons {
             format!("·{depth} {}", list.name).into()
         } else {
             list.name.clone().into()
@@ -561,14 +579,45 @@ pub fn render(
                     .icon(list.icon.clone())
                     .progress(prog.completed, prog.total)
                     .completed(list.completed_at.is_some())
-                    .size(px(15.)),
-            );
+                    .size(px(PROJECT_ICON_SIZE)),
+            )
+            .into_any_element();
+        let has_emoji = list.icon.as_deref().is_some_and(|s| !s.is_empty());
+        let (icon, marker) = if preferences.folder_list_icons && !has_emoji {
+            // Derive the glyph from active children, even while the parent is collapsed.
+            let glyph = if has_children { IconName::Folder } else { IconName::List };
+            let icon = div()
+                .flex_none()
+                .debug_selector(move || {
+                    let name: &'static str = glyph.into();
+                    format!("project-icon-{name}-{id}")
+                })
+                .child(Icon::new(glyph).size(IconSize::Custom(px(PROJECT_ICON_SIZE))).color(colors.list_text))
+                .into_any_element();
+            (icon, Some(RowMarker::Progress(ring)))
+        } else {
+            let dot = list_color.filter(|_| has_emoji).map(RowMarker::Dot);
+            (ring, dot)
+        };
         let leading = h_flex()
+            .relative()
             .flex_none()
             .pl(px(indent_px))
             .items_center()
+            // Use the existing indent for deep rows so the number cannot push out the name.
+            .when(preferences.folder_list_icons && depth > max_indent_depth, |el| {
+                el.child(
+                    h_flex()
+                        .absolute()
+                        .debug_selector(move || format!("project-depth-{id}"))
+                        .left(px(0.))
+                        .w(px(indent_px))
+                        .justify_end()
+                        .child(Label::new(format!("·{depth}")).size(LabelSize::XSmall).color(colors.list_text_muted)),
+                )
+            })
             .when(show_chevron_gutter, |el| {
-                el.gap(px(CHEVRON_RING_GAP)).child(if has_children {
+                el.gap(px(CHEVRON_ICON_GAP)).child(if has_children {
                     div()
                         .id(fold_group.clone())
                         .debug_selector(move || format!("project-fold-{id}"))
@@ -597,17 +646,16 @@ pub fn render(
                     div().flex_none().size(px(CHEVRON_SLOT_W)).into_any_element()
                 })
             })
-            .child(ring)
+            .child(icon)
             .into_any_element();
 
-        let emoji_dot = list.icon.as_deref().filter(|s| !s.is_empty()).and(list_color);
         let entry = item(
             format!("list-{id}"),
             View::List(id),
             label_text,
             leading,
             Some(display_count),
-            emoji_dot,
+            marker,
             None,
             highlighted,
         );
@@ -707,7 +755,7 @@ pub fn render(
             name.clone().into(),
             Icon::new(IconName::Tag).color(colors.list_text).into_any_element(),
             Some(count),
-            explicit_color,
+            explicit_color.map(RowMarker::Dot),
             None,
             highlighted,
         );

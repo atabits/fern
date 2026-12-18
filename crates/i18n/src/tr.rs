@@ -819,6 +819,8 @@ pub const TR: Strings = Strings {
     theme_once: "Sadece bu sefer",
     theme_always: "Bu temayı koru",
     theme_save_failed: "Tema kaydedilemedi",
+    project_icons: "Proje simgeleri",
+    project_icon_styles: ["İlerleme halkaları", "Klasörler ve listeler"],
     motion_title: "Animasyonlar",
     motion_reduced_by_system: "Sistem hareketi azalttı",
     motion_milestones: ["Günün ilk görevi","Bugünün tüm görevleri tamamlandı","Alışkanlık tamamlandı","Yedi gün üst üste","Günlük odak hedefine ulaşıldı","Ayın tüm görevleri tamamlandı"],

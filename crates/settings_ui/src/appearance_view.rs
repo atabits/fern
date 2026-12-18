@@ -577,7 +577,9 @@ impl SettingsWindow {
                         )
                     })
                     .child(div().px_4().child(Divider::horizontal()))
-                    .child(self.animation_switch(cx)),
+                    .child(self.animation_switch(cx))
+                    .child(div().px_4().child(Divider::horizontal()))
+                    .child(self.project_icons_row(cx)),
             )
             .child(
                 v_flex()
@@ -672,6 +674,44 @@ mod tests {
             let saved = store.preferences().unwrap();
             assert_eq!(saved.animations, enabled);
             assert_eq!(saved.theme, original.theme);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn project_icons_menu_round_trips_without_changing_other_preferences(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            theme::init(cx);
+            cx.set_global(i18n::CurrentLocale(i18n::Locale::Ru));
+        });
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let mut expected = store.preferences().unwrap();
+        let (settings, cx) = cx.add_window_view(|window, cx| {
+            let host = SettingsHost::noop(cx);
+            let mut view = SettingsWindow::new(store.clone(), host, cx);
+            view.set_page(super::super::Page::Appearance, cx);
+            window.focus(&view.focus_handle, cx);
+            view
+        });
+        cx.simulate_resize(gpui::size(px(640.), px(400.)));
+        cx.run_until_parked();
+        for folders in [true, false] {
+            let row = cx.debug_bounds("settings-row-ProjectIcons").unwrap();
+            let motion = cx.debug_bounds("settings-animations").unwrap();
+            assert!(row.top() >= motion.bottom());
+            cx.simulate_click(gpui::point(row.right() - px(30.), row.center().y), gpui::Modifiers::default());
+            cx.run_until_parked();
+            let menu = cx.debug_bounds("settings-select-popover-ProjectIcons").unwrap();
+            let y = menu.top() + menu.size.height * if folders { 0.75 } else { 0.25 };
+            cx.simulate_click(gpui::point(menu.center().x, y), gpui::Modifiers::default());
+            cx.run_until_parked();
+            expected.folder_list_icons = folders;
+            assert_eq!(store.preferences().unwrap(), expected);
+            cx.update(|_, cx| {
+                let window = settings.read(cx);
+                assert!(window.menu.is_none());
+                assert_eq!(window.preferences, expected);
+            });
         }
     }
 

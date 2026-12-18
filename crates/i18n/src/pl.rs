@@ -819,6 +819,8 @@ pub const PL: Strings = Strings {
     theme_once: "Tylko tym razem",
     theme_always: "Zachowaj ten motyw",
     theme_save_failed: "Nie udało się zapisać motywu",
+    project_icons: "Ikony projektów",
+    project_icon_styles: ["Pierścienie postępu", "Foldery i listy"],
     motion_title: "Animacje",
     motion_reduced_by_system: "System ogranicza ruch",
     motion_milestones: ["Pierwsze zadanie dnia","Na dziś wszystko gotowe","Nawyk zrealizowany","Siedem dni z rzędu","Dzienny cel skupienia osiągnięty","Wszystkie zadania miesiąca wykonane"],

@@ -85,6 +85,7 @@ enum Menu {
     OverdueAt,
     TimeFormat,
     DateFormat,
+    ProjectIcons,
     WeekStart,
     Language,
     DefaultList,

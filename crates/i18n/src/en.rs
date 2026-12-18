@@ -819,6 +819,8 @@ pub static EN: Strings = Strings {
     theme_once: "Just this time",
     theme_always: "Keep this theme",
     theme_save_failed: "Couldn’t save the theme",
+    project_icons: "Project icons",
+    project_icon_styles: ["Progress rings", "Folders and lists"],
     motion_title: "Motion",
     motion_reduced_by_system: "Motion reduced by system settings",
     motion_milestones: ["First task of the day","All done for today","Habit completed","Seven days in a row","Daily focus goal reached","Month completed"],

@@ -815,6 +815,8 @@ pub static ZH_CN: Strings = Strings {
     theme_once: "仅这一次",
     theme_always: "始终使用",
     theme_save_failed: "无法保存主题",
+    project_icons: "项目图标",
+    project_icon_styles: ["进度环", "文件夹和清单"],
     motion_title: "动效",
     motion_reduced_by_system: "系统已减少动态效果",
     motion_milestones: ["今日首个任务已完成","今日任务已全部完成","习惯已打卡","连续七天","已达到每日专注目标","本月任务已全部完成"],

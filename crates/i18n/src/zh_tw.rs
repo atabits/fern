@@ -815,6 +815,8 @@ pub const ZH_TW: Strings = Strings {
     theme_once: "僅此一次",
     theme_always: "一律使用",
     theme_save_failed: "無法儲存主題",
+    project_icons: "專案圖示",
+    project_icon_styles: ["進度環", "資料夾和清單"],
     motion_title: "動態效果",
     motion_reduced_by_system: "系統已減少動態效果",
     motion_milestones: ["今日第一個任務已完成","今日任務已全部完成","習慣已完成","連續七天","已達成每日專注目標","本月任務已全部完成"],

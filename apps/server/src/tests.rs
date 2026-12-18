@@ -718,3 +718,147 @@ fn a_large_first_row_must_fit_the_transport_or_roll_back_the_push() -> Result<()
     assert_eq!(answer["changes"], json!([]));
     Ok(())
 }
+
+#[test]
+fn retry_after_losing_a_committed_push_keeps_both_devices_notes() -> Result<()> {
+    let dir = unique_temp_dir("fern-lost-note-response");
+    let db = dir.join("server.db");
+    let laptop = Store::open_in_memory()?;
+    let phone = Store::open_in_memory()?;
+    let task = laptop.add_task("Field notebook")?;
+    {
+        let mut server = Server::open(&db)?;
+        sync(&mut server, &laptop);
+        sync(&mut server, &phone);
+        phone.set_notes(task.id, "Report from the phone")?;
+        sync(&mut server, &phone);
+        laptop.set_notes(task.id, "Offline edit on the laptop")?;
+        let request = laptop.sync_request()?;
+        // The server committed, but the client never received the response.
+        let lost = server.sync(&request.body)?;
+        assert_eq!(lost["superseded"].as_array().unwrap().len(), 1);
+    }
+
+    let mut server = Server::open(&db)?;
+    laptop.add_task("Another edit while disconnected")?;
+    let retry = laptop.sync_request()?;
+    let answer = server.sync(&retry.body)?;
+    let outcome = laptop.finish_sync_detailed(&retry, &answer)?;
+    assert_eq!(outcome.conflicts_preserved, 1);
+    sync(&mut server, &laptop);
+    sync(&mut server, &phone);
+    let merged = laptop.task(task.id)?.unwrap().notes;
+    assert_eq!(merged, phone.task(task.id)?.unwrap().notes);
+    assert_eq!(merged.matches("Offline edit on the laptop").count(), 1);
+    assert_eq!(merged.matches("Report from the phone").count(), 1);
+    assert_eq!(merged.matches("Sync conflict").count(), 1);
+    drop(server);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn pending_task_note_follows_only_the_writer_until_ack_or_replacement() -> Result<()> {
+    let mut server = Server::open_in_memory()?;
+    let old = json!({"entity":"tasks","key":"a","at":1,"row":{"notes":"first"}});
+    let new = json!({"entity":"tasks","key":"a","at":2,"row":{"notes":"second"}});
+    server.sync(&json!({"device":"original","protocol":3,"changes":[old]}))?;
+    let write = json!({"device":"writer","protocol":3,"limit":1,"since":0,"changes":[new]});
+    let first = server.sync(&write)?;
+    assert_eq!(first["superseded"], json!([old]));
+
+    // Neither a different client reading the latest state nor a failed retry
+    // can acknowledge this writer's missing response.
+    let peek = server.sync(&json!({"protocol":3,"device":"other"}))?;
+    assert_eq!(peek["changes"], json!([new]));
+    assert_eq!(peek["superseded"], json!([]));
+    server.sync(&json!({"device":"other","protocol":3,"since":peek["position"]}))?;
+    assert!(server.sync_with_limits(&write, 260, 270).is_err());
+    let mut retry = write.clone();
+    retry["changes"][0]["at"] = json!(3);
+    retry["changes"][0]["row"]["notes"] = json!("another edit before reconnect");
+    let repeated = server.sync(&retry)?;
+    assert_eq!(repeated["superseded"], json!([old]));
+    let ack = json!({"protocol":3,"device":"writer","since":repeated["position"],"changes":[]});
+    assert_eq!(server.sync(&ack)?["superseded"], json!([]));
+    let count = |s: &Server| {
+        s.conn.query_row(
+            "SELECT COUNT(*) FROM changes WHERE pending_task_conflict IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+    };
+    assert_eq!(count(&server)?, 0);
+    assert_eq!(server.sync(&retry)?["superseded"], json!([]));
+
+    let mut overwrite = retry;
+    overwrite["device"] = json!("other");
+    overwrite["changes"][0]["row"]["notes"] = json!("unseen update");
+    server.sync(&overwrite)?;
+    assert_eq!(count(&server)?, 1);
+    overwrite["changes"][0]["row"] = Value::Null;
+    assert_eq!(server.sync(&overwrite)?["superseded"], json!([]));
+    assert_eq!(count(&server)?, 0);
+    Ok(())
+}
+
+#[test]
+fn encrypted_retries_preserve_the_original_envelope_and_legacy_wire_format() -> Result<()> {
+    let mut server = Server::open_in_memory()?;
+    let previous = json!({"entity":"tasks","key":"a","at":1,"row":{"__fern_e2ee":1,"data":"ciphertext-1"}});
+    let next = json!({"entity":"tasks","key":"a","at":2,"row":{"__fern_e2ee":1,"data":"ciphertext-2"}});
+    server.sync(&json!({"device":"first","protocol":3,"changes":[previous]}))?;
+    let mut retry = json!({"device":"writer","protocol":3,"since":0,"changes":[next]});
+    assert_eq!(server.sync(&retry)?["superseded"], json!([previous]));
+    retry["changes"][0]["row"]["data"] = json!("fresh-nonce");
+    let repeated = server.sync(&retry)?;
+    assert_eq!(repeated["superseded"], json!([previous]));
+    for protocol in [1, 2] {
+        let read = server.sync(&json!({"device":"observer","protocol":protocol}))?;
+        assert!(read.get("superseded").is_none());
+        assert_eq!(read["changes"], retry["changes"]);
+    }
+    assert!(!needs_note_replay(&json!({"notes":"plain"}), &next["row"]));
+    assert!(!needs_note_replay(
+        &json!({"notes":"text"}),
+        &json!({"notes":"text"})
+    ));
+    assert!(!needs_note_replay(&json!({"notes":"text"}), &json!({"notes":""})));
+    assert!(!needs_note_replay(
+        &json!({"notes":"first"}),
+        &json!({"notes":"second","deleted_at":1})
+    ));
+    Ok(())
+}
+
+#[test]
+fn upgrading_v1_keeps_the_server_cursor_rows_and_attachment_keys() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE TABLE changes (
+             seq INTEGER PRIMARY KEY AUTOINCREMENT, entity TEXT NOT NULL, key TEXT NOT NULL,
+             at INTEGER NOT NULL, row TEXT, device TEXT NOT NULL, file_key TEXT, UNIQUE(entity, key)
+         );
+         INSERT INTO changes VALUES (42, 'task_attachments', 'photo', 7, '{}', 'one', 'blob42');
+         PRAGMA user_version = 1;",
+    )?;
+    let mut server = Server::init(db, None)?;
+    let version: i64 = server
+        .conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))?;
+    assert_eq!(version, 2);
+    let file_key: String = server.conn.query_row(
+        "SELECT file_key FROM changes WHERE seq=42 AND pending_task_conflict IS NULL",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(file_key, "blob42");
+    let reply = server.sync(&json!({"device":"two","protocol":3,"since":41}))?;
+    assert_eq!(reply["position"], 42);
+    assert_eq!(
+        reply["changes"],
+        json!([{"entity":"task_attachments","key":"photo","at":7,"row":{}}])
+    );
+    assert_eq!(reply["superseded"], json!([]));
+    Ok(())
+}

@@ -55,7 +55,7 @@ Even with E2EE enabled, `fern-server` must inspect minimal structural metadata t
 
 - `GET /health` *(unauthenticated)* — Returns HTTP `200` with:
   ```json
-  { "status": "ok", "version": "0.4.2", "protocol": 3, "min_protocol": 1 }
+  { "status": "ok", "version": "0.4.3", "protocol": 3, "min_protocol": 1 }
   ```
 - `POST /sync` *(Bearer auth)* — Exchanges row changes and returns `"protocol"` and `"min_protocol"`. Clients speaking an unsupported protocol version receive HTTP `426 Upgrade Required` with:
   ```json
@@ -71,6 +71,10 @@ On startup, `fern-server` runs `PRAGMA integrity_check(10)` and refuses to start
 ## Upgrading and paginated sync
 
 Client and server upgrades can be rolled out independently with Protocol v3. Keep the existing server database, sibling files directory, token and encryption settings. No cursor reset or re-encryption is required. Back up the database and its files before an upgrade. For a first download that previously hit the 32 MiB response limit, update the desktop client first.
+
+If devices can edit the same note offline, upgrade the server before bringing those edits online. Fern Server 0.4.3 adds a nullable column and a partial index to the server database (schema 1 → 2). The desktop database stays at 78. Older servers cannot repeat a conflict response lost after a successful write.
+
+When a v3 writer replaces an unseen task note, the server can return the previous row again if that device retries after losing the response. The server keeps at most one previous row alongside the current task until the writer acknowledges the sequence or the task is replaced or removed. Encrypted rows stay encrypted. Because the server cannot inspect encrypted notes, it applies this check to conflicting encrypted task rows. Keep backups, especially before further edits from other devices.
 
 - A v3 client can request a positive `limit` on the initial exchange and subsequent pulls. The server caps the row count at 5,000 and targets 8 MiB of encoded JSON per page. A single larger row can use the remaining response budget up to the 32 MiB transport cap, including conflict records and response metadata.
 - When `has_more` is true, the next request uses the returned `position` as `since`, the same `device`, and an empty `changes` array. Keep `superseded` rows from the push. Apply related pages together and update the local cursors only after the final transaction succeeds.

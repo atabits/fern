@@ -96,11 +96,17 @@ impl TodoView {
             self.sync_kanban_column_state(cx);
             cx.notify();
         }
+        if name == "show_completed" && self.uses_timeline_layout() {
+            self.timeline_visibility_changed(cx);
+        }
     }
 
     /// The header menu's View: list, kanban or timeline, one at a time.
     pub(super) fn set_layout(&mut self, kanban: bool, timeline: bool, cx: &mut Context<Self>) {
         let was_board = self.uses_board_layout();
+        if self.timeline.enabled != timeline {
+            self.clear_multi_selection(cx);
+        }
         self.completing.clear();
         self.close_card(cx);
         let key = self.view_key();
@@ -132,6 +138,9 @@ impl TodoView {
         self.check(result);
         self.reload_view_settings();
         self.sync_kanban_column_state(cx);
+        if group.is_some() && self.uses_timeline_layout() {
+            self.timeline_visibility_changed(cx);
+        }
         self.close_sort_menu(window, cx);
     }
 

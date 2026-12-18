@@ -1010,6 +1010,15 @@ pub fn next_days_rows_with(
     rows
 }
 
+/// Fill for Calendar day bars and Timeline. Each view supplies its own Color By tint.
+pub fn task_bar_fill(tint: Hsla, closed: bool, modern: bool) -> Hsla {
+    tint.opacity(match (closed, modern) {
+        (true, _) => 0.12,
+        (false, true) => 0.16,
+        (false, false) => 0.28,
+    })
+}
+
 /// The checkbox and flag tint for a priority; `None` for no priority.
 pub fn priority_color(priority: Priority, theme: &Theme) -> Option<Hsla> {
     match priority {

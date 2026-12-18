@@ -11,7 +11,10 @@ use crate::actions::{
 impl TodoView {
     /// Task ids in the order they are shown, for keyboard navigation.
     pub(super) fn visible_task_ids(&self, strings: &Strings, cx: &App) -> Vec<Id> {
-        if self.kanban.enabled && !self.timeline.enabled && !matches!(self.view, View::Trash | View::Completed | View::WontDo | View::Search(_)) {
+        if self.uses_timeline_layout() {
+            return self.timeline_task_ids(strings, cx);
+        }
+        if self.uses_board_layout() && self.kanban.enabled && !self.timeline.enabled {
             let mut ids = Vec::new();
             let push_cards = |cards: &[BoardCard], ids: &mut Vec<Id>| {
                 ids.extend(self.kanban_visible_rows(cards).into_iter().map(|r| r.task.id));
@@ -132,7 +135,13 @@ impl TodoView {
         let id = ids[next];
         self.selection_anchor = Some(id);
         self.select_in_current_layout(id, cx);
-        if let Some(ix) = self.list_entries.iter().position(|e| matches!(e, ListEntry::Row(Row::Task { task, .. }) if task.id == id)) {
+        self.reveal_keyboard_selection(id, cx);
+    }
+
+    pub(super) fn reveal_keyboard_selection(&self, id: Id, cx: &App) {
+        if self.uses_timeline_layout() {
+            self.reveal_timeline_bar(id, cx);
+        } else if let Some(ix) = self.list_entries.iter().position(|e| matches!(e, ListEntry::Row(Row::Task { task, .. }) if task.id == id)) {
             self.list_state.scroll_to_reveal_item(ix);
         }
     }
@@ -341,6 +350,8 @@ impl TodoView {
         self.timeline.scale_menu_open = false;
         self.timeline.tz_menu = false;
         self.timeline.arrange_open = false;
+        self.timeline.folded.clear();
+        self.timeline.scroll = gpui::ScrollHandle::new();
         self.suggestions_open = None;
         self.overlays.section_menu = None;
         self.overlays.postpone_menu = false;

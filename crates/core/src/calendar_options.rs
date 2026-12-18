@@ -107,9 +107,12 @@ const COLOR_BY: &str = "calendar_color_by";
 const HABIT_COLOR: &str = "calendar_habit_color";
 const COUNTDOWN_COLOR: &str = "calendar_countdown_color";
 const SECONDARY_TIMEZONE: &str = "calendar_secondary_timezone";
+/// Calendar and Timeline share the bar style, but choose their task colors independently.
+pub const CALENDAR_MODERN_SETTING: &str = "calendar_modern";
+
 /// The switches, in the order of `CalendarOptions::flags`.
 const FLAGS: [&str; 9] = [
-    "calendar_modern",
+    CALENDAR_MODERN_SETTING,
     "calendar_heatmap",
     "calendar_weekends",
     "calendar_completed",

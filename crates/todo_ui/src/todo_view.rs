@@ -141,6 +141,7 @@ struct KanbanState {
 
 struct TimelineState {
     pub enabled: bool,
+    pub scroll: gpui::ScrollHandle,
     pub cache: RefCell<Option<(timeline::TimelineCacheKey, Rc<timeline::TimelineCacheData>)>>,
     pub from: NaiveDate,
     pub scale: usize,
@@ -151,6 +152,7 @@ struct TimelineState {
     pub tz_input: Entity<TextInput>,
     pub color_by: ColorBy,
     pub show_weekends: bool,
+    pub modern: bool,
     pub folded: HashSet<String>,
 }
 
@@ -549,6 +551,7 @@ impl TodoView {
             },
             timeline: TimelineState {
                 enabled: false,
+                scroll: gpui::ScrollHandle::new(),
                 cache: RefCell::new(None),
                 from: Self::today(),
                 scale: 0,
@@ -559,6 +562,7 @@ impl TodoView {
                 tz_input: timeline_tz_input,
                 color_by: ColorBy::List,
                 show_weekends: true,
+                modern: false,
                 folded: HashSet::new(),
             },
             quick_add: QuickAddState {
@@ -656,6 +660,10 @@ impl TodoView {
     fn uses_board_layout(&self) -> bool {
         (self.kanban.enabled || self.timeline.enabled)
             && !matches!(self.view, View::Trash | View::Completed | View::WontDo | View::Search(_))
+    }
+
+    fn uses_timeline_layout(&self) -> bool {
+        self.uses_board_layout() && self.timeline.enabled && !self.kanban.enabled
     }
 
     fn uses_popup_details(&self) -> bool {
@@ -940,7 +948,7 @@ impl Render for TodoView {
         // The original's "too narrow" window: the details then follow View Options' layout.
         let popup_details = self.uses_popup_details();
         let kanban_view = self.uses_board_layout();
-        let timeline_view = kanban_view && self.timeline.enabled && !self.kanban.enabled;
+        let timeline_view = self.uses_timeline_layout();
         let detail_open = !popup_details
             && (!kanban_view || (self.selected.is_some() && !self.is_multi_selecting()) || self.list_activity.is_some());
         // The dragged width, narrowed while the window leaves the task list too little room.

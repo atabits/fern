@@ -186,14 +186,8 @@ impl TodoView {
             self.select_in_current_layout(focus_id, cx);
         } else {
             self.selected = Some(focus_id);
-            if let Some(ix) = self
-                .list_entries
-                .iter()
-                .position(|e| matches!(e, ListEntry::Row(Row::Task { task, .. }) if task.id == focus_id))
-            {
-                self.list_state.scroll_to_reveal_item(ix);
-            }
         }
+        self.reveal_keyboard_selection(focus_id, cx);
         cx.notify();
     }
 

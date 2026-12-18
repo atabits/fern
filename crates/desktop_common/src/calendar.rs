@@ -651,10 +651,26 @@ pub fn matching_timezone_names(query: &str, limit: usize) -> Vec<&'static str> {
         .collect()
 }
 
-/// Converts a local `DateTime` into the wall-clock `NaiveTime` of the named IANA time zone.
-pub fn time_in_timezone(local: chrono::DateTime<chrono::Local>, tz_name: &str) -> Option<NaiveTime> {
+/// Keep the date as well as the wall clock so a second clock can show day changes.
+pub fn datetime_in_timezone(
+    instant: chrono::DateTime<impl chrono::TimeZone>,
+    tz_name: &str,
+) -> Option<chrono::NaiveDateTime> {
     let tz: chrono_tz::Tz = tz_name.parse().ok()?;
-    Some(local.with_timezone(&tz).time())
+    Some(instant.with_timezone(&tz).naive_local())
+}
+
+/// A floating task keeps its local wall time. Anchored tasks use their own zone
+/// even when the device is in another one. Don't invent a time in a DST gap.
+pub fn task_datetime_in_timezone(task: &fern_core::Task, tz_name: &str) -> Option<chrono::NaiveDateTime> {
+    use chrono::TimeZone as _;
+    let wall = task.due_date?.and_time(task.due_time?);
+    if !task.is_floating
+        && let Some(source) = task.timezone.as_deref().and_then(|s| s.parse::<chrono_tz::Tz>().ok())
+    {
+        return datetime_in_timezone(source.from_local_datetime(&wall).earliest()?, tz_name);
+    }
+    datetime_in_timezone(chrono::Local.from_local_datetime(&wall).earliest()?, tz_name)
 }
 
 #[cfg(test)]
@@ -832,6 +848,33 @@ mod tests {
         assert_eq!(weeks.len(), 5);
         assert_eq!(weeks[0], week_from(day, Weekday::Mon));
         assert_eq!(weeks[4][0], weeks[0][0] + Duration::weeks(4));
+    }
+
+    #[test]
+    fn secondary_clock_uses_task_zone_and_crosses_dates_without_changing_the_task() {
+        use chrono::TimeZone as _;
+        let store = fern_core::Store::open_in_memory().unwrap();
+        let mut task = store.add_task("Clock").unwrap();
+        let day = d(2026, 12, 31);
+        task.due_date = Some(day);
+        task.timezone = Some("America/New_York".into());
+        task.is_floating = false;
+        assert_eq!(task_datetime_in_timezone(&task, "UTC"), None);
+        task.due_time = NaiveTime::from_hms_opt(12, 0, 0);
+        assert_eq!(task_datetime_in_timezone(&task, "Asia/Tokyo"), d(2027, 1, 1).and_hms_opt(2, 0, 0));
+        assert_eq!(task_datetime_in_timezone(&task, "Invalid/Zone"), None);
+        task.due_time = NaiveTime::from_hms_opt(0, 15, 0);
+        assert_eq!(task_datetime_in_timezone(&task, "America/Los_Angeles"), d(2026, 12, 30).and_hms_opt(21, 15, 0));
+        task.is_floating = true;
+        let local = chrono::Local.from_local_datetime(&day.and_time(task.due_time.unwrap())).earliest().unwrap();
+        assert_eq!(task_datetime_in_timezone(&task, "UTC"), Some(local.naive_utc()));
+        task.is_floating = false;
+        task.due_date = Some(d(2026, 3, 8));
+        task.due_time = NaiveTime::from_hms_opt(2, 30, 0);
+        assert_eq!(task_datetime_in_timezone(&task, "UTC"), None);
+        task.due_date = Some(d(2026, 11, 1));
+        task.due_time = NaiveTime::from_hms_opt(1, 30, 0);
+        assert_eq!(task_datetime_in_timezone(&task, "UTC"), d(2026, 11, 1).and_hms_opt(5, 30, 0));
     }
 
     #[test]

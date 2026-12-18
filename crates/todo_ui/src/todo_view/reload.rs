@@ -3,6 +3,7 @@
 
 use super::*;
 use desktop_common::task_snapshot::TaskSnapshot;
+use fern_core::calendar_options::CALENDAR_MODERN_SETTING;
 
 struct ReadOptions {
     view: View,
@@ -134,6 +135,7 @@ impl ReadOptions {
             "timeline_secondary_tz",
             "timeline_color_by",
             "timeline_show_weekends",
+            CALENDAR_MODERN_SETTING,
             "collapsed_folders",
             "collapsed_tags",
             "tags_collapsed",
@@ -311,6 +313,7 @@ impl TodoView {
             .and_then(|c| ColorBy::from_code(c))
             .unwrap_or(ColorBy::List);
         self.timeline.show_weekends = settings.get("timeline_show_weekends").map(String::as_str) != Some("0");
+        self.timeline.modern = settings.get(CALENDAR_MODERN_SETTING).is_some_and(|v| v == "1");
         self.timeline.scale = settings
             .get(&timeline_scale_key)
             .and_then(|s| s.parse().ok())
@@ -452,6 +455,9 @@ impl TodoView {
                 detail.set_lists(lists);
                 detail.refresh(selected, cx);
             });
+        }
+        if self.is_multi_selecting() && self.uses_timeline_layout() {
+            self.timeline_visibility_changed(cx);
         }
         self.sync_kanban_column_state(cx);
         self.refresh.mark_clean(cx);

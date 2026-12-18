@@ -903,11 +903,7 @@ impl CalendarView {
             .when(!edges.continues_right, |el| el.rounded_tr(px(3.)).rounded_br(px(3.)))
             .cursor_pointer()
             // Style → Item Style: Classic fills the bar, Modern tints it lighter with a colored edge.
-            .bg(tint.opacity(match (done, modern) {
-                (true, _) => 0.12,
-                (false, true) => 0.16,
-                (false, false) => 0.28,
-            }))
+            .bg(task_rows::task_bar_fill(tint, done, modern))
             .when(modern && !edges.continues_left, |el| el.border_l_2().border_color(tint))
             .hover(|s| s.bg(tint.opacity(0.4)))
             .when(edges.resize_start, |el| el.child(resize_handle(ResizeEdge::Start)))

@@ -286,7 +286,17 @@ impl CalendarView {
         let dialog = cx.new(|cx| CalendarOptionsDialog::new(store, page, cx));
         cx.subscribe(&dialog, |this, _, event: &OptionsEvent, cx| {
             match event {
-                OptionsEvent::Changed(options) => this.options = options.clone(),
+                OptionsEvent::Changed(options) => {
+                    // Timeline shares the Calendar bar style but has its own Color By.
+                    if this.options.modern != options.modern {
+                        crate::data_version::data_changed_scoped(
+                            cx.entity_id(),
+                            crate::data_version::DataScope::PREFS,
+                            cx,
+                        );
+                    }
+                    this.options = options.clone();
+                }
                 OptionsEvent::Closed => this.options_dialog = None,
             }
             this.reload(cx);

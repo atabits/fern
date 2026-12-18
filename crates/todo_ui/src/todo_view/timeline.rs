@@ -1,6 +1,11 @@
 use super::*;
 
 const ARRANGE_WIDTH: Pixels = px(220.);
+const BAR_HEIGHT: Pixels = px(32.);
+
+fn bar_top(row: usize) -> Pixels {
+    px(8. + 40. * row as f32)
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct TimelineCacheKey {
@@ -17,17 +22,32 @@ pub(super) struct TimelineCacheData {
     groups: Vec<TimelineGroup>,
 }
 
+fn secondary_time_label(day: NaiveDate, time: chrono::NaiveDateTime, strings: &Strings, cx: &App) -> String {
+    let label = crate::calendar::format_time(time.time(), strings, cx);
+    match (time.date() - day).num_days() {
+        0 => label,
+        delta => format!("{label}{delta:+}"),
+    }
+}
+
+fn task_clock_label(task: &Task, zone: &str, strings: &Strings, cx: &App) -> Option<String> {
+    let day = task.due_date?;
+    let primary = crate::calendar::format_time(task.due_time?, strings, cx);
+    let Some(time) = crate::calendar::task_datetime_in_timezone(task, zone) else {
+        // A nonexistent local time during a DST jump still has a saved wall clock.
+        return Some(primary);
+    };
+    let secondary = secondary_time_label(day, time, strings, cx);
+    Some(format!("{primary} ({secondary})"))
+}
+
 fn visible_timeline_bar(task: &Task, days: &[NaiveDate]) -> Option<(usize, usize)> {
     let start = task.due_date?;
-    let end = task.end_date.unwrap_or(start).max(start);
-    let first_day = *days.first()?;
-    let last_day = *days.last()?;
-    if end < first_day || start > last_day {
-        return None;
-    }
-    let first = days.iter().position(|d| *d >= start)?;
-    let last = days.iter().rposition(|d| *d <= end)?;
-    (last >= first).then_some((first, last - first + 1))
+    let end = task.effective_end_date()?;
+    // A range entirely on hidden days has no columns, even between visible dates.
+    let first = days.partition_point(|day| *day < start);
+    let after = days.partition_point(|day| *day <= end);
+    (first < after).then(|| (first, after - first))
 }
 
 impl TodoView {
@@ -36,7 +56,7 @@ impl TodoView {
         let result = self.store.set_setting("timeline_show_weekends", if next { "1" } else { "0" });
         self.check(result);
         self.timeline.show_weekends = next;
-        cx.notify();
+        self.timeline_visibility_changed(cx);
     }
 
     pub(super) fn set_timeline_color_by(&mut self, choice: ColorBy, cx: &mut Context<Self>) {
@@ -180,7 +200,10 @@ impl TodoView {
                                             .height(px(28.))
                                             .toggle_state(self.timeline.secondary_tz.is_none())
                                             .child(Label::new(strings.secondary_timezone_none).size(LabelSize::Small))
-                                            .on_click(cx.listener(|this, _, _, cx| this.set_timeline_secondary_tz(None, cx))),
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.set_timeline_secondary_tz(None, cx);
+                                                window.focus(&this.list_focus, cx);
+                                            })),
                                     )
                                     .children(tz_choices.into_iter().map(|zone| {
                                         let active = self.timeline.secondary_tz.as_deref() == Some(zone);
@@ -188,8 +211,9 @@ impl TodoView {
                                             .height(px(28.))
                                             .toggle_state(active)
                                             .child(Label::new(zone).size(LabelSize::Small).truncate())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                            .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.set_timeline_secondary_tz(Some(zone.to_owned()), cx);
+                                                window.focus(&this.list_focus, cx);
                                             }))
                                     })),
                             )
@@ -245,7 +269,7 @@ impl TodoView {
                                     this.timeline.scale_menu_open = false;
                                     let result = this.store.set_setting(&format!("timeline_scale:{}", this.view_key()), &i.to_string());
                                     this.check(result);
-                                    cx.notify();
+                                    this.timeline_visibility_changed(cx);
                                 }))
                         }))
                         .into_any_element(),
@@ -256,7 +280,7 @@ impl TodoView {
 
     /// The original's Timeline: the groups as rows, the coming days as columns (weekends shaded),
     /// and each dated task as a bar from its date to the end of its duration; a click opens it.
-    fn timeline_cache_data(&self, strings: &'static Strings, cx: &App) -> Rc<TimelineCacheData> {
+    fn timeline_cache_data(&self, strings: &Strings, cx: &App) -> Rc<TimelineCacheData> {
         let scale = self.timeline.scale;
         let from = self.timeline.from;
         let show_weekends = self.timeline.show_weekends;
@@ -310,6 +334,51 @@ impl TodoView {
         data
     }
 
+    /// Navigate the rendered bars, excluding folded groups, undated tasks and other periods.
+    pub(super) fn timeline_task_ids(&self, strings: &Strings, cx: &App) -> Vec<Id> {
+        self.timeline_cache_data(strings, cx)
+            .groups
+            .iter()
+            .filter(|(key, _, _)| !self.timeline.folded.contains(key))
+            .flat_map(|(_, _, bars)| bars.iter().map(|(task, _, _)| task.id))
+            .collect()
+    }
+
+    pub(super) fn timeline_visibility_changed(&mut self, cx: &mut Context<Self>) {
+        // Ctrl/Cmd-click extends a single selection too. Do not keep a hidden anchor.
+        if self.selected.is_some() || self.is_multi_selecting() {
+            let visible: HashSet<_> = self.timeline_task_ids(i18n::t(cx), cx).into_iter().collect();
+            if self.selected.is_some_and(|id| !visible.contains(&id)) || !self.multi_selected.is_subset(&visible) {
+                self.selected = None;
+                self.selection_anchor = None;
+                self.clear_multi_selection(cx);
+                self.detail.update(cx, |detail, cx| detail.show(None, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn reveal_timeline_bar(&self, id: Id, cx: &App) {
+        // Scroll children are groups. A single group can be taller than the viewport.
+        let scroll = &self.timeline.scroll;
+        let viewport = scroll.bounds();
+        let cached = self.timeline_cache_data(i18n::t(cx), cx);
+        for (i, (key, _, bars)) in cached.groups.iter().enumerate() {
+            if self.timeline.folded.contains(key) {
+                continue;
+            }
+            let Some(row) = bars.iter().position(|(task, _, _)| task.id == id) else { continue };
+            if let Some(group) = scroll.bounds_for_item(i) {
+                let mut offset = scroll.offset();
+                let y = group.top() + bar_top(row) + offset.y;
+                let last = (viewport.bottom() - BAR_HEIGHT).max(viewport.top());
+                offset.y += y.clamp(viewport.top(), last) - y;
+                scroll.set_offset(offset);
+            }
+            break;
+        }
+    }
+
     pub(super) fn render_timeline(&self, strings: &'static Strings, cx: &mut Context<Self>) -> AnyElement {
         let render = cx.processor(move |this, size: gpui::Size<Pixels>, _, cx| {
             let arrange = this.timeline.arrange_open && !this.is_current_view_archived_list();
@@ -356,20 +425,20 @@ impl TodoView {
         let tz_button = self.render_timeline_tz_button(strings, cx);
         let dual_clock = self.timeline.secondary_tz.as_deref().and_then(|tz_name| {
             let now_local = Local::now();
-            let sec_time = crate::calendar::time_in_timezone(now_local, tz_name)?;
+            let sec_time = crate::calendar::datetime_in_timezone(now_local, tz_name)?;
             let city = tz_name.rsplit('/').next().unwrap_or(tz_name).replace('_', " ");
             Some(format!(
                 "{} {} · {} {}",
                 strings.timezone_local,
                 crate::calendar::format_time(now_local.time(), strings, cx),
                 city,
-                crate::calendar::format_time(sec_time, strings, cx)
+                secondary_time_label(now_local.date_naive(), sec_time, strings, cx)
             ))
         });
         let shift = |delta: i64| {
             cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                 this.timeline.from += chrono::Duration::days(delta);
-                cx.notify();
+                this.timeline_visibility_changed(cx);
             })
         };
         // The day columns behind each row, so that weekends stay shaded all the way down; a bar
@@ -446,7 +515,7 @@ impl TodoView {
                     .child(Label::new(strings.today).size(LabelSize::Small))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.timeline.from = Self::today();
-                        cx.notify();
+                        this.timeline_visibility_changed(cx);
                     })),
             )
             .child(scale_button)
@@ -551,11 +620,12 @@ impl TodoView {
                                     .child(ui::text_with_overflow_tooltip("timeline-group-title", label.clone().into())),
                             )
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            window.focus(&this.list_focus, cx);
                             if !this.timeline.folded.remove(&fold_id) {
                                 this.timeline.folded.insert(fold_id.clone());
                             }
-                            cx.notify();
+                            this.timeline_visibility_changed(cx);
                         })),
                 )
                 .child(
@@ -575,11 +645,16 @@ impl TodoView {
             .min_h_0()
             .child(div().w(label_width).flex_none())
             .child(div().flex_1().h_full().mr(px(20.)).relative().child(backdrop(usize::MAX, cx)));
+        let grid = self.bind_task_list_actions(
+            v_flex().id("timeline").track_focus(&self.list_focus),
+            cx,
+        );
         v_flex()
             .size_full()
             .child(header)
             .child(
-                v_scroll("timeline-scroll", v_flex().id("timeline").children(rows).child(filler))
+                v_scroll("timeline-scroll", grid.children(rows).child(filler))
+                    .track_scroll(&self.timeline.scroll)
                     .flex_1()
                     .min_h_0(),
             )
@@ -604,24 +679,14 @@ impl TodoView {
         let completed = task.is_completed();
         let read_only = self.is_task_read_only(task);
         let tint = self.timeline_bar_color(task, &theme);
-        let fill_alpha = if completed { 0.3 } else { 0.75 };
-        let effective_bg = theme.colors().background.blend(tint.opacity(fill_alpha));
+        let fill = task_rows::task_bar_fill(tint, task.is_closed(), self.timeline.modern);
+        let effective_bg = theme.colors().background.blend(fill);
         let handle_title: SharedString = task.title.clone().into();
         let dragged = DraggedTask { id, title: handle_title.clone() };
         let span_start = task.due_date.unwrap_or_else(Self::today);
         let span_end = task.end_date.unwrap_or(span_start).max(span_start);
-        let sec_time_label = self.timeline.secondary_tz.as_deref().and_then(|tz_name| {
-            let d = task.due_date?;
-            let t = task.due_time?;
-            let naive = d.and_time(t);
-            let local_dt = Local.from_local_datetime(&naive).earliest()?;
-            let sec_time = crate::calendar::time_in_timezone(local_dt, tz_name)?;
-            Some(format!(
-                "{} ({})",
-                crate::calendar::format_time(t, strings, cx),
-                crate::calendar::format_time(sec_time, strings, cx)
-            ))
-        });
+        let sec_time_label = self.timeline.secondary_tz.as_deref()
+            .and_then(|zone| task_clock_label(task, zone, strings, cx));
         // A task owns its row. Short bars can use the free space on either side
         // for the title without changing their dates or covering another task.
         let outside = bar_width < px(if sec_time_label.is_some() { 220. } else { 132. })
@@ -670,7 +735,9 @@ impl TodoView {
                 })
                 .when(read_only, |el| el.cursor_pointer())
                 .tooltip(Tooltip::text(bar_tooltip.clone()))
-                .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    this.handle_row_click(id, event.modifiers(), window, cx);
+                }))
         };
         let label = target("body")
             .px_1()
@@ -743,10 +810,10 @@ impl TodoView {
         div()
             .id(SharedString::from(format!("timeline-{group}-{id}")))
             .absolute()
-            .top(px(8. + 40. * row as f32))
+            .top(bar_top(row))
             .w_full()
-            .h(px(32.))
-            .when(self.selected == Some(id), |el| el.rounded(px(6.)).bg(theme.colors().accent.opacity(0.10)))
+            .h(BAR_HEIGHT)
+            .when(self.is_task_selected(id), |el| el.rounded(px(6.)).bg(theme.colors().accent.opacity(0.10)))
             .child(
                 div()
                     .absolute()
@@ -758,7 +825,7 @@ impl TodoView {
                         h_flex()
                             .size_full()
                             .rounded(px(8.))
-                            .bg(tint.opacity(fill_alpha))
+                            .bg(fill)
                             .child(resize_handle(ResizeEdge::Start))
                             .child(middle.flex_1())
                             .child(resize_handle(ResizeEdge::End)),
@@ -906,5 +973,199 @@ impl TodoView {
                 }
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open_all(
+        store: Rc<Store>,
+        height: f32,
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<TodoView>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            theme::init(cx);
+            cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+            crate::keymap::load_default(&assets::Assets, cx).unwrap();
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store, window, cx));
+        cx.simulate_resize(gpui::size(px(1100.), px(height)));
+        cx.update(|window, cx| view.update(cx, |v, cx| v.select_view(View::All, window, cx)));
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn timeline_keyboard_uses_the_visible_range_and_unfolded_groups(cx: &mut gpui::TestAppContext) {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let day = TodoView::today();
+        store.set_setting("group:all", GroupBy::Date.key()).unwrap();
+        let add = |name: &str, offset| {
+            let task = store.add_task(name).unwrap();
+            store.set_due(task.id, Some(day + Duration::days(offset)), None).unwrap();
+            task.id
+        };
+        add("Past", -5);
+        let now = add("Today", 0);
+        let next = add("Tomorrow", 1);
+        add("Later", 60);
+        store.add_task("Undated").unwrap();
+        let original = store.tasks().unwrap();
+        let (view, cx) = open_all(store.clone(), 580., cx);
+        cx.simulate_keystrokes("v t");
+        cx.run_until_parked();
+        let header = cx.update(|_, cx| {
+            let v = view.read(cx);
+            assert!(v.uses_timeline_layout());
+            assert_eq!(v.visible_task_ids(i18n::t(cx), cx), vec![now, next]);
+            let cached = v.timeline_cache_data(i18n::t(cx), cx);
+            let group = cached.groups.iter().position(|(_, _, bars)| bars.iter().any(|b| b.0.id == now)).unwrap();
+            let bounds = v.timeline.scroll.bounds_for_item(group).unwrap();
+            gpui::point(bounds.left() + px(16.), bounds.top() + px(18.))
+        });
+        cx.simulate_keystrokes("down");
+        cx.update(|_, cx| assert_eq!(view.read(cx).selected, Some(now)));
+        // A later Ctrl/Cmd click must not re-select the previously focused, folded bar.
+        cx.simulate_click(header, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let v = view.read(cx);
+            assert!(v.selected_task_ids().is_empty());
+            assert!(v.selection_anchor.is_none());
+        });
+        cx.simulate_click(header, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down shift-down");
+        cx.update(|_, cx| assert_eq!(view.read(cx).multi_selected, HashSet::from([now, next])));
+        cx.simulate_click(header, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let v = view.read(cx);
+            assert!(v.multi_selected.is_empty());
+            assert_eq!(v.visible_task_ids(i18n::t(cx), cx), vec![next]);
+        });
+        cx.simulate_keystrokes("secondary-a");
+        cx.update(|_, cx| assert_eq!(view.read(cx).selected_task_ids(), vec![next]));
+        cx.simulate_click(header, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("secondary-a");
+        cx.update(|_, cx| assert_eq!(view.read(cx).multi_selected, HashSet::from([now, next])));
+        cx.simulate_keystrokes("v l");
+        cx.update(|_, cx| {
+            assert!(!view.read(cx).uses_board_layout());
+            assert_eq!(view.read(cx).visible_task_ids(i18n::t(cx), cx).len(), 5);
+        });
+        assert_eq!(store.tasks().unwrap(), original);
+    }
+
+    #[gpui::test]
+    fn timeline_selection_cannot_include_newly_hidden_bars(cx: &mut gpui::TestAppContext) {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        store.set_setting("timeline:all", "1").unwrap();
+        store.set_setting("group:all", GroupBy::None.key()).unwrap();
+        let day = TodoView::today();
+        let open = store.add_task("Open").unwrap().id;
+        let done = store.add_task("Done").unwrap().id;
+        store.set_due(open, Some(day), None).unwrap();
+        store.set_due(done, Some(day), None).unwrap();
+        store.set_completed(done, true).unwrap();
+        let original = store.tasks().unwrap();
+        let (view, cx) = open_all(store.clone(), 580., cx);
+        cx.simulate_keystrokes("secondary-a");
+        cx.update(|_, cx| view.update(cx, |v, cx| {
+            assert_eq!(v.multi_selected, HashSet::from([open, done]));
+            v.toggle_view_flag("show_completed", true, cx);
+            assert!(v.selected_task_ids().is_empty());
+        }));
+        cx.simulate_keystrokes("secondary-a");
+        cx.update(|_, cx| view.update(cx, |v, cx| {
+            assert_eq!(v.selected_task_ids(), vec![open]);
+            v.toggle_view_flag("show_completed", true, cx);
+            assert_eq!(v.selected_task_ids(), vec![open]);
+            v.timeline.from = day + Duration::days(7);
+            v.timeline_visibility_changed(cx);
+            assert!(v.selected_task_ids().is_empty());
+        }));
+        assert_eq!(store.tasks().unwrap(), original);
+    }
+
+    #[gpui::test]
+    fn timeline_keyboard_reveals_bars_inside_a_tall_group(cx: &mut gpui::TestAppContext) {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        store.set_setting("timeline:all", "1").unwrap();
+        store.set_setting("group:all", GroupBy::None.key()).unwrap();
+        for i in 0..24 {
+            let task = store.add_task(&format!("Bar {i}")).unwrap();
+            store.set_due(task.id, Some(TodoView::today()), None).unwrap();
+        }
+        let (view, cx) = open_all(store, 440., cx);
+        cx.simulate_keystrokes("up");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let v = view.read(cx);
+            let ids = v.visible_task_ids(i18n::t(cx), cx);
+            assert_eq!(v.selected, ids.last().copied());
+            let scroll = &v.timeline.scroll;
+            let top = scroll.bounds_for_item(0).unwrap().top() + bar_top(ids.len() - 1) + scroll.offset().y;
+            assert!(top >= scroll.bounds().top());
+            assert!(top + BAR_HEIGHT <= scroll.bounds().bottom() + px(1.));
+        });
+    }
+
+    #[gpui::test]
+    fn timeline_clock_keeps_saved_time_in_dst_gaps_and_marks_day_changes(cx: &mut gpui::TestAppContext) {
+        let store = Store::open_in_memory().unwrap();
+        let mut task = store.add_task("Early").unwrap();
+        task.timezone = Some("America/New_York".into());
+        task.is_floating = false;
+        task.due_date = NaiveDate::from_ymd_opt(2027, 3, 14);
+        cx.update(|cx| {
+            let strings = &i18n::EN;
+            assert_eq!(task_clock_label(&task, "UTC", strings, cx), None);
+            task.due_time = chrono::NaiveTime::from_hms_opt(2, 30, 0);
+            let primary = crate::calendar::format_time(task.due_time.unwrap(), strings, cx);
+            assert_eq!(task_clock_label(&task, "UTC", strings, cx), Some(primary));
+            task.due_time = chrono::NaiveTime::from_hms_opt(1, 30, 0);
+            let west = task_clock_label(&task, "America/Los_Angeles", strings, cx).unwrap();
+            assert!(west.ends_with("-1)"));
+            task.due_time = chrono::NaiveTime::from_hms_opt(23, 45, 0);
+            let east = task_clock_label(&task, "Asia/Tokyo", strings, cx).unwrap();
+            assert!(east.ends_with("+1)"));
+        });
+    }
+
+    #[test]
+    fn projected_bars_match_calendar_days_across_year_and_hidden_weekends() {
+        let store = Store::open_in_memory().unwrap();
+        let mut task = store.add_task("Range").unwrap();
+        let start = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap(); // Friday
+        let day = |offset| start + Duration::days(offset);
+        for count in [0, 10, 22, 45] {
+            for weekends in [false, true] {
+                let days: Vec<_> = (0..count)
+                    .map(day)
+                    .filter(|d| weekends || d.weekday().number_from_monday() <= 5)
+                    .collect();
+                task.due_date = None;
+                task.end_date = None;
+                assert_eq!(visible_timeline_bar(&task, &days), None);
+                for first in -3..=count + 1 {
+                    task.due_date = Some(day(first));
+                    for len in [-1, 0, 1, 2, 6, 45] {
+                        task.end_date = (len != 0).then(|| day(first + len));
+                        let columns: Vec<_> = days.iter().enumerate()
+                            .filter_map(|(i, date)| task.occurs_on(*date).then_some(i))
+                            .collect();
+                        assert_eq!(
+                            visible_timeline_bar(&task, &days),
+                            columns.first().map(|&i| (i, columns.len())),
+                            "count={count} weekends={weekends} first={first} len={len}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

@@ -5259,6 +5259,7 @@ fn reload_inner_batches_view_kanban_timeline_and_section_color_settings(cx: &mut
     store.set_setting("timeline_secondary_tz", "America/New_York").unwrap();
     store.set_setting("timeline_color_by", "priority").unwrap();
     store.set_setting("timeline_show_weekends", "0").unwrap();
+    store.set_setting("calendar_modern", "1").unwrap();
     store.set_setting(&format!("kanban:section_color:{}", sec_a.id), "#ff5500").unwrap();
     store.set_setting(&format!("kanban:section_color:{}", sec_b.id), "").unwrap();
     store.set_setting("collapsed_folders", &folder.id.to_string()).unwrap();
@@ -5288,6 +5289,7 @@ fn reload_inner_batches_view_kanban_timeline_and_section_color_settings(cx: &mut
         assert_eq!(v.timeline.secondary_tz.as_deref(), Some("America/New_York"));
         assert_eq!(v.timeline.color_by, ColorBy::Priority);
         assert!(!v.timeline.show_weekends);
+        assert!(v.timeline.modern);
         assert_eq!(v.timeline.scale, 2);
         assert_eq!(v.kanban.section_colors.get(&sec_a.id).map(String::as_str), Some("#ff5500"));
         assert!(!v.kanban.section_colors.contains_key(&sec_b.id));

@@ -1,4 +1,4 @@
-use gpui::{AnyView, App, AppContext as _, Context, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px};
+use gpui::{AnyView, App, AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Styled, Window, div, px};
 use theme::ActiveTheme;
 
 /// A small text tooltip. Use with `.tooltip(Tooltip::text("…"))` on a stateful element.
@@ -17,7 +17,12 @@ impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors();
         let phase = crate::motion::enter("tooltip", crate::motion::MICRO, window, cx);
-        div().opacity(crate::motion::ease(phase))
+        div()
+            .debug_selector(|| "tooltip".to_owned())
+            .opacity(crate::motion::ease(phase))
+            // A tooltip wider than its window cannot be repositioned into view.
+            .max_w((window.viewport_size().width - px(16.)).max(px(0.)))
+            .whitespace_normal()
             .px_2()
             .py_1()
             .rounded(px(6.))
@@ -28,6 +33,35 @@ impl Render for Tooltip {
             .text_color(colors.text)
             .text_size(px(12.))
             .child(self.text.clone())
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn long_tooltip_wraps_inside_the_viewport(cx: &mut gpui::TestAppContext) {
+    // A window root always fills the viewport. Measure a content-sized child as on hover.
+    struct Host(gpui::Entity<Tooltip>);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().flex().items_start().child(self.0.clone())
+        }
+    }
+
+    cx.update(theme::init);
+    let tip = cx.new(|_| Tooltip { text: "Short".into() });
+    let (_, cx) = cx.add_window_view(|_, _| Host(tip.clone()));
+    cx.simulate_resize(gpui::size(px(320.), px(240.)));
+    cx.run_until_parked();
+    let one_line = cx.debug_bounds("tooltip").unwrap().size.height;
+    for title in ["West–East 東京 Обсуждение ".repeat(8), "Worldwide12345".repeat(17)] {
+        tip.update(cx, |tip, cx| {
+            tip.text = title.into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("tooltip").unwrap();
+        assert!(bounds.size.width <= px(304.));
+        assert!(bounds.size.height > one_line);
     }
 }
 

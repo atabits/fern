@@ -2,6 +2,19 @@ use super::*;
 use crate::i18n::{EN, RU};
 use uuid::Uuid;
 
+#[test]
+fn task_bar_fill_preserves_tint_and_matches_calendar_style() {
+    for theme in [Theme::light(), Theme::dark()] {
+        for tint in [theme.colors().accent, theme.status().error, theme.status().info] {
+            assert_eq!(task_bar_fill(tint, false, false), tint.opacity(0.28));
+            assert_eq!(task_bar_fill(tint, false, true), tint.opacity(0.16));
+            for modern in [false, true] {
+                assert_eq!(task_bar_fill(tint, true, modern), tint.opacity(0.12));
+            }
+        }
+    }
+}
+
 fn task(title: &str) -> Task {
     Task {
         id: Uuid::now_v7(),

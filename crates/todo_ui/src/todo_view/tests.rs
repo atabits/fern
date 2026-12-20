@@ -5712,3 +5712,55 @@ fn submitting_to_a_deleted_kanban_section_keeps_text_and_publishes_no_change(cx:
         assert_eq!(after[1], before[1] + 1);
     }));
 }
+
+#[gpui::test]
+fn kanban_reorder_matches_reopened_task_card(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let list = store.create_list("Board").unwrap().id;
+    let parent = store.add_task("Pack").unwrap().id;
+    store.set_list(parent, Some(list)).unwrap();
+    let first = store.add_subtask(parent, "Passport").unwrap().id;
+    let second = store.add_subtask(parent, "Charger").unwrap().id;
+    let third = store.add_subtask(parent, "Jacket").unwrap().id;
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+
+    let (view, board) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::List(list), cx);
+        view.set_layout(true, false, cx);
+        view
+    });
+    board.simulate_resize(gpui::size(px(1280.), px(800.)));
+    board.run_until_parked();
+    let bounds = |cx: &mut gpui::VisualTestContext, prefix: &str, id: Id| {
+        cx.debug_bounds(format!("{prefix}-{id}").leak()).unwrap()
+    };
+    let from = bounds(board, "card-sub", first).center();
+    let target = bounds(board, "card-sub", third);
+    let to = point(from.x, target.top() + px(6.));
+    let mods = Modifiers::default();
+    board.simulate_mouse_move(from, None, mods);
+    board.simulate_mouse_down(from, MouseButton::Left, mods);
+    board.simulate_mouse_move(point(from.x + px(8.), from.y), Some(MouseButton::Left), mods);
+    board.simulate_mouse_move(to, Some(MouseButton::Left), mods);
+    board.run_until_parked();
+    board.simulate_mouse_up(to, MouseButton::Left, mods);
+    board.run_until_parked();
+    let visible = board.update(|_, cx| view.read(cx).visible_task_ids(i18n::t(cx), cx));
+    assert_eq!(visible, [parent, first, third, second]);
+
+    let (_, panel) = cx.add_window_view(|window, cx| {
+        let mut panel = TaskDetail::new(store.clone(), window, cx);
+        panel.set_card(false);
+        panel.show(store.task(parent).unwrap(), cx);
+        panel
+    });
+    panel.simulate_resize(gpui::size(px(402.), px(800.)));
+    panel.run_until_parked();
+    let ys = [first, third, second].map(|id| bounds(panel, "subtask-row", id).top());
+    assert!(ys[0] < ys[1] && ys[1] < ys[2], "positions={ys:?}");
+}

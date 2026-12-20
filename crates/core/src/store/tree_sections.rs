@@ -80,13 +80,19 @@ impl Store {
         })
     }
 
-    /// Direct subtasks of `parent` that are not in the trash, oldest first.
+    /// Preserve the legacy, oldest-first order for existing API and plugin consumers.
     pub fn subtasks(&self, parent: Id) -> Result<Vec<Task>> {
+        let mut subtasks = self.subtasks_in_task_order(parent)?;
+        subtasks.reverse();
+        Ok(subtasks)
+    }
+
+    /// Direct, non-trashed children in the same order as the task list and manual Kanban.
+    pub fn subtasks_in_task_order(&self, parent: Id) -> Result<Vec<Task>> {
         let mut stmt = self.conn.prepare_cached(SELECT_SUBTASKS_SQL)?;
         let mut subtasks: Vec<Task> = stmt
             .query_map([parent.to_string()], task_from_row)?
             .collect::<Result<_, _>>()?;
-        subtasks.reverse();
         self.hydrate_tasks(&mut subtasks)?;
         Ok(subtasks)
     }

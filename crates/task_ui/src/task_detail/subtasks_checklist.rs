@@ -12,7 +12,7 @@ use super::{ChecklistRow, FocusTarget, OpenTask, StickyPaletteTokens, TaskDetail
 impl TaskDetail {
     pub(super) fn sync_subtasks(&mut self) {
         self.session.subtasks = match self.task_id() {
-            Some(id) => self.session.store.subtasks(id).unwrap_or_default(),
+            Some(id) => self.session.store.subtasks_in_task_order(id).unwrap_or_default(),
             None => Vec::new(),
         };
         let parent_id = self.session.task.as_ref().and_then(|task| task.parent_id);

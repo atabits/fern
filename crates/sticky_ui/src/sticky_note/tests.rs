@@ -922,3 +922,25 @@ fn quick_note_replaces_unavailable_targets_once(cx: &mut TestAppContext) {
     store.set_setting(LAST_QUICK_NOTE, "invalid").unwrap();
     replace(fifth);
 }
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn open_sticky_follows_manual_subtask_order_after_an_external_move(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let root = store.add_task("Trip").unwrap().id;
+    let a = store.add_subtask(root, "First").unwrap().id;
+    let b = store.add_subtask(root, "Second").unwrap().id;
+    cx.update(theme::init);
+    let (_, cx) = cx.add_window_view(|window, cx| new_note(store.clone(), root, window, cx));
+    cx.simulate_resize(size(px(360.), px(600.)));
+    cx.run_until_parked();
+    let row = |cx: &mut gpui::VisualTestContext, id| {
+        cx.debug_bounds(format!("subtask-row-{id}").leak()).unwrap().top()
+    };
+    assert!(row(cx, b) < row(cx, a));
+    store.move_task(a, b, false).unwrap();
+    let other = cx.update(|_, cx| cx.new(|_| ()).entity_id());
+    cx.update(|_, cx| data_changed(other, cx));
+    cx.run_until_parked();
+    assert!(row(cx, a) < row(cx, b));
+}

@@ -874,3 +874,145 @@ fn horizons_drag_preserves_deadline_across_buckets(cx: &mut TestAppContext) {
     assert_eq!(moved_span.due_date, Some(today));
     assert_eq!(moved_span.end_date, Some(today + Duration::days(2)));
 }
+
+fn drag_to(
+    cx: &mut gpui::VisualTestContext,
+    task: Id,
+    destination: impl Into<String>,
+) {
+    let start = bounds_of(cx, format!("horizons-task-{task}")).unwrap().center();
+    let end = bounds_of(cx, destination).unwrap().center();
+    let mods = Modifiers::default();
+    cx.simulate_mouse_move(start, None, mods);
+    cx.simulate_mouse_down(start, MouseButton::Left, mods);
+    cx.simulate_mouse_move(gpui::point(start.x + px(9.), start.y), Some(MouseButton::Left), mods);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), mods);
+    cx.simulate_mouse_up(end, MouseButton::Left, mods);
+    cx.run_until_parked();
+}
+
+fn select_project(cx: &mut gpui::VisualTestContext, project: Id) {
+    click(cx, "horizons-btn-filter");
+    click(cx, format!("horizons-filter-board-{project}"));
+    click(cx, "horizons-btn-filter");
+}
+
+#[gpui::test]
+fn project_filter_scopes_unscheduled_tasks_creation_and_collapsed_count(cx: &mut TestAppContext) {
+    setup_app(cx);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let project = store.create_list("Trip").unwrap().id;
+    let nested = store.add_list(&ListDraft {
+        name: "Travel".into(),
+        parent_id: Some(project),
+        ..Default::default()
+    }).unwrap().id;
+    let other = store.create_list("Home").unwrap().id;
+    let add = |title: &str, list_id| store.create_task(TaskDraft {
+        title: title.into(), list_id, ..Default::default()
+    }, false).unwrap().id;
+    let global = add("Inbox", None);
+    let work = add("Trip task", Some(project));
+    let child = add("Travel task", Some(nested));
+    let unrelated = add("Unrelated", Some(other));
+    let done = add("Done", Some(project));
+    store.set_completed(done, true).unwrap();
+
+    let (view, cx) = cx.add_window_view(|window, cx| HorizonsView::new(store.clone(), window, cx));
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    let ids = |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| {
+        v.inbox_tasks().iter().map(|task| task.id).collect::<Vec<_>>()
+    });
+    assert_eq!(ids(cx), [global]);
+    click(cx, "horizons-collapse-inbox");
+    select_project(cx, project);
+    assert_eq!(view.read_with(cx, |v, _| v.open_inbox_count()), 2);
+    click(cx, "horizons-strip-inbox");
+    assert_eq!(ids(cx), [work, child]);
+    for id in [global, unrelated, done] {
+        assert!(bounds_of(cx, format!("horizons-task-{id}")).is_none());
+    }
+    click(cx, "inline-add-inbox");
+    cx.simulate_input("Pack");
+    cx.simulate_keystrokes("enter escape");
+    cx.run_until_parked();
+    let added = store.tasks().unwrap().into_iter().find(|t| t.title == "Pack").unwrap();
+    assert_eq!(added.list_id, Some(project));
+    assert!(bounds_of(cx, format!("horizons-task-{}", added.id)).is_some());
+    click(cx, "horizons-btn-filter");
+    click(cx, "horizons-filter-reset");
+    assert_eq!(ids(cx), [global]);
+}
+
+#[gpui::test]
+fn filtered_drops_and_undo_preserve_tree_on_both_replicas(cx: &mut TestAppContext) {
+    setup_app(cx);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let peer = Store::open_in_memory().unwrap();
+    let project = store.create_list("Trip").unwrap().id;
+    let nested = store.add_list(&ListDraft {
+        name: "Travel".into(), parent_id: Some(project), ..Default::default()
+    }).unwrap().id;
+    let section = store.add_list_section(Some(nested), "Next").unwrap().id;
+    let today = HorizonsView::today();
+    let tomorrow = today.succ_opt().unwrap();
+    let start = chrono::NaiveTime::from_hms_opt(9, 15, 0).unwrap();
+    let end = chrono::NaiveTime::from_hms_opt(11, 0, 0).unwrap();
+    let parent = store.create_task(TaskDraft {
+        title: "Tickets".into(), list_id: Some(nested), section_id: Some(section),
+        due_date: Some(today), due_time: Some(start), end_date: Some(tomorrow),
+        end_time: Some(end), deadline: Some(tomorrow), ..Default::default()
+    }, false).unwrap().id;
+    let child = store.add_subtask(parent, "Compare fares").unwrap().id;
+    let week = Horizon::current_week(today);
+    let month = Horizon::current_month(today);
+    store.set_horizon(child, Some(week)).unwrap();
+    let mut cursor = 0;
+    let mut verify = |planned: bool, child_horizon| {
+        let (changes, next) = store.changes_since(cursor).unwrap();
+        peer.apply_changes(&changes).unwrap();
+        cursor = next;
+        for db in [store.as_ref(), &peer] {
+            let p = db.task(parent).unwrap().unwrap();
+            let c = db.task(child).unwrap().unwrap();
+            for t in [&p, &c] {
+                assert_eq!((t.list_id, t.section_id), (Some(nested), Some(section)));
+            }
+            assert_eq!(c.parent_id, Some(parent));
+            assert_eq!(c.horizon, child_horizon);
+            assert_eq!(p.deadline, Some(tomorrow));
+            assert_eq!((p.due_date, p.due_time), (planned.then_some(today), planned.then_some(start)));
+            assert_eq!((p.end_date, p.end_time), (planned.then_some(tomorrow), planned.then_some(end)));
+        }
+    };
+    verify(true, Some(week));
+
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let v = HorizonsView::new(store.clone(), window, cx);
+        window.focus(&v.focus_handle(cx), cx);
+        v
+    });
+    cx.simulate_resize(size(px(1440.), px(900.)));
+    cx.run_until_parked();
+    select_project(cx, project);
+    drag_to(cx, child, format!("horizons-col-horizon-{}", month.as_code()));
+    verify(true, Some(month));
+    click(cx, "horizons-collapse-inbox");
+    drag_to(cx, parent, "horizons-strip-inbox");
+    verify(false, Some(month));
+    cx.simulate_keystrokes("secondary-z");
+    cx.run_until_parked();
+    verify(true, Some(month));
+    cx.simulate_keystrokes("secondary-shift-z");
+    cx.run_until_parked();
+    verify(false, Some(month));
+
+    click(cx, "horizons-strip-inbox");
+    assert!(bounds_of(cx, format!("horizons-task-{parent}")).is_some());
+    drag_to(cx, child, "horizons-col-inbox");
+    verify(false, None);
+    cx.simulate_keystrokes("secondary-z");
+    cx.run_until_parked();
+    verify(false, Some(month));
+}

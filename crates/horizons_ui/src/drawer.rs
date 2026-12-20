@@ -7,6 +7,7 @@ use desktop_common::colors;
 use desktop_common::data_version::data_changed;
 use desktop_common::layout;
 use desktop_common::undo::UndoAction;
+use fern_core::store::ScheduleTarget;
 use fern_core::{Horizon, Id, Priority, Task};
 use fern_i18n as i18n;
 use gpui::{AnyElement, Context, FontWeight, Hsla, MouseButton, SharedString, Window, div, px};
@@ -77,7 +78,7 @@ impl HorizonsView {
                     false
                 }
             }
-            ColumnTarget::Inbox => false,
+            ColumnTarget::Inbox | ColumnTarget::Unscheduled => false,
         };
         if changed {
             data_changed(cx.entity_id(), cx);
@@ -91,50 +92,13 @@ impl HorizonsView {
         dest: Option<ColumnTarget>,
         cx: &mut Context<Self>,
     ) {
-        let Some(task) = self.tasks.iter().find(|t| t.id == task_id).cloned() else {
-            return;
+        let target = match dest {
+            Some(ColumnTarget::Day(day)) => ScheduleTarget::Day(day),
+            Some(ColumnTarget::Horizon(horizon)) => ScheduleTarget::Horizon(horizon),
+            Some(ColumnTarget::Unscheduled) | None => ScheduleTarget::Unscheduled,
+            Some(ColumnTarget::Inbox) => return,
         };
-        let changed = match dest {
-            Some(ColumnTarget::Day(day)) => {
-                if task.end_date.is_some() {
-                    self.store.move_dates(task_id, day).is_ok()
-                } else {
-                    self.store.set_due(task_id, Some(day), task.due_time).is_ok()
-                }
-            }
-            Some(ColumnTarget::Horizon(horizon)) => {
-                if self.store.set_horizon(task_id, Some(horizon)).is_ok() {
-                    if task.due_date.is_none() {
-                        self.push_undo(UndoEntry::Single(UndoAction::RestoreHorizon {
-                            id: task_id,
-                            before: task.horizon,
-                            after: Some(horizon),
-                        }));
-                    }
-                    true
-                } else {
-                    false
-                }
-            }
-            None => {
-                let ok_due = self.store.set_due(task_id, None, None).is_ok();
-                let ok_h = self.store.set_horizon(task_id, None).is_ok();
-                if ok_due && ok_h {
-                    if task.due_date.is_none() && task.horizon.is_some() {
-                        self.push_undo(UndoEntry::Single(UndoAction::RestoreHorizon {
-                            id: task_id,
-                            before: task.horizon,
-                            after: None,
-                        }));
-                    }
-                    true
-                } else {
-                    false
-                }
-            }
-            Some(ColumnTarget::Inbox) => false,
-        };
-        if changed {
+        if self.reschedule(task_id, target) {
             data_changed(cx.entity_id(), cx);
             self.reload(cx);
         }
@@ -146,51 +110,19 @@ impl HorizonsView {
             || self.filter_priority.is_some()
     }
 
-    pub(super) fn matches_filter(&self, task: &Task) -> bool {
-        if let Some(board_id) = self.filter_board {
-            let subtree = fern_core::ListTree::build(&self.lists).active_subtree_ids(board_id);
-            if !task.list_id.is_some_and(|lid| subtree.contains(&lid)) {
-                return false;
-            }
+    pub(super) fn task_filter(&self) -> impl Fn(&Task) -> bool {
+        let board_subtree = self.filter_board
+            .map(|board_id| fern_core::ListTree::build(&self.lists).active_subtree_ids(board_id));
+        move |task| {
+            board_subtree.as_ref().is_none_or(|ids| task.list_id.is_some_and(|id| ids.contains(&id)))
+                && self.filter_tag.as_ref().is_none_or(|tag| task.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
+                && self.filter_priority.is_none_or(|priority| task.priority == priority)
         }
-        if let Some(tag) = &self.filter_tag
-            && !task.tags.iter().any(|t| t.eq_ignore_ascii_case(tag))
-        {
-            return false;
-        }
-        if let Some(priority) = self.filter_priority
-            && task.priority != priority
-        {
-            return false;
-        }
-        true
     }
 
     pub(super) fn filter_vec<'a>(&self, items: Vec<&'a Task>) -> Vec<&'a Task> {
-        let board_subtree = self
-            .filter_board
-            .map(|board_id| fern_core::ListTree::build(&self.lists).active_subtree_ids(board_id));
-        items
-            .into_iter()
-            .filter(|t| {
-                if let Some(subtree) = &board_subtree
-                    && !t.list_id.is_some_and(|lid| subtree.contains(&lid))
-                {
-                    return false;
-                }
-                if let Some(tag) = &self.filter_tag
-                    && !t.tags.iter().any(|x| x.eq_ignore_ascii_case(tag))
-                {
-                    return false;
-                }
-                if let Some(priority) = self.filter_priority
-                    && t.priority != priority
-                {
-                    return false;
-                }
-                true
-            })
-            .collect()
+        let matches = self.task_filter();
+        items.into_iter().filter(|task| matches(task)).collect()
     }
 
     pub(super) fn render_drawer(&self, task_id: Id, today: NaiveDate, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -648,6 +580,7 @@ impl HorizonsView {
             .child(
                 v_flex().gap(px(2.)).children(HorizonSlot::ALL.into_iter().map(|slot| {
                     let visible = !self.collapsed_cols.contains(&slot);
+                    let label = if slot == HorizonSlot::Inbox { self.inbox_label(strings) } else { slot.full_label(strings) };
                     let slot_key = slot.key();
                     h_flex()
                         .id(SharedString::from(format!("horizons-opt-col-{slot_key}")))
@@ -663,7 +596,7 @@ impl HorizonsView {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_slot_collapsed(slot, cx);
                         }))
-                        .child(Label::new(slot.full_label(strings)).size(LabelSize::Small))
+                        .child(Label::new(label).size(LabelSize::Small))
                         .child(
                             Icon::new(IconName::Check)
                                 .size(IconSize::Small)

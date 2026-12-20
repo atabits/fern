@@ -35,11 +35,13 @@ mod habits;
 mod lists_tags;
 mod migrations;
 mod restore;
+mod schedule;
 mod settings;
 mod task_mutations;
 mod templates;
 mod tree_sections;
 
+pub use schedule::{ScheduleChange, ScheduleTarget};
 pub use backups::{BackupEntry, TableCounts, is_safe_attachment_name, list_backups};
 pub use migrations::{SCHEMA_VERSION, apply_migrations_up_to};
 #[cfg(test)]

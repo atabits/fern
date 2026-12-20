@@ -341,9 +341,13 @@ fn is_visible_in_horizons(task: &Task, hidden_lists: &HashSet<Id>) -> bool {
 
 /// Whether `task` belongs in the Horizons Inbox (unassigned, undated, no horizon, no Things bucket).
 pub fn is_horizons_inbox(task: &Task) -> bool {
+    task.list_id.is_none() && is_horizons_unscheduled(task)
+}
+
+/// The schedule predicate is independent of project membership and hard deadlines.
+pub fn is_horizons_unscheduled(task: &Task) -> bool {
     !task.is_deleted()
         && !task.is_wont_do()
-        && task.list_id.is_none()
         && task.due_date.is_none()
         && task.start_date.is_none()
         && task.horizon.is_none()

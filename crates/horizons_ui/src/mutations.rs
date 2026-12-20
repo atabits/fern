@@ -6,7 +6,7 @@ use desktop_common::data_version::data_changed;
 use desktop_common::task_ops;
 use desktop_common::text_input::{Cancelled, Mode, Submitted, TextInput};
 use desktop_common::undo::UndoAction;
-use fern_core::horizon::is_horizons_inbox;
+use fern_core::store::{ScheduleChange, ScheduleTarget};
 use fern_core::{Id, Store, Task, TaskDraft};
 use fern_i18n as i18n;
 use gpui::{AppContext as _, Context, Entity, Focusable as _, Window, px};
@@ -18,6 +18,7 @@ use crate::{HorizonsMode, HorizonsView};
 #[derive(Clone, Debug)]
 pub(crate) enum UndoEntry {
     Single(UndoAction),
+    Schedule(Box<ScheduleChange>),
     Batch(Vec<UndoAction>),
 }
 
@@ -25,6 +26,7 @@ impl UndoEntry {
     fn apply(&self, store: &Store) -> bool {
         match self {
             Self::Single(action) => action.apply(store).is_ok(),
+            Self::Schedule(change) => change.undo(store).unwrap_or(false),
             Self::Batch(actions) => {
                 for action in actions.iter().rev() {
                     if action.apply(store).is_err() {
@@ -39,6 +41,7 @@ impl UndoEntry {
     fn redo(&self, store: &Store) -> Option<Self> {
         match self {
             Self::Single(action) => action.redo(store).ok().flatten().map(Self::Single),
+            Self::Schedule(change) => change.redo(store).ok()?.then(|| self.clone()),
             Self::Batch(actions) => {
                 let mut redone = Vec::with_capacity(actions.len());
                 for action in actions {
@@ -254,6 +257,7 @@ impl HorizonsView {
 
         let mut draft = TaskDraft {
             title: title.to_owned(),
+            list_id: self.filter_board,
             ..Default::default()
         };
         if let Some(tag) = &self.filter_tag {
@@ -264,14 +268,12 @@ impl HorizonsView {
         }
 
         match target {
-            ColumnTarget::Inbox => {}
+            ColumnTarget::Inbox | ColumnTarget::Unscheduled => {}
             ColumnTarget::Day(day) => {
                 draft.due_date = Some(day);
-                draft.list_id = self.filter_board;
             }
             ColumnTarget::Horizon(horizon) => {
                 draft.horizon = Some(horizon);
-                draft.list_id = self.filter_board;
             }
         }
 
@@ -283,68 +285,36 @@ impl HorizonsView {
         }
     }
 
+    pub(super) fn reschedule(&mut self, id: Id, target: ScheduleTarget) -> bool {
+        match self.store.reschedule_task(id, target) {
+            Ok(Some(change)) => {
+                self.push_undo(UndoEntry::Schedule(Box::new(change)));
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                desktop_common::logging::log_error("horizons", format!("rescheduling task: {error:#}"));
+                false
+            }
+        }
+    }
+
     pub(crate) fn handle_drop_on_column(
         &mut self,
         task_id: Id,
         target: ColumnTarget,
         cx: &mut Context<Self>,
     ) {
-        let Some(task) = self.tasks.iter().find(|t| t.id == task_id).cloned() else {
+        if !self.tasks.iter().any(|task| task.id == task_id) {
             return;
-        };
-        let mut changed = false;
-        match target {
-            ColumnTarget::Inbox => {
-                if !is_horizons_inbox(&task) || task.section_id.is_some() || task.end_date.is_some() {
-                    let before_horizon = task.horizon;
-                    let ok_due = self.store.set_due(task_id, None, None).is_ok();
-                    let ok_end = self.store.set_due_end(task_id, None).is_ok();
-                    let ok_horizon = self.store.set_horizon(task_id, None).is_ok();
-                    let ok_list = self.store.set_list(task_id, None).is_ok();
-                    let ok_sec = self.store.set_section(task_id, None).is_ok();
-                    if ok_due && ok_end && ok_horizon && ok_list && ok_sec {
-                        if before_horizon.is_some()
-                            && task.due_date.is_none()
-                            && task.list_id.is_none()
-                        {
-                            self.push_undo(UndoEntry::Single(UndoAction::RestoreHorizon {
-                                id: task_id,
-                                before: before_horizon,
-                                after: None,
-                            }));
-                        }
-                        changed = true;
-                    }
-                }
-            }
-            ColumnTarget::Day(day) => {
-                if task.due_date != Some(day) || task.horizon.is_some() {
-                    let moved = if task.end_date.is_some() {
-                        self.store.move_dates(task_id, day).is_ok()
-                    } else {
-                        self.store.set_due(task_id, Some(day), task.due_time).is_ok()
-                    };
-                    if moved {
-                        changed = true;
-                    }
-                }
-            }
-            ColumnTarget::Horizon(horizon) => {
-                if (task.horizon != Some(horizon) || task.due_date.is_some())
-                    && self.store.set_horizon(task_id, Some(horizon)).is_ok()
-                {
-                    if task.due_date.is_none() {
-                        self.push_undo(UndoEntry::Single(UndoAction::RestoreHorizon {
-                            id: task_id,
-                            before: task.horizon,
-                            after: Some(horizon),
-                        }));
-                    }
-                    changed = true;
-                }
-            }
         }
-        if changed {
+        let destination = match target {
+            ColumnTarget::Inbox if !self.has_active_filters() => ScheduleTarget::Inbox,
+            ColumnTarget::Inbox | ColumnTarget::Unscheduled => ScheduleTarget::Unscheduled,
+            ColumnTarget::Day(day) => ScheduleTarget::Day(day),
+            ColumnTarget::Horizon(horizon) => ScheduleTarget::Horizon(horizon),
+        };
+        if self.reschedule(task_id, destination) {
             self.landed = Some((target, cx.background_executor().now()));
             data_changed(cx.entity_id(), cx);
             self.reload(cx);

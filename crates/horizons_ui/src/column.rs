@@ -124,6 +124,7 @@ fn take_chars(s: &str, max: usize) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ColumnTarget {
     Inbox,
+    Unscheduled,
     Day(NaiveDate),
     Horizon(Horizon),
 }
@@ -131,7 +132,7 @@ pub(crate) enum ColumnTarget {
 impl ColumnTarget {
     pub(crate) fn shift(self, offset: i32) -> Self {
         match self {
-            Self::Inbox => self,
+            Self::Inbox | Self::Unscheduled => self,
             Self::Day(day) => Self::Day(
                 day.checked_add_signed(Duration::days(i64::from(offset))).unwrap_or(day),
             ),
@@ -142,6 +143,7 @@ impl ColumnTarget {
     fn label(self, today: NaiveDate, strings: &Strings) -> String {
         match self {
             Self::Inbox => strings.inbox.to_owned(),
+            Self::Unscheduled => strings.group_no_date.to_owned(),
             Self::Day(day) => format!(
                 "{} · {}",
                 day_title(day, today, strings),
@@ -161,6 +163,7 @@ impl ColumnTarget {
     fn strip_label(self, today: NaiveDate, strings: &Strings) -> String {
         match self {
             Self::Inbox => take_chars(strings.inbox, 3),
+            Self::Unscheduled => take_chars(strings.group_no_date, 3),
             Self::Day(day) if day == today => take_chars(strings.today, 3),
             Self::Day(day) => day.day().to_string(),
             Self::Horizon(Horizon::Quarter { quarter, .. }) => {
@@ -182,7 +185,7 @@ impl ColumnTarget {
 
     pub(crate) fn debug_key(&self) -> String {
         match *self {
-            Self::Inbox => "inbox".to_owned(),
+            Self::Inbox | Self::Unscheduled => "inbox".to_owned(),
             Self::Day(day) => format!("day-{}", day.format("%Y-%m-%d")),
             Self::Horizon(h) => format!("horizon-{}", h.as_code()),
         }
@@ -586,7 +589,7 @@ impl HorizonsView {
                 .child(self.render_column_pager(slot, target, today, group, focused, cx));
         }
 
-        if spec.slot.is_none() && target == ColumnTarget::Inbox {
+        if spec.slot.is_none() && matches!(target, ColumnTarget::Inbox | ColumnTarget::Unscheduled) {
             col = col.w_full().max_w(px(720.)).mx_auto();
         } else {
             let min_width = if spec.slot.is_some() { PANORAMIC_MIN_WIDTH } else { STRIP_MIN_WIDTH };

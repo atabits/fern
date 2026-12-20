@@ -25,7 +25,7 @@ use desktop_common::text_input::TextInput;
 use desktop_common::undo::UndoAction;
 use fern_core::horizon::{
     horizons_bucket_partition, horizons_day_partition, horizons_week_dated_tasks,
-    is_horizons_inbox,
+    is_horizons_inbox, is_horizons_unscheduled,
 };
 use fern_core::{Horizon, Id, List, Priority, Store, Tag, Task};
 use fern_i18n::{self as i18n, CurrentLocale, Strings};
@@ -570,13 +570,19 @@ impl HorizonsView {
         }
         let mut indices = Vec::new();
         let mut out = Vec::new();
-        for (idx, t) in self.tasks.iter().enumerate() {
-            if is_horizons_inbox(t)
-                && (self.show_completed || !t.is_completed())
-                && self.matches_filter(t)
-            {
+        let filtered = self.has_active_filters();
+        let matches = self.task_filter();
+        let hidden = filtered.then(|| fern_core::ListTree::build(&self.lists).effectively_hidden_ids());
+        for (idx, task) in self.tasks.iter().enumerate() {
+            let belongs = match &hidden {
+                Some(hidden) => is_horizons_unscheduled(task)
+                    && !task.list_id.is_some_and(|id| hidden.contains(&id))
+                    && matches(task),
+                None => is_horizons_inbox(task),
+            };
+            if belongs && (self.show_completed || !task.is_completed()) {
                 indices.push(idx);
-                out.push(t);
+                out.push(task);
             }
         }
         self.column_cache.borrow_mut().inbox = Some(indices);
@@ -584,10 +590,11 @@ impl HorizonsView {
     }
 
     fn open_inbox_count(&self) -> usize {
-        self.tasks
-            .iter()
-            .filter(|t| is_horizons_inbox(t) && !t.is_completed())
-            .count()
+        self.inbox_tasks().into_iter().filter(|t| !t.is_completed()).count()
+    }
+
+    fn inbox_label(&self, strings: &Strings) -> &'static str {
+        if self.has_active_filters() { strings.group_no_date } else { strings.inbox }
     }
 
     fn build_day_column(
@@ -716,15 +723,17 @@ impl HorizonsView {
     }
 
     fn column_target(&self, slot: HorizonSlot, today: NaiveDate) -> ColumnTarget {
-        slot.target(today).shift(self.column_offset(slot))
+        if slot == HorizonSlot::Inbox && self.has_active_filters() {
+            ColumnTarget::Unscheduled
+        } else {
+            slot.target(today).shift(self.column_offset(slot))
+        }
     }
 
     fn refresh_slot_count(&mut self, slot: HorizonSlot, today: NaiveDate) {
         let (items, rollover) = match self.column_target(slot, today) {
-            ColumnTarget::Inbox => {
-                self.slot_open_counts[slot as usize] = self.open_inbox_count();
-                return;
-            }
+            // The Inbox count follows the current filters, including changes while collapsed.
+            ColumnTarget::Inbox | ColumnTarget::Unscheduled => return,
             ColumnTarget::Day(day) => horizons_day_partition(&self.tasks, &self.lists, day, today, false),
             ColumnTarget::Horizon(h) => horizons_bucket_partition(&self.tasks, &self.lists, h, today, false),
         };
@@ -1074,14 +1083,18 @@ impl HorizonsView {
                 for (idx, slot) in HorizonSlot::ALL.into_iter().enumerate() {
                     let is_last = idx == last_idx;
                     if self.collapsed_cols.contains(&slot) {
-                        let count = self.slot_open_counts[slot as usize];
+                        let count = if slot == HorizonSlot::Inbox {
+                            self.open_inbox_count()
+                        } else {
+                            self.slot_open_counts[slot as usize]
+                        };
                         cols.push(self.render_collapsed_strip(slot, count, today, is_last, cx));
                     } else {
                         let spec = match self.column_target(slot, today) {
-                            ColumnTarget::Inbox => ColumnSpec {
-                                target: ColumnTarget::Inbox,
+                            target @ (ColumnTarget::Inbox | ColumnTarget::Unscheduled) => ColumnSpec {
+                                target,
                                 slot: Some(slot),
-                                title: strings.inbox.to_owned(),
+                                title: self.inbox_label(strings).to_owned(),
                                 subtitle: None,
                                 is_current: false,
                                 tasks: self.inbox_tasks(),
@@ -1107,15 +1120,15 @@ impl HorizonsView {
             }
             HorizonsMode::Inbox => {
                 let spec = ColumnSpec {
-                    target: ColumnTarget::Inbox,
+                    target: self.column_target(HorizonSlot::Inbox, today),
                     slot: None,
-                    title: strings.inbox.to_owned(),
+                    title: self.inbox_label(strings).to_owned(),
                     subtitle: None,
                     is_current: false,
                     tasks: self.inbox_tasks(),
                     rollover: Vec::new(),
                     dated_in_week: Vec::new(),
-                    empty_hint: Some(strings.horizons_empty_inbox),
+                    empty_hint: Some(if self.has_active_filters() { strings.no_tasks } else { strings.horizons_empty_inbox }),
                     show_triage_chips: true,
                     show_board_badge: false,
                 };

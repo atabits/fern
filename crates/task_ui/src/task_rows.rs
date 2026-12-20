@@ -14,6 +14,23 @@ use crate::i18n::Strings;
 /// Maximum visual indent level for deeply nested subtasks so titles stay legible.
 pub const MAX_VISUAL_TASK_INDENT: usize = 6;
 
+/// Count each immediate step once. A nested step belongs to its own parent,
+/// and hiding completed rows must not change the progress of a task.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SubtaskProgress {
+    pub done: usize,
+    pub total: usize,
+}
+
+impl SubtaskProgress {
+    pub fn record(&mut self, child: &Task) {
+        if !child.is_deleted() && !child.is_wont_do() {
+            self.total += 1;
+            self.done += usize::from(child.is_completed());
+        }
+    }
+}
+
 /// Collision-free key for folding list groups, project sections, and inline subprojects.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CollapseKey {

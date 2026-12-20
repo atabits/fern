@@ -289,6 +289,7 @@ impl TaskDetail {
     ) -> AnyElement {
         let ratio = if total == 0 { 0.0 } else { (done as f32 / total as f32).clamp(0.0, 1.0) };
         h_flex()
+            .debug_selector(move || format!("detail-progress-{done}-{total}"))
             .gap_2()
             .pb_1()
             .items_center()
@@ -421,8 +422,11 @@ impl TaskDetail {
         let sticky = self.sticky_tokens();
         let can_add = self.can_add_subtask();
         let can_edit = !self.is_read_only();
-        let total = self.session.subtasks.len();
-        let done_count = self.session.subtasks.iter().filter(|s| s.is_completed()).count();
+        let mut progress = task_rows::SubtaskProgress::default();
+        for child in &self.session.subtasks {
+            progress.record(child);
+        }
+        let task_rows::SubtaskProgress { done: done_count, total } = progress;
         let today = Local::now().date_naive();
         let countdown_dates = self.session.preferences.countdown_dates;
         v_flex()

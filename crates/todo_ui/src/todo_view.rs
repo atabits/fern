@@ -282,7 +282,7 @@ pub struct TodoView {
     busy_days: HashSet<NaiveDate>,
     today_habits: Rc<Vec<(fern_core::Habit, bool, f64)>>,
     today_countdowns: Vec<fern_core::Countdown>,
-    subtask_progress: HashMap<Id, (usize, usize)>,
+    subtask_progress: HashMap<Id, task_rows::SubtaskProgress>,
     cached_templates: Vec<fern_core::Template>,
     summary: Entity<crate::summary_view::SummaryView>,
     list_activity: Option<Vec<(fern_core::Activity, Id, String)>>,
@@ -811,28 +811,6 @@ impl TodoView {
         }
         self.invalidate_rows();
         cx.notify();
-    }
-
-    fn refresh_subtask_progress(&mut self) {
-        self.subtask_progress.clear();
-        let tree = fern_core::TaskTree::build(&self.tasks);
-        for task in &self.tasks {
-            if !tree.has_children(task.id) {
-                continue;
-            }
-            let mut done = 0usize;
-            let mut total = 0usize;
-            for child in tree.children(task.id) {
-                if child.is_deleted() || child.is_wont_do() {
-                    continue;
-                }
-                total += 1;
-                if child.is_completed() {
-                    done += 1;
-                }
-            }
-            self.subtask_progress.insert(task.id, (done, total));
-        }
     }
 
     /// The settings key of the current view's sort and grouping: each list keeps its own.

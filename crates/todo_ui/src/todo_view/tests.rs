@@ -5764,3 +5764,64 @@ fn kanban_reorder_matches_reopened_task_card(cx: &mut TestAppContext) {
     let ys = [first, third, second].map(|id| bounds(panel, "subtask-row", id).top());
     assert!(ys[0] < ys[1] && ys[1] < ys[2], "positions={ys:?}");
 }
+
+#[gpui::test]
+fn subtask_progress_matches_across_views_and_completed_visibility(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let list = store.create_list("Travel").unwrap().id;
+    let root = store.add_task("Plan").unwrap().id;
+    store.set_list(root, Some(list)).unwrap();
+    let a = store.add_subtask(root, "Tickets").unwrap().id;
+    let b = store.add_subtask(root, "Hotel").unwrap().id;
+    let nested = store.add_subtask(a, "Compare fares").unwrap().id;
+    store.set_completed(nested, true).unwrap();
+    let cancelled = store.add_subtask(root, "Taxi").unwrap().id;
+    store.set_wont_do(cancelled, true).unwrap();
+    let deleted = store.add_subtask(root, "Old plan").unwrap().id;
+    store.delete_task(deleted).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        cx.set_reduce_motion(true);
+    });
+    for (done, show_completed) in [(0, true), (1, true), (1, false), (0, false), (2, false)] {
+        store.set_completed(b, done >= 1).unwrap();
+        if done == 2 {
+            store.set_completed(a, true).unwrap();
+        }
+        let (view, window) = cx.add_window_view(|window, cx| {
+            let mut v = TodoView::new(store.clone(), window, cx);
+            v.set_view(View::List(list), cx);
+            v
+        });
+        window.simulate_resize(gpui::size(px(1440.), px(900.)));
+        window.run_until_parked();
+        for board in [false, true] {
+            window.update(|_, cx| view.update(cx, |v, cx| {
+                v.reload(cx);
+                v.set_layout(board, false, cx);
+                if v.view_flag("show_completed", true) != show_completed {
+                    v.toggle_view_flag("show_completed", true, cx);
+                }
+                v.collapsed_tasks.insert(root);
+                v.invalidate_rows();
+                cx.notify();
+            }));
+            window.run_until_parked();
+            let layout = if board { "kanban" } else { "list" };
+            let selector = format!("{layout}-progress-{root}-{done}-2");
+            assert!(window.debug_bounds(selector.clone().leak()).is_some(),
+                "missing {selector} (show completed: {show_completed})");
+        }
+
+        let (_, card) = cx.add_window_view(|window, cx| {
+            let mut panel = TaskDetail::new(store.clone(), window, cx);
+            panel.set_card(false);
+            panel.show(store.task(root).unwrap(), cx);
+            panel
+        });
+        card.simulate_resize(gpui::size(px(402.), px(800.)));
+        card.run_until_parked();
+        assert!(card.debug_bounds(format!("detail-progress-{done}-2").leak()).is_some());
+    }
+}

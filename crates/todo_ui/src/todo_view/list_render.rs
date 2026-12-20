@@ -1299,19 +1299,18 @@ impl TodoView {
                 el.child(Icon::new(IconName::FileText).size(IconSize::XSmall).color(Color::Muted))
             })
             // And a task with subtasks a small tree + progress count, open or folded.
-            .when(has_children, |el| {
-                let (done_subs, total_subs) = self.subtask_progress.get(&id).copied().unwrap_or((0, 0));
+            .when_some(self.subtask_progress.get(&id), |el, progress| {
+                let (done_subs, total_subs) = (progress.done, progress.total);
                 el.child(
                     h_flex()
+                        .debug_selector(move || format!("list-progress-{id}-{done_subs}-{total_subs}"))
                         .gap_0p5()
                         .child(Icon::new(IconName::ListTree).size(IconSize::XSmall).color(Color::Muted))
-                        .when(total_subs > 0, |row| {
-                            row.child(
-                                ui::motion::Counter::new("subtask-progress", format!("{done_subs}/{total_subs}"))
-                                    .size(LabelSize::XSmall)
-                                    .color(Color::Muted),
-                            )
-                        }),
+                        .child(
+                            ui::motion::Counter::new("subtask-progress", format!("{done_subs}/{total_subs}"))
+                                .size(LabelSize::XSmall)
+                                .color(Color::Muted),
+                        ),
                 )
             })
             .when(self.view == View::Trash, |el| {

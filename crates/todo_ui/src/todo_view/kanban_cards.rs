@@ -15,8 +15,6 @@ pub(super) struct KanbanVisibleRow {
     pub(super) depth: usize,
     pub(super) has_children: bool,
     pub(super) collapsed: bool,
-    pub(super) descendant_done: usize,
-    pub(super) descendant_total: usize,
     pub(super) ui: KanbanItemUi,
 }
 
@@ -33,19 +31,11 @@ impl TodoView {
             for (task, depth) in tree.flatten_with_depth(|id| !self.collapsed_tasks.contains(&id)) {
                 let has_children = tree.has_children(task.id);
                 let collapsed = has_children && self.collapsed_tasks.contains(&task.id);
-                let (descendant_done, descendant_total) = if collapsed {
-                    let descs = tree.descendants(task.id);
-                    (descs.iter().filter(|d| d.is_completed()).count(), descs.len())
-                } else {
-                    (0, 0)
-                };
                 out.push(KanbanVisibleRow {
                     task: task.clone(),
                     depth,
                     has_children,
                     collapsed,
-                    descendant_done,
-                    descendant_total,
                     ui: KanbanItemUi::Root,
                 });
             }
@@ -123,6 +113,8 @@ impl TodoView {
                     (SharedString::from(l.name.clone()), lists_panel::parse_color(l.color.as_deref()))
                 })
         });
+        // If filters hide every child, the card has no expander but still has progress.
+        let progress = self.subtask_progress.get(&id).filter(|_| collapsed || !has_children);
         let has_badges_row = !task.tags.is_empty() || horizon_badge.is_some();
         let has_tips_row = due.is_some()
             || deadline_badge.is_some()
@@ -131,7 +123,7 @@ impl TodoView {
             || task.repeat.is_some()
             || has_reminders
             || checklist.is_some()
-            || (collapsed && has_children)
+            || progress.is_some()
             || list_info.is_some();
         let has_meta = details_line.is_some() || has_badges_row || has_tips_row;
 
@@ -319,8 +311,6 @@ impl TodoView {
             .child(content_line)
             // TickTick's `KanbanRow3` (tags) + `KanbanRow2` (`task-tips-more`: date, icons, progress, list).
             .when(has_meta, |el| {
-                let done_subs = row.descendant_done;
-                let total_subs = row.descendant_total;
                 el.child(
                     v_flex()
                         .pl(px(KANBAN_GUTTER + indent_px + 25.))
@@ -444,9 +434,11 @@ impl TodoView {
                                                 .child(Label::new(format!("{done_items}/{total}")).size(LabelSize::XSmall).color(Color::Muted)),
                                         )
                                     })
-                                    .when(collapsed && has_children, |el| {
+                                    .when_some(progress, |el, progress| {
+                                        let (done_subs, total_subs) = (progress.done, progress.total);
                                         el.child(
                                             h_flex()
+                                                .debug_selector(move || format!("kanban-progress-{id}-{done_subs}-{total_subs}"))
                                                 .flex_none()
                                                 .gap_0p5()
                                                 .child(Icon::new(IconName::ListTree).size(IconSize::XSmall).color(Color::Muted))

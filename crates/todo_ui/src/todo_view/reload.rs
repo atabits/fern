@@ -27,6 +27,7 @@ struct Snapshot {
     counts: ViewCounts,
     all_sections: HashMap<Option<Id>, Vec<fern_core::ListSection>>,
     project_progress: HashMap<Id, fern_core::things::ProjectProgress>,
+    subtask_progress: HashMap<Id, task_rows::SubtaskProgress>,
     settings: HashMap<String, String>,
     busy_days: HashSet<NaiveDate>,
     has_today: bool,
@@ -101,6 +102,14 @@ impl ReadOptions {
         });
         let counts = store.counts_from(&tasks, today)?;
         let filter_tasks = self.editing_filter.then(|| tasks.clone());
+        // Use the full snapshot, before day, tag, and completion filters remove children.
+        let mut subtask_progress = HashMap::<Id, task_rows::SubtaskProgress>::new();
+        for child in &tasks {
+            if let Some(parent) = child.parent_id.filter(|&id| id != child.id) {
+                subtask_progress.entry(parent).or_default().record(child);
+            }
+        }
+        subtask_progress.retain(|_, progress| progress.total > 0);
         let tasks = store.tasks_in_from_with_today_completed(tasks, &view, today, show_completed)?;
         Ok(Snapshot {
             view,
@@ -120,6 +129,7 @@ impl ReadOptions {
             folders: store.list_folders()?,
             all_sections: store.all_list_sections()?,
             project_progress: store.all_subtree_project_progress()?,
+            subtask_progress,
             templates: self.templates.then(|| store.templates()).transpose()?,
         })
     }
@@ -372,7 +382,7 @@ impl TodoView {
         }
         self.counts = snapshot.counts;
         self.tasks = snapshot.tasks;
-        self.refresh_subtask_progress();
+        self.subtask_progress = snapshot.subtask_progress;
         self.tags = snapshot.tags;
         self.refresh_tag_colors();
         self.reload_today_habits(cx);

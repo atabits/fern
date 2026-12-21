@@ -41,6 +41,7 @@ mod single_instance;
 mod title_bar;
 mod tray;
 mod updater;
+mod zoom_platform;
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -228,7 +229,8 @@ fn main() -> Result<()> {
         desktop_common::logging::log_error("app", format!("failed to add the welcome tasks: {err:#}"));
     }
 
-    let platform = gpui_platform::current_platform(false);
+    let zoom = desktop_common::zoom::UiZoom::load(&store);
+    let platform = zoom_platform::wrap(gpui_platform::current_platform(false), zoom.clone());
     let text_system = platform.text_system();
     let app = gpui::Application::with_platform(platform).with_assets(Assets);
     app.on_reopen(|_cx| {
@@ -242,6 +244,7 @@ fn main() -> Result<()> {
     });
     app.run(move |cx: &mut App| {
         desktop_common::RuntimeConfig::init(cx);
+        zoom.install(store.clone(), cx);
         cx.on_app_quit(|cx| {
             crate::shutdown::AppShutdown::run_once(cx);
             async {}

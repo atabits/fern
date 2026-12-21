@@ -392,6 +392,8 @@ pub const JA: Strings = Strings {
         "再開 / 一時停止", "開始 / 終了",
         // Sticky Note (57..63)
         "ピン留め", "色", "展開 / 折りたたむ", "上端に揃える", "左端に揃える", "右端に揃える",
+        // Zoom (63..66)
+        "拡大", "縮小", "倍率をリセット",
     ],
     shortcut_groups: [
         "一般",
@@ -529,6 +531,8 @@ pub const JA: Strings = Strings {
     section_name: "セクション名",
     view_label: "表示",
     hide_completed: "完了済みを隠す",
+    completed_at_bottom: "リストの末尾に表示",
+    completed_in_place: "元の位置に表示",
     show_details: "詳細を表示",
     hide_details: "詳細を隠す",
     link_parent: "親タスクを紐付け",
@@ -825,6 +829,7 @@ pub const JA: Strings = Strings {
     project_icons: "プロジェクトのアイコン",
     project_icon_styles: ["進捗リング", "フォルダとリスト"],
     motion_title: "アニメーション",
+    interface_scale: "画面の表示倍率",
     motion_reduced_by_system: "システム設定により動きを軽減中",
     motion_milestones: ["今日最初のタスク完了","今日のタスクはすべて完了","習慣を達成","7日間連続","今日の集中目標を達成","月のタスクをすべて完了"],
     task_saved: "変更を保存しました",

@@ -392,6 +392,8 @@ pub const ES: Strings = Strings {
         "Reanudar / Pausar", "Iniciar / Finalizar",
         // Sticky Note (57..63)
         "Fijar", "Color", "Expandir / Contraer", "Alinear arriba", "Alinear a la izquierda", "Alinear a la derecha",
+        // Zoom (63..66)
+        "Acercar", "Alejar", "Restablecer el zoom",
     ],
     shortcut_groups: [
         "General",
@@ -529,6 +531,8 @@ pub const ES: Strings = Strings {
     section_name: "Nombre de la sección",
     view_label: "Vista",
     hide_completed: "Ocultar completadas",
+    completed_at_bottom: "Al final de la lista",
+    completed_in_place: "Mantener en su lugar",
     show_details: "Mostrar detalles",
     hide_details: "Ocultar detalles",
     link_parent: "Vincular tarea principal",
@@ -825,6 +829,7 @@ pub const ES: Strings = Strings {
     project_icons: "Iconos de proyectos",
     project_icon_styles: ["Anillos de progreso", "Carpetas y listas"],
     motion_title: "Animaciones",
+    interface_scale: "Escala de la interfaz",
     motion_reduced_by_system: "El sistema ha reducido el movimiento",
     motion_milestones: ["Primera tarea del día","Todo listo por hoy","Hábito completado","Siete días seguidos","Objetivo diario de concentración cumplido","Todas las tareas del mes completadas"],
     task_saved: "Cambios guardados",

@@ -392,6 +392,8 @@ pub const IT: Strings = Strings {
         "Riprendi / Pausa", "Avvia / Termina",
         // Sticky Note (57..63)
         "Fissa", "Colore", "Espandi / Comprimi", "Allinea in alto", "Allinea a sinistra", "Allinea a destra",
+        // Zoom (63..66)
+        "Ingrandisci", "Riduci", "Reimposta zoom",
     ],
     shortcut_groups: [
         "Generali",
@@ -529,6 +531,8 @@ pub const IT: Strings = Strings {
     section_name: "Nome sezione",
     view_label: "Vista",
     hide_completed: "Nascondi completate",
+    completed_at_bottom: "In fondo all’elenco",
+    completed_in_place: "Mantieni in posizione",
     show_details: "Mostra dettagli",
     hide_details: "Nascondi dettagli",
     link_parent: "Collega attività principale",
@@ -825,6 +829,7 @@ pub const IT: Strings = Strings {
     project_icons: "Icone dei progetti",
     project_icon_styles: ["Anelli di avanzamento", "Cartelle ed elenchi"],
     motion_title: "Animazioni",
+    interface_scale: "Scala dell’interfaccia",
     motion_reduced_by_system: "Animazioni ridotte dal sistema",
     motion_milestones: ["Prima attività di oggi","Tutto fatto per oggi","Abitudine completata","Sette giorni di fila","Obiettivo di concentrazione giornaliero raggiunto","Tutte le attività del mese completate"],
     task_saved: "Modifiche salvate",

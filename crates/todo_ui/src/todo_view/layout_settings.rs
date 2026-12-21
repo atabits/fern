@@ -3,12 +3,41 @@ use std::collections::HashMap;
 use super::*;
 use crate::resize::{self, DraggedEdge, Panel};
 
-pub(super) const VIEW_SETTING_NAMES: [&str; 10] = [
+/// A local override only for manually ordered project lists. Existing clients
+/// and other layouts continue to read the original show_completed boolean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CompletedDisplay {
+    Hidden,
+    Bottom,
+    InPlace,
+}
+
+impl CompletedDisplay {
+    pub(super) fn from_settings(settings: &HashMap<String, String>, key: &str) -> Option<Self> {
+        match settings.get(&format!("project_completed:{key}"))?.as_str() {
+            "hidden" => Some(Self::Hidden),
+            "bottom" => Some(Self::Bottom),
+            "in_place" => Some(Self::InPlace),
+            _ => None,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Hidden => "hidden",
+            Self::Bottom => "bottom",
+            Self::InPlace => "in_place",
+        }
+    }
+}
+
+pub(super) const VIEW_SETTING_NAMES: [&str; 11] = [
     "show_details",
     "kanban",
     "timeline",
     "kanban_workflow",
     "show_completed",
+    "project_completed",
     "descending",
     "kanban:hide_new_section",
     "kanban:folds",
@@ -35,6 +64,7 @@ impl TodoView {
         self.timeline.enabled = Self::view_flag_from(settings, "timeline", &key, false);
         self.kanban.workflow = Self::view_flag_from(settings, "kanban_workflow", &key, false);
         self.show_completed = Self::view_flag_from(settings, "show_completed", &key, true);
+        self.project_completed = CompletedDisplay::from_settings(settings, &key);
         self.sort_descending = Self::view_flag_from(settings, "descending", &key, false);
         self.hide_new_section = Self::view_flag_from(settings, "kanban:hide_new_section", &key, false);
 
@@ -86,10 +116,78 @@ impl TodoView {
             "kanban" => self.kanban.enabled,
             "timeline" => self.timeline.enabled,
             "kanban_workflow" => self.kanban.workflow,
-            "show_completed" => self.show_completed,
+            "show_completed" => self.completed_display() != CompletedDisplay::Hidden,
             "descending" => self.sort_descending,
             "kanban:hide_new_section" => self.hide_new_section,
             _ => default,
+        }
+    }
+
+    pub(super) fn supports_completed_placement(&self) -> bool {
+        matches!(self.view, View::List(_))
+            && !self.uses_board_layout()
+            && self.sort_settings() == (SortBy::Custom, GroupBy::Custom)
+    }
+
+    pub(super) fn completed_display(&self) -> CompletedDisplay {
+        if self.supports_completed_placement()
+            && let Some(mode) = self.project_completed
+        {
+            return mode;
+        }
+        if self.show_completed { CompletedDisplay::Bottom } else { CompletedDisplay::Hidden }
+    }
+
+    pub(super) fn set_completed_display(&mut self, mode: CompletedDisplay, cx: &mut Context<Self>) {
+        self.overlays.header_menu_open = false;
+        if !self.supports_completed_placement() || mode == self.completed_display() {
+            cx.notify();
+            return;
+        }
+        let key = format!("project_completed:{}", self.view_key());
+        let result = (|| -> anyhow::Result<_> {
+            let ranks = if mode == CompletedDisplay::InPlace {
+                self.store.manual_task_ranks(&self.tasks)?
+            } else {
+                HashMap::new()
+            };
+            self.store.set_setting(&key, mode.key())?;
+            Ok(ranks)
+        })();
+        let Some(ranks) = self.check(result) else {
+            cx.notify();
+            return;
+        };
+        self.update_group_visibility(cx, |this| {
+            this.project_completed = Some(mode);
+            this.manual_task_ranks = ranks;
+            if mode == CompletedDisplay::Bottom {
+                this.collapsed_sections.remove(&Section::Completed);
+            }
+        });
+        if self.is_multi_selecting() {
+            // Preserve selections that remain visible. A hidden task must not
+            // silently remain a target of the next batch action.
+            let visible = self.visible_task_ids(i18n::t(cx), cx);
+            let keep: Vec<_> = visible.iter().copied().filter(|id| self.multi_selected.contains(id)).collect();
+            if keep.len() != self.multi_selected.len() {
+                self.batch_menu = None;
+                self.multi_selected.clear();
+                self.selected = None;
+                self.selection_anchor = keep.first().copied();
+                match keep.as_slice() {
+                    [] => self.detail.update(cx, |detail, cx| detail.show(None, cx)),
+                    [only] => self.select(*only, cx),
+                    _ => {
+                        self.selected = self.selection_anchor;
+                        self.multi_selected.extend(keep);
+                    }
+                }
+            }
+        }
+        // Do not let a snapshot taken before this choice restore an older mode.
+        if self.pending_reload.is_some() {
+            self.reload_inner(false, false, cx);
         }
     }
 

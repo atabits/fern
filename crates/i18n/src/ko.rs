@@ -392,6 +392,8 @@ pub const KO: Strings = Strings {
         "재개 / 일시정지", "시작 / 종료",
         // Sticky Note (57..63)
         "고정", "색상", "펼치기 / 접기", "위쪽 정렬", "왼쪽 정렬", "오른쪽 정렬",
+        // Zoom (63..66)
+        "확대", "축소", "배율 초기화",
     ],
     shortcut_groups: [
         "일반",
@@ -529,6 +531,8 @@ pub const KO: Strings = Strings {
     section_name: "섹션 이름",
     view_label: "보기",
     hide_completed: "완료된 항목 숨기기",
+    completed_at_bottom: "목록 맨 아래에 표시",
+    completed_in_place: "원래 위치에 유지",
     show_details: "상세 정보 표시",
     hide_details: "상세 정보 숨기기",
     link_parent: "상위 작업 연결",
@@ -825,6 +829,7 @@ pub const KO: Strings = Strings {
     project_icons: "프로젝트 아이콘",
     project_icon_styles: ["진행률 링", "폴더 및 목록"],
     motion_title: "동작 효과",
+    interface_scale: "인터페이스 배율",
     motion_reduced_by_system: "시스템 설정에 따라 동작 효과 줄임",
     motion_milestones: ["오늘의 첫 작업 완료","오늘 할 일 모두 완료","습관 달성","7일 연속 달성","오늘의 집중 목표 달성","월간 작업 모두 완료"],
     task_saved: "변경 사항이 저장되었습니다",

@@ -19,6 +19,7 @@ struct Snapshot {
     today: NaiveDate,
     preferences: fern_core::Preferences,
     tasks: Vec<Task>,
+    manual_task_ranks: HashMap<Id, usize>,
     extra: HashMap<Id, Task>,
     lists: Vec<List>,
     tags: Vec<Tag>,
@@ -111,7 +112,17 @@ impl ReadOptions {
         }
         subtask_progress.retain(|_, progress| progress.total > 0);
         let tasks = store.tasks_in_from_with_today_completed(tasks, &view, today, show_completed)?;
+        // Keep the ordinary snapshot in its canonical order for all other layouts.
+        // Reading ranks here lets the user switch layouts without another DB query.
+        let manual_task_ranks = if matches!(view, View::List(_))
+            && CompletedDisplay::from_settings(&settings, &key) == Some(CompletedDisplay::InPlace)
+        {
+            store.manual_task_ranks(&tasks)?
+        } else {
+            HashMap::new()
+        };
         Ok(Snapshot {
+            manual_task_ranks,
             view,
             today,
             preferences,
@@ -382,6 +393,7 @@ impl TodoView {
         }
         self.counts = snapshot.counts;
         self.tasks = snapshot.tasks;
+        self.manual_task_ranks = snapshot.manual_task_ranks;
         self.subtask_progress = snapshot.subtask_progress;
         self.tags = snapshot.tags;
         self.refresh_tag_colors();

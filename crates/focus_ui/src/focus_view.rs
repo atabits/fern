@@ -301,6 +301,7 @@ impl FocusView {
             .detach();
         }
         let settings = FocusSettings::load(&store);
+        cx.observe_global::<crate::focus_mini::OpenFocusMini>(|_, cx| cx.notify()).detach();
         cx.observe_global::<desktop_common::data_version::DataVersion>(|this, cx| {
             if this.refresh.on_data_version(cx.entity_id(), cx)
                 || (this.refresh.is_dirty() && this.running_clock().is_some())
@@ -994,6 +995,31 @@ pub struct StatsClosed;
 impl gpui::EventEmitter<StatsClosed> for FocusView {}
 
 impl FocusView {
+    fn mini_toggle(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
+        let strings = i18n::t(cx);
+        let open = crate::focus_mini::current(cx).is_some();
+        let label = if open {
+            format!("{} · {}", strings.focus_mini_window, strings.close)
+        } else {
+            strings.focus_mini_window.to_owned()
+        };
+        div()
+            .debug_selector(move || id.to_owned())
+            .flex_none()
+            .child(
+                IconButton::new(id, IconName::PictureInPicture2)
+                    .toggle_state(open)
+                    .icon_color(if open { Color::Accent } else { Color::Muted })
+                    .aria_label(label.clone())
+                    .tooltip(Tooltip::text(label))
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        // Drawing the new window immediately reads this entity.
+                        let focus = cx.entity();
+                        cx.defer(move |cx| crate::focus_mini::toggle(focus, cx));
+                    })),
+            )
+    }
+
     /// Pomo or Stopwatch, chosen while no timer runs.
     pub(super) fn render_mode_switch(&self, size: LabelSize, cx: &mut Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
@@ -1278,19 +1304,23 @@ impl Render for FocusView {
             })
             .child(
                 h_flex()
-                    .h(px(64.))
+                    .min_h(px(64.))
                     .flex_none()
-                    .px(px(22.))
-                    .gap_3()
+                    .flex_wrap()
+                    .py_1()
+                    .px(if window.viewport_size().width < px(1000.) { px(8.) } else { px(22.) })
+                    .gap_2()
                     .border_t_1()
                     .border_color(theme.colors().border)
-                    .child(Icon::new(IconName::CircleDot).size(IconSize::XLarge).color(Color::Accent))
+                    .when(window.viewport_size().width >= px(1000.), |el| {
+                        el.child(Icon::new(IconName::CircleDot).size(IconSize::XLarge).color(Color::Accent))
+                    })
                     // As in the original, the bar opens the full focus page.
                     .child(
                         v_flex()
                             .id("focus-bar-open")
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(86.))
                             .px_1p5()
                             .rounded(px(6.))
                             .hover(|s| s.bg(theme.colors().ghost_element_hover))
@@ -1301,7 +1331,11 @@ impl Render for FocusView {
                     )
                     // Pomo or Stopwatch, chosen while no timer runs.
                     .when(!running, |el| el.child(self.render_mode_switch(LabelSize::XSmall, cx)))
-                    .child(self.render_white_noise_button("focus-white-noise-btn", cx))
+                    .child(
+                        h_flex().gap_1().flex_none()
+                            .child(self.render_white_noise_button("focus-white-noise-btn", cx))
+                            .child(self.mini_toggle("focus-bar-mini", cx)),
+                    )
                     .when(running, |el| {
                         el.child(
                             IconButton::new("focus-stop", IconName::Square)

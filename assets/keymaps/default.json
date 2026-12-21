@@ -2,6 +2,11 @@
   {
     "bindings": {
       "secondary-q": "fern::Quit",
+      "secondary-+": "fern::ZoomIn",
+      "secondary-=": "fern::ZoomIn",
+      "secondary-shift-=": "fern::ZoomIn",
+      "secondary--": "fern::ZoomOut",
+      "secondary-0": "fern::ResetZoom",
       "escape": "fern::DismissTransient"
     }
   },

@@ -5158,6 +5158,278 @@ fn workflow_kanban_list_badge_wraps_cleanly_without_truncating_or_overflowing(cx
     );
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn project_completed_menu_keeps_manual_positions_local_and_reversible(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let list = store.create_list("Project").unwrap();
+    let legacy_key = format!("show_completed:list:{}", list.id);
+    store.set_setting(&legacy_key, "0").unwrap();
+    let add = |title| {
+        let task = store.add_task(title).unwrap();
+        store.set_list(task.id, Some(list.id)).unwrap();
+        task.id
+    };
+    let first = add("C");
+    let middle = add("A");
+    let last = add("B");
+    store.move_task(middle, first, true).unwrap();
+    store.move_task(last, middle, true).unwrap();
+    store.set_completed(middle, true).unwrap();
+    let (_, cursor) = store.changes_since(0).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        cx.set_reduce_motion(true);
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut v = TodoView::new(store.clone(), window, cx);
+        v.set_view(View::List(list.id), cx);
+        v.overlays.header_menu_open = true;
+        v
+    });
+    cx.simulate_resize(gpui::size(px(1400.), px(1400.)));
+    cx.run_until_parked();
+    let ids = |v: &TodoView, cx: &App| v.visible_task_ids(i18n::t(cx), cx);
+    cx.update(|_, cx| assert_eq!(ids(view.read(cx), cx), [first, last]));
+    let button = cx.debug_bounds("completed-in-place").expect("manual project menu");
+    cx.simulate_click(button.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            assert!(!v.overlays.header_menu_open);
+            assert_eq!(ids(v, cx), [first, middle, last]);
+            v.reload_inner(false, false, cx);
+            assert_eq!(ids(v, cx), [first, middle, last]);
+            v.set_sort(Some(SortBy::Title), None, window, cx);
+            assert_eq!(ids(v, cx), [last, first]);
+            v.set_sort(Some(SortBy::Custom), None, window, cx);
+            v.set_layout(true, false, cx);
+            assert_eq!(v.completed_display(), CompletedDisplay::Hidden);
+            v.set_layout(false, true, cx);
+            assert_eq!(v.completed_display(), CompletedDisplay::Hidden);
+            v.set_layout(false, false, cx);
+            assert_eq!(ids(v, cx), [first, middle, last]);
+            v.set_completed_display(CompletedDisplay::Bottom, cx);
+            assert_eq!(ids(v, cx), [first, last, middle]);
+            v.select(middle, cx);
+            v.set_completed_display(CompletedDisplay::Hidden, cx);
+            assert_eq!(ids(v, cx), [first, last]);
+            assert_ne!(v.selected, Some(middle));
+            v.set_completed_display(CompletedDisplay::InPlace, cx);
+            v.multi_selected = HashSet::from([first, middle, last]);
+            v.set_completed_display(CompletedDisplay::Hidden, cx);
+            assert_eq!(v.multi_selected, HashSet::from([first, last]));
+            v.clear_multi_selection(cx);
+            v.set_completed_display(CompletedDisplay::InPlace, cx);
+        });
+    });
+    assert_eq!(store.setting(&legacy_key).unwrap().as_deref(), Some("0"));
+    assert!(store.changes_since(cursor).unwrap().0.is_empty());
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.toggle(middle, false, cx);
+            assert_eq!(ids(v, cx), [first, middle, last]);
+            v.toggle(middle, true, cx);
+            assert_eq!(ids(v, cx), [first, middle, last]);
+            v.apply_undo(cx);
+            assert_eq!(ids(v, cx), [first, middle, last]);
+        });
+    });
+    assert!(!store.task(middle).unwrap().unwrap().is_completed());
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn large_zoom_keeps_selected_task_and_restores_saved_panel_widths(cx: &mut TestAppContext) {
+    use desktop_common::zoom::UiZoom;
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Read the proposal").unwrap();
+    store.set_setting("lists_width", "320").unwrap();
+    store.set_setting("detail_width", "445").unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        cx.set_reduce_motion(true);
+        UiZoom::load(&store).install(store.clone(), cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.simulate_resize(gpui::size(px(900.), px(720.)));
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.save_preferences(|p| p.popup_details = false, cx);
+            v.select(task.id, cx);
+        });
+        UiZoom::choose(&store, 150, cx);
+    });
+    // A GPUI TestWindow has no desktop backend. Supply its corresponding
+    // logical viewport and monitor factor, then exercise the real list view.
+    cx.simulate_resize(gpui::size(px(600.), px(480.)));
+    cx.simulate_scale_factor_change(1.5);
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(v.uses_popup_details());
+        assert_eq!(v.detail.read(cx).task_id(), Some(task.id));
+        assert!(!v.preferences.popup_details);
+    });
+    let row = cx.debug_bounds(format!("task-row-{}", task.id).leak()).unwrap();
+    assert!(row.size.width > px(240.));
+    cx.update(|_, cx| UiZoom::choose(&store, 100, cx));
+    cx.simulate_resize(gpui::size(px(900.), px(720.)));
+    cx.simulate_scale_factor_change(1.);
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(!v.uses_popup_details());
+        assert_eq!(v.selected, Some(task.id));
+        assert_eq!((v.lists_width, v.detail_width), (320., 445.));
+    });
+    assert_eq!(store.setting("lists_width").unwrap().as_deref(), Some("320"));
+    assert_eq!(store.setting("detail_width").unwrap().as_deref(), Some("445"));
+}
+
+#[gpui::test]
+fn completion_and_order_replicate_but_display_and_zoom_stay_on_each_device(cx: &mut TestAppContext) {
+    use desktop_common::zoom::UiZoom;
+    use fern_core::sync::Change;
+
+    // Round-trip the same JSON records the sync server relays. Neither profile
+    // needs a server, credentials, or an existing on-disk database.
+    fn relay(from: &Store, cursor: i64, to: &Store) -> i64 {
+        let (updates, next) = from.changes_since(cursor).unwrap();
+        let wire: Vec<_> = updates.iter().map(|c| Change::from_json(&c.to_json()).unwrap()).collect();
+        to.apply_changes(&wire).unwrap();
+        next
+    }
+
+    let mut peer = cx.new_app();
+    let a = Rc::new(Store::open_in_memory().unwrap());
+    let b = Rc::new(Store::open_in_memory().unwrap());
+    let list = a.create_list("Migrating a project").unwrap().id;
+    let first = a.add_task("First").unwrap().id;
+    let second = a.add_task("Second").unwrap().id;
+    a.set_list(first, Some(list)).unwrap();
+    a.set_list(second, Some(list)).unwrap();
+    a.move_task(second, first, true).unwrap();
+    let a_cursor = relay(&a, 0, &b);
+    b.set_setting(&format!("show_completed:list:{list}"), "0").unwrap();
+    for app in [&mut *cx, &mut peer] {
+        app.update(|cx| {
+            theme::init(cx);
+            cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+            cx.set_reduce_motion(true);
+        });
+    }
+    let (left, left_cx) = cx.add_window_view(|window, cx| {
+        let mut v = TodoView::new(a.clone(), window, cx);
+        v.set_view(View::List(list), cx);
+        v
+    });
+    let (right, right_cx) = peer.add_window_view(|window, cx| {
+        let mut v = TodoView::new(b.clone(), window, cx);
+        v.set_view(View::List(list), cx);
+        v
+    });
+    left_cx.update(|_, cx| {
+        UiZoom::choose(&a, 125, cx);
+        left.update(cx, |v, cx| {
+            v.set_completed_display(CompletedDisplay::InPlace, cx);
+            assert!(a.changes_since(a_cursor).unwrap().0.is_empty());
+            v.toggle(first, true, cx);
+            assert_eq!(v.visible_task_ids(i18n::t(cx), cx), [first, second]);
+        });
+    });
+    let a_cursor = relay(&a, a_cursor, &b);
+    assert!(b.changes_since(0).unwrap().0.is_empty());
+    assert!(b.task(first).unwrap().unwrap().is_completed());
+    right_cx.update(|_, cx| {
+        assert_eq!(UiZoom::current(cx), 100);
+        assert_eq!(UiZoom::load(&b).factor(), 1.);
+        right.update(cx, |v, cx| {
+            v.reload_inner(false, false, cx);
+            assert_eq!(v.completed_display(), CompletedDisplay::Hidden);
+            assert_eq!(v.visible_task_ids(i18n::t(cx), cx), [second]);
+            v.toggle(first, false, cx);
+            b.move_task(second, first, false).unwrap();
+            v.reload_inner(false, false, cx);
+            assert_eq!(v.visible_task_ids(i18n::t(cx), cx), [second, first]);
+        });
+    });
+    relay(&b, 0, &a);
+    left_cx.update(|_, cx| {
+        left.update(cx, |v, cx| {
+            v.reload_inner(false, false, cx);
+            assert_eq!(v.completed_display(), CompletedDisplay::InPlace);
+            assert_eq!(v.visible_task_ids(i18n::t(cx), cx), [second, first]);
+            assert_eq!(UiZoom::current(cx), 125);
+        });
+    });
+    assert!(!a.task(first).unwrap().unwrap().is_completed());
+    assert!(a.changes_since(a_cursor).unwrap().0.is_empty());
+    peer.quit();
+}
+
+#[gpui::test]
+fn completed_in_place_keeps_sections_subprojects_counts_and_drop_status(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let root = store.create_list("Root").unwrap();
+    let sub = store.create_list("Sub").unwrap();
+    store.set_list_parent(sub.id, Some(root.id)).unwrap();
+    let sec = store.add_list_section(Some(sub.id), "Sprint").unwrap();
+    let open = store.add_task("Open").unwrap().id;
+    let done = store.add_task("Done").unwrap().id;
+    let child = store.add_task("Child").unwrap().id;
+    for id in [open, done] {
+        store.set_list(id, Some(sub.id)).unwrap();
+        store.set_section(id, Some(sec.id)).unwrap();
+    }
+    // As during a partial sync, the child still has no section of its own.
+    store.set_list(child, Some(sub.id)).unwrap();
+    store.set_parent(child, Some(done)).unwrap();
+    store.set_completed(child, true).unwrap();
+    store.set_completed(done, true).unwrap();
+    store.move_task(done, open, false).unwrap();
+    let finished = store.task(done).unwrap().unwrap().completed_at.unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut v = TodoView::new(store.clone(), window, cx);
+        v.set_view(View::List(root.id), cx);
+        v
+    });
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.set_completed_display(CompletedDisplay::InPlace, cx);
+            let rows = v.rows(i18n::t(cx), cx);
+            assert!(rows.iter().any(|row| matches!(row, Row::Subproject { task_count: 1, .. })));
+            assert!(rows.iter().any(|row| matches!(row, Row::Day { label, count: 1, .. } if label == "Sprint")));
+            assert!(rows.iter().any(|row| matches!(row, Row::Task { task, depth: 1, .. } if task.id == child)));
+            assert_eq!(v.visible_task_ids(i18n::t(cx), cx), [done, child, open]);
+            v.apply_task_drop(done, task_rows::TaskDropPlan {
+                target_id: open,
+                after: true,
+                target_level: 0,
+                new_parent: None,
+                order_target: Some((open, true)),
+                expand_parent: None,
+                group_drop: Some(DropTarget::Section { list: Some(sub.id), section: Some(sec.id) }),
+            }, cx);
+            assert_eq!(v.visible_task_ids(i18n::t(cx), cx), [open, done, child]);
+        });
+    });
+    let after = store.task(done).unwrap().unwrap();
+    assert_eq!(after.completed_at, Some(finished));
+    assert_eq!(after.section_id, Some(sec.id));
+    let nested = store.task(child).unwrap().unwrap();
+    assert_eq!(nested.parent_id, Some(done));
+    assert_eq!(nested.section_id, None, "rendering should not write inferred sections");
+}
+
 #[gpui::test]
 fn completed_subtasks_hide_completed_and_dnd_preserve_status(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());

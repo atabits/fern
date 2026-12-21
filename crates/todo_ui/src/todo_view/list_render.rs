@@ -11,7 +11,7 @@ pub(super) struct RowsCacheKey {
     pub(super) strings_ptr: usize,
     pub(super) sort: SortBy,
     pub(super) group: GroupBy,
-    pub(super) show_completed: bool,
+    pub(super) completed_display: CompletedDisplay,
     pub(super) show_subprojects_in_list: bool,
     pub(super) descending: bool,
     pub(super) closed_range: ClosedRange,
@@ -549,7 +549,7 @@ impl TodoView {
             strings_ptr: strings as *const Strings as usize,
             sort: self.sort_by,
             group: self.group_by,
-            show_completed: self.show_completed,
+            completed_display: self.completed_display(),
             show_subprojects_in_list: self.preferences.show_subprojects_in_list,
             descending: self.sort_descending,
             closed_range: self.closed_range,
@@ -634,8 +634,13 @@ impl TodoView {
             _ => {
                 let (sort, group) = self.sort_settings();
                 let mut tasks = tasks;
-                if !self.view_flag("show_completed", true) {
-                    tasks.retain(|t| !t.is_completed());
+                let completed = self.completed_display();
+                match completed {
+                    CompletedDisplay::Hidden => tasks.retain(|t| !t.is_completed()),
+                    CompletedDisplay::InPlace => {
+                        tasks.sort_by_key(|task| self.manual_task_ranks.get(&task.id).copied().unwrap_or(usize::MAX));
+                    }
+                    CompletedDisplay::Bottom => {}
                 }
                 task_rows::order_tasks(&mut tasks, sort, self.view_flag("descending", false));
                 task_rows::pinned_first(&mut tasks);
@@ -655,6 +660,7 @@ impl TodoView {
                             &self.all_sections,
                             &self.project_progress,
                             self.preferences.show_subprojects_in_list,
+                            completed == CompletedDisplay::InPlace,
                             collapsed_tasks,
                             collapsed_sections,
                             &HashSet::new(),
@@ -864,7 +870,8 @@ impl TodoView {
             } else {
                 None
             };
-            let preserve_completed = plan.new_parent.is_some();
+            // In a mixed list, movement across a row or section is never a status change.
+            let preserve_completed = plan.new_parent.is_some() || self.completed_display() == CompletedDisplay::InPlace;
             if let Some(group_drop) = plan.group_drop {
                 match group_drop {
                     DropTarget::Section { list, section } => {

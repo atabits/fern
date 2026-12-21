@@ -391,6 +391,8 @@ pub const ZH_TW: Strings = Strings {
         "繼續 / 暫停", "開始 / 結束",
         // Sticky Note (57..63)
         "釘選", "顏色", "展開 / 收合", "靠上對齊", "靠左對齊", "靠右對齊",
+        // Zoom (63..66)
+        "放大", "縮小", "重設縮放",
     ],
     shortcut_groups: [
         "一般",
@@ -528,6 +530,8 @@ pub const ZH_TW: Strings = Strings {
     section_name: "分組名稱",
     view_label: "檢視",
     hide_completed: "隱藏已完成",
+    completed_at_bottom: "顯示在清單底部",
+    completed_in_place: "保留在原位",
     show_details: "顯示詳情",
     hide_details: "隱藏詳情",
     link_parent: "關聯父任務",
@@ -821,6 +825,7 @@ pub const ZH_TW: Strings = Strings {
     project_icons: "專案圖示",
     project_icon_styles: ["進度環", "資料夾和清單"],
     motion_title: "動態效果",
+    interface_scale: "介面縮放",
     motion_reduced_by_system: "系統已減少動態效果",
     motion_milestones: ["今日第一個任務已完成","今日任務已全部完成","習慣已完成","連續七天","已達成每日專注目標","本月任務已全部完成"],
     task_saved: "變更已儲存",

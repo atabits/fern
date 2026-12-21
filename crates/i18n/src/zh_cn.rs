@@ -391,6 +391,8 @@ pub static ZH_CN: Strings = Strings {
         "继续 / 暂停", "开始 / 结束",
         // Sticky Note (57..63)
         "置顶", "颜色", "展开 / 折叠", "顶部对齐", "靠左对齐", "靠右对齐",
+        // Zoom (63..66)
+        "放大", "缩小", "重置缩放",
     ],
     shortcut_groups: [
         "通用",
@@ -528,6 +530,8 @@ pub static ZH_CN: Strings = Strings {
     section_name: "分组名称",
     view_label: "视图",
     hide_completed: "隐藏已完成",
+    completed_at_bottom: "显示在列表底部",
+    completed_in_place: "保留在原位",
     show_details: "显示详情",
     hide_details: "隐藏详情",
     link_parent: "关联父任务",
@@ -821,6 +825,7 @@ pub static ZH_CN: Strings = Strings {
     project_icons: "项目图标",
     project_icon_styles: ["进度环", "文件夹和清单"],
     motion_title: "动效",
+    interface_scale: "界面缩放",
     motion_reduced_by_system: "系统已减少动态效果",
     motion_milestones: ["今日首个任务已完成","今日任务已全部完成","习惯已打卡","连续七天","已达到每日专注目标","本月任务已全部完成"],
     task_saved: "更改已保存",

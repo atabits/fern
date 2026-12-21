@@ -33,7 +33,10 @@ pub fn open(main: WindowHandle<AppView>, cx: &mut App) {
     }
     let linux = cfg!(any(target_os = "linux", target_os = "freebsd"));
     // Centered, a third of the way down the screen, as launchers sit.
-    let bounds = desktop_common::window_chrome::launcher_bounds(WIDTH, HEIGHT, 1.0 / 3.0, cx);
+    // Fixed Linux windows are scaled centrally. The other backends use a
+    // resizable popup and need the launcher's native size here.
+    let factor = if linux { 1. } else { desktop_common::zoom::UiZoom::factor_in(cx) };
+    let bounds = desktop_common::window_chrome::launcher_bounds(WIDTH * factor, HEIGHT * factor, 1.0 / 3.0, cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: linux.then(|| gpui::TitlebarOptions {
@@ -88,6 +91,11 @@ impl gpui::Focusable for QuickAddWindow {
 impl QuickAddWindow {
     fn new(main: WindowHandle<AppView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         desktop_common::sticky_windows::set_topmost(window, true);
+        if window.is_resizable() {
+            cx.observe_global_in::<desktop_common::zoom::UiZoom>(window, |_, window, _| {
+                window.resize(gpui::size(px(WIDTH), px(HEIGHT)));
+            }).detach();
+        }
         let focus = cx.focus_handle();
         let (lists, preferences) = main
             .read_with(cx, |view, _| view.quick_add_context())

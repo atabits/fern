@@ -452,17 +452,7 @@ impl FocusView {
                     .child(
                         h_flex().flex_1().justify_end().gap_1()
                         .child(self.render_white_noise_button("focus-page-white-noise", cx))
-                        // The original's mini window: the clock in a small window over the others.
-                        .child(
-                            IconButton::new("focus-page-mini", IconName::PictureInPicture2)
-                                .icon_color(Color::Muted)
-                                .tooltip(ui::Tooltip::text(strings.focus_mini_window))
-                                // Deferred: the window draws at once and reads this view.
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    let focus = cx.entity();
-                                    cx.defer(move |cx| crate::focus_mini::open(focus, cx));
-                                })),
-                        )
+                        .child(self.mini_toggle("focus-page-mini", cx))
                         .child(
                             div()
                                 .relative()

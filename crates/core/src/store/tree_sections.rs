@@ -26,6 +26,24 @@ fn list_section_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::mod
 }
 
 impl Store {
+    /// Read the same order used by move_task, including its tie breaker. The shared
+    /// task snapshot sorts by completion first and deliberately omits sort_order.
+    pub fn manual_task_ranks(&self, tasks: &[Task]) -> Result<HashMap<Id, usize>> {
+        if tasks.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = serde_json::to_string(&tasks.iter().map(|task| task.id).collect::<Vec<_>>())?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id FROM tasks WHERE id IN (SELECT value FROM json_each(?1))
+             AND deleted_at IS NULL ORDER BY sort_order, rowid DESC",
+        )?;
+        let mut ranks = HashMap::with_capacity(tasks.len());
+        for (rank, id) in stmt.query_map([ids], |row| parse_uuid(&row.get::<_, String>(0)?, 0))?.enumerate() {
+            ranks.insert(id?, rank);
+        }
+        Ok(ranks)
+    }
+
     /// Moves a task right before (or after) `target` in the manual order. Uses midpoint `sort_order`
     /// so only the moved task updates (avoiding full-table `sync_log` churn), falling back to a full
     /// rebalance only when no integer slot remains between neighbors.

@@ -52,6 +52,12 @@ impl Anchor {
     }
 }
 
+/// Anchor math, text measurement and the owner's mouse position all use
+/// logical coordinates. Convert once when creating the native popup.
+pub(super) fn logical_bounds(window: &Window, cx: &App) -> Bounds<Pixels> {
+    window.bounds().map(|v| v * UiZoom::factor_in(cx).recip())
+}
+
 fn options(
     owner: &Window,
     anchor: Anchor,
@@ -59,8 +65,10 @@ fn options(
     focus: bool,
     cx: &App,
 ) -> WindowOptions {
+    let mut native = owner.pixel_snap_bounds(anchor.bounds(initial_size));
+    native *= UiZoom::factor_in(cx);
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(owner.pixel_snap_bounds(anchor.bounds(initial_size)))),
+        window_bounds: Some(WindowBounds::Windowed(native)),
         titlebar: None,
         kind: WindowKind::PopUp,
         display_id: owner.display(cx).map(|display| display.id()),
@@ -87,7 +95,10 @@ pub(super) fn open<V: Render + 'static>(
         let mut anchored = options(owner, anchor, measured, focus, cx);
         anchored.kind = WindowKind::AnchoredPopup(PopupOptions {
             parent: owner.window_handle(),
-            anchor_rect: Bounds::new(anchor.point - owner.bounds().origin, Size::default()),
+            anchor_rect: Bounds::new(
+                anchor.point.map(|v| v * UiZoom::factor_in(cx)) - owner.bounds().origin,
+                Size::default(),
+            ),
             anchor: PopupAnchor::Center,
             gravity: match (anchor.above, anchor.right) {
                 (true, true) => PopupGravity::TopLeft,
@@ -117,6 +128,7 @@ pub(super) fn screen(owner: &Window, cx: &App) -> Bounds<Pixels> {
     owner
         .display(cx)
         .map_or(owner.bounds(), |display| display.bounds())
+        .map(|v| v * UiZoom::factor_in(cx).recip())
 }
 
 #[cfg(windows)]
@@ -254,7 +266,10 @@ fn content_surface(
         cx,
     );
     let bounds = window.pixel_snap_bounds(anchor.bounds(measured));
-    let changed = if anchored { window.bounds().size != bounds.size } else { window.bounds() != bounds };
+    // Compare physical pixels to avoid a reopen loop from fractional rounding.
+    let desired = bounds.to_device_pixels(window.scale_factor());
+    let actual = window.bounds().to_device_pixels(window.scale_factor() / UiZoom::factor_in(cx));
+    let changed = if anchored { actual.size != desired.size } else { actual != desired };
     if changed {
         window.defer(cx, move |window, cx| fit(bounds, window, cx));
     }
@@ -446,7 +461,7 @@ pub(super) fn tooltip(
     let text = text.into();
     move |owner, cx| {
         let anchor = Anchor {
-            point: owner.bounds().origin + owner.mouse_position() + point(px(8.), px(22.)),
+            point: logical_bounds(owner, cx).origin + owner.mouse_position() + point(px(8.), px(22.)),
             above: false,
             right: false,
             screen: screen(owner, cx),

@@ -14,6 +14,7 @@ use crate::actions::{
 };
 use crate::i18n;
 use crate::sticky_settings::{PALETTE, StickySettings};
+use desktop_common::zoom::UiZoom;
 use crate::task_detail::{OpenTask, TaskDetail, TaskTextEdited, TaskTextField, TaskUpdated};
 use crate::sticky_windows::{self, COMPACT_HEIGHT, MIN_EXPANDED_HEIGHT, MIN_WIDTH, NoteWindow};
 
@@ -180,7 +181,11 @@ fn open_note(store: Rc<Store>, task: &Task, mode: OpenMode, cx: &mut App) -> Opt
     if mode == OpenMode::Resume {
         note.compact = false;
     }
-    let bounds = note.bounds(cx);
+    let mut bounds = note.bounds(cx);
+    let zoom = UiZoom::factor_in(cx);
+    if note.compact {
+        bounds.size.height = px(COMPACT_HEIGHT) * zoom;
+    }
     // GPUI normally shows the HWND before it builds the view. Install the
     // saved taskbar policy first, then let GPUI show it at its initial placement.
     let show = !(cfg!(windows) && settings.hide_from_taskbar);
@@ -197,7 +202,7 @@ fn open_note(store: Rc<Store>, task: &Task, mode: OpenMode, cx: &mut App) -> Opt
     };
     match cx.open_window(options, |window, cx| {
         #[cfg(windows)]
-        let scale = window.scale_factor();
+        let scale = window.scale_factor() / zoom;
         let initial_bounds = if show { window.window_bounds().get_bounds() } else { bounds };
         let view = cx.new(|cx| StickyNote::new(store, note, initial_bounds, settings, mode == OpenMode::Create, window, cx));
         if !show {
@@ -253,6 +258,7 @@ pub struct StickyNote {
     compact: bool,
     expanded_height: Pixels,
     last_bounds: Bounds<Pixels>,
+    last_zoom: f32,
     pending_bounds: Option<Bounds<Pixels>>,
     save_bounds_task: Option<gpui::Task<()>>,
 }
@@ -329,6 +335,7 @@ impl StickyNote {
             compact: note.compact,
             expanded_height: if note.compact { note.expanded_height() } else { initial_bounds.size.height.max(px(MIN_EXPANDED_HEIGHT)) },
             last_bounds: initial_bounds,
+            last_zoom: UiZoom::factor_in(cx),
             pending_bounds: None,
             save_bounds_task: None,
         };
@@ -349,19 +356,28 @@ impl StickyNote {
         let bounds = window.bounds();
         // Windows also emits this notification when an owned popup changes the z-order.
         // Only an actual move or resize invalidates its anchor.
-        if self.last_bounds == bounds { return; }
+        let zoom = UiZoom::factor_in(cx);
+        let zoom_changed = self.last_zoom != zoom;
+        if self.last_bounds == bounds && !zoom_changed { return; }
         self.last_bounds = bounds;
+        self.last_zoom = zoom;
         self.dismiss_transients(window, cx);
         let viewport = window.viewport_size();
+        if zoom_changed && self.compact {
+            window.resize(size(viewport.width, px(COMPACT_HEIGHT)));
+            return;
+        }
         if !self.compact {
             // Windows enforces this before resizing, through WM_GETMINMAXINFO.
             // The other backends do not expose a mutable native minimum yet.
             #[cfg(not(windows))]
             if viewport.height < px(MIN_EXPANDED_HEIGHT) {
-                window.resize(size(viewport.width, self.expanded_height));
+                window.resize(size(viewport.width, (self.expanded_height * zoom.recip()).max(px(MIN_EXPANDED_HEIGHT))));
                 return;
             }
-            self.expanded_height = viewport.height.max(px(MIN_EXPANDED_HEIGHT));
+            // The persisted expanded height is in native points, including
+            // when the note is collapsed and re-expanded at a different zoom.
+            self.expanded_height = (viewport.height * zoom).max(px(MIN_EXPANDED_HEIGHT));
         }
         self.pending_bounds = Some(window.window_bounds().get_bounds());
         self.save_bounds_task = Some(cx.spawn(async move |this, cx| {
@@ -408,7 +424,11 @@ impl StickyNote {
         self.dismiss_transients(window, cx);
         #[cfg(windows)]
         sizing::set_compact(window, self.compact);
-        let height = if self.compact { px(COMPACT_HEIGHT) } else { self.expanded_height };
+        let height = if self.compact {
+            px(COMPACT_HEIGHT)
+        } else {
+            (self.expanded_height * UiZoom::factor_in(cx).recip()).max(px(MIN_EXPANDED_HEIGHT))
+        };
         window.resize(size(window.viewport_size().width, height));
         self.save_bounds_task.take();
         self.remember(window, cx);
@@ -429,7 +449,7 @@ impl StickyNote {
         let Some(note) = window.window_handle().downcast::<Self>() else { return };
         #[cfg(windows)]
         let owner = win32_window_handle(window);
-        let note_bounds = window.bounds();
+        let note_bounds = popup::logical_bounds(window, cx);
         let below_bar = if self.compact { note_bounds.bottom() } else { note_bounds.top() + px(COMPACT_HEIGHT) };
         let popup_size = size(px(288.), px(102.));
         let anchor = popup::Anchor {
@@ -468,7 +488,7 @@ impl StickyNote {
     }
 
     fn popup_anchor(&self, window: &Window, cx: &App) -> popup::Anchor {
-        let bounds = window.bounds();
+        let bounds = popup::logical_bounds(window, cx);
         popup::Anchor {
             point: point(bounds.right() - px(4.), bounds.bottom() - px(27.)),
             above: true, right: true, screen: popup::screen(window, cx),

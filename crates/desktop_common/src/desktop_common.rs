@@ -50,6 +50,7 @@ pub mod user_themes;
 pub mod win32;
 pub mod window_chrome;
 pub mod window_state;
+pub mod zoom;
 
 pub use active_preferences::ActivePreferences;
 pub use db_runner::{DbPath, DbRunner};

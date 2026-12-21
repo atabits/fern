@@ -392,6 +392,8 @@ pub const PL: Strings = Strings {
         "Wznów / Wstrzymaj", "Rozpocznij / Zakończ",
         // Karteczka (57..63)
         "Przypnij", "Kolor", "Rozwiń / Zwiń", "Wyrównaj do góry", "Wyrównaj do lewej", "Wyrównaj do prawej",
+        // Zoom (63..66)
+        "Powiększ", "Pomniejsz", "Przywróć skalę",
     ],
     shortcut_groups: [
         "Ogólne",
@@ -529,6 +531,8 @@ pub const PL: Strings = Strings {
     section_name: "Nazwa sekcji",
     view_label: "Widok",
     hide_completed: "Ukryj ukończone",
+    completed_at_bottom: "Na końcu listy",
+    completed_in_place: "Zachowaj na miejscu",
     show_details: "Pokaż szczegóły",
     hide_details: "Ukryj szczegóły",
     link_parent: "Powiąż z zadaniem nadrzędnym",
@@ -825,6 +829,7 @@ pub const PL: Strings = Strings {
     project_icons: "Ikony projektów",
     project_icon_styles: ["Pierścienie postępu", "Foldery i listy"],
     motion_title: "Animacje",
+    interface_scale: "Skala interfejsu",
     motion_reduced_by_system: "System ogranicza ruch",
     motion_milestones: ["Pierwsze zadanie dnia","Na dziś wszystko gotowe","Nawyk zrealizowany","Siedem dni z rzędu","Dzienny cel skupienia osiągnięty","Wszystkie zadania miesiąca wykonane"],
     task_saved: "Zapisano zmiany",

@@ -11,14 +11,18 @@ const WIDTH: f32 = 300.;
 const HEIGHT: f32 = 96.;
 
 #[derive(Default)]
-struct OpenFocusMini(Option<WindowHandle<FocusMini>>);
+pub(super) struct OpenFocusMini(Option<WindowHandle<FocusMini>>);
 
 impl Global for OpenFocusMini {}
+
+pub(super) fn current(cx: &App) -> Option<WindowHandle<FocusMini>> {
+    cx.try_global::<OpenFocusMini>().and_then(|state| state.0)
+}
 
 /// Opens the mini window of `focus`'s clock, kept over the other windows from the start, as the
 /// original's is. Reuses an already-open mini window instead of opening duplicates.
 pub fn open(focus: Entity<FocusView>, cx: &mut App) {
-    if let Some(handle) = cx.try_global::<OpenFocusMini>().and_then(|g| g.0)
+    if let Some(handle) = current(cx)
         && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
     {
         return;
@@ -40,8 +44,19 @@ pub fn open(focus: Entity<FocusView>, cx: &mut App) {
     let opened = cx.open_window(options, |window, cx| {
         cx.new(|cx| {
             cx.observe(&focus, |_, _, cx| cx.notify()).detach();
-            desktop_common::sticky_windows::hide_window_buttons(window);
-            desktop_common::sticky_windows::set_topmost(window, true);
+            // Native window-manager closes bypass both the close button and Escape.
+            // An older window may be released after a new one has already opened.
+            let handle = WindowHandle::<FocusMini>::new(window.window_handle().window_id());
+            cx.on_release(move |_, cx| {
+                if current(cx) == Some(handle) {
+                    cx.set_global(OpenFocusMini(None));
+                }
+            }).detach();
+            #[cfg(not(test))]
+            {
+                desktop_common::sticky_windows::hide_window_buttons(window);
+                desktop_common::sticky_windows::set_topmost(window, true);
+            }
             let focus_handle = cx.focus_handle();
             window.focus(&focus_handle, cx);
             FocusMini { focus, focus_handle, pinned: true, should_move: false }
@@ -55,7 +70,7 @@ pub fn open(focus: Entity<FocusView>, cx: &mut App) {
 
 /// Toggles the floating focus mini window: closes it if already open, otherwise opens it.
 pub fn toggle(focus: Entity<FocusView>, cx: &mut App) {
-    if let Some(handle) = cx.try_global::<OpenFocusMini>().and_then(|g| g.0)
+    if let Some(handle) = current(cx)
         && handle.update(cx, |_, window, _| window.remove_window()).is_ok()
     {
         cx.set_global(OpenFocusMini(None));

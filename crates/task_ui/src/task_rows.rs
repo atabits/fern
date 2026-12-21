@@ -80,7 +80,13 @@ impl Section {
     fn of(task: &Task) -> Self {
         if task.is_completed() {
             Section::Completed
-        } else if task.kind == Kind::Note {
+        } else {
+            Self::for_kind(task)
+        }
+    }
+
+    fn for_kind(task: &Task) -> Self {
+        if task.kind == Kind::Note {
             Section::Notes
         } else {
             Section::Tasks
@@ -130,13 +136,15 @@ fn nearest_open_ancestor(tasks: &[Task], by_id: &HashMap<Id, usize>, start_idx: 
 /// Splits `tasks` into `(open_tasks, open_notes, completed)` while keeping completed subtasks
 /// nested under any open ancestor present in `tasks` (including mixed `open -> closed -> open`
 /// synced subtrees). Completed tasks with no open ancestor go into `completed`.
-fn partition_by_section(tasks: &[Task]) -> (Vec<Task>, Vec<Task>, Vec<Task>) {
+fn partition_by_section(tasks: &[Task], in_place: bool) -> (Vec<Task>, Vec<Task>, Vec<Task>) {
     let by_id: HashMap<Id, usize> = tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
     let mut open_tasks = Vec::new();
     let mut open_notes = Vec::new();
     let mut done = Vec::new();
     for (idx, task) in tasks.iter().enumerate() {
-        let section = if !task.is_completed() {
+        let section = if in_place {
+            Section::for_kind(task)
+        } else if !task.is_completed() {
             Section::of(task)
         } else if let Some(anc_idx) = nearest_open_ancestor(tasks, &by_id, idx) {
             Section::of(&tasks[anc_idx])
@@ -162,6 +170,16 @@ pub fn build_rows(
     collapsed_sections: &HashSet<Section>,
     grouped: bool,
 ) -> Vec<Row> {
+    build_rows_with_placement(tasks, collapsed_tasks, collapsed_sections, grouped, false)
+}
+
+fn build_rows_with_placement(
+    tasks: &[Task],
+    collapsed_tasks: &HashSet<Id>,
+    collapsed_sections: &HashSet<Section>,
+    grouped: bool,
+    in_place: bool,
+) -> Vec<Row> {
     let mut rows = Vec::new();
     let push_tree_rows = |slice: &[Task], collapsed_tasks: &HashSet<Id>, rows: &mut Vec<Row>| {
         let tree = fern_core::TaskTree::build(slice);
@@ -179,7 +197,7 @@ pub fn build_rows(
         return rows;
     }
 
-    let (open_tasks, open_notes, done) = partition_by_section(tasks);
+    let (open_tasks, open_notes, done) = partition_by_section(tasks, in_place);
     let groups: Vec<(Section, Vec<Task>)> = [
         (Section::Tasks, open_tasks),
         (Section::Notes, open_notes),
@@ -568,7 +586,17 @@ pub fn section_rows_in(
     collapsed_tasks: &HashSet<Id>,
     strings: &Strings,
 ) -> Vec<Row> {
-    let by_id: HashMap<Id, usize> = tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+    section_rows_with_placement(owner, tasks, sections, collapsed_tasks, strings, false)
+}
+
+fn section_rows_with_placement(
+    owner: Option<Id>,
+    tasks: &[Task],
+    sections: &[ListSection],
+    collapsed_tasks: &HashSet<Id>,
+    strings: &Strings,
+    in_place: bool,
+) -> Vec<Row> {
     let mut rows = Vec::new();
     let group = |label: String, drop: DropTarget, tasks: Vec<Task>, always: bool, rows: &mut Vec<Row>| {
         let count = if drop == DropTarget::Complete {
@@ -587,17 +615,35 @@ pub fn section_rows_in(
     let mut unsectioned: Vec<Task> = Vec::new();
     let mut by_section: HashMap<Id, Vec<Task>> = HashMap::with_capacity(sections.len());
     let mut done: Vec<Task> = Vec::new();
-    for (idx, task) in tasks.iter().enumerate() {
-        let anchor_section = if !task.is_completed() {
-            Some(task.section_id.filter(|s| known.contains(s)))
+    let mut push = |task: &Task, section: Option<Id>| {
+        if let Some(id) = section.filter(|s| known.contains(s)) {
+            by_section.entry(id).or_default().push(task.clone());
         } else {
-            nearest_open_ancestor(tasks, &by_id, idx)
-                .map(|anc_idx| tasks[anc_idx].section_id.filter(|s| known.contains(s)))
-        };
-        match anchor_section {
-            Some(Some(sec_id)) => by_section.entry(sec_id).or_default().push(task.clone()),
-            Some(None) => unsectioned.push(task.clone()),
-            None => done.push(task.clone()),
+            unsectioned.push(task.clone());
+        }
+    };
+    if in_place {
+        // A sync can deliver a parent's section before its children's rows.
+        // Keep the complete visible subtree together, without correcting data
+        // on disk or detaching descendants of a completed parent.
+        let tree = fern_core::TaskTree::build(tasks);
+        let mut section = None;
+        for (task, depth) in tree.flatten_with_depth(|_| true) {
+            if depth == 0 {
+                section = task.section_id;
+            }
+            push(task, section);
+        }
+    } else {
+        let by_id: HashMap<Id, usize> = tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+        for (idx, task) in tasks.iter().enumerate() {
+            if !task.is_completed() {
+                push(task, task.section_id);
+            } else if let Some(parent) = nearest_open_ancestor(tasks, &by_id, idx) {
+                push(task, tasks[parent].section_id);
+            } else {
+                done.push(task.clone());
+            }
         }
     }
     group(
@@ -632,6 +678,7 @@ pub fn project_rows(
     all_sections: &HashMap<Option<Id>, Vec<ListSection>>,
     progress_by_list: &HashMap<Id, ProjectProgress>,
     show_subprojects: bool,
+    in_place: bool,
     collapsed_tasks: &HashSet<Id>,
     collapsed_sections: &HashSet<Section>,
     collapsed_groups: &HashSet<CollapseKey>,
@@ -646,9 +693,11 @@ pub fn project_rows(
     let root_tasks = tasks_by_list.remove(&Some(root_id)).unwrap_or_default();
     let root_sections = all_sections.get(&Some(root_id)).map(Vec::as_slice).unwrap_or(&[]);
     if !root_sections.is_empty() {
-        rows.extend(section_rows_in(Some(root_id), &root_tasks, root_sections, collapsed_tasks, strings));
+        rows.extend(section_rows_with_placement(
+            Some(root_id), &root_tasks, root_sections, collapsed_tasks, strings, in_place,
+        ));
     } else {
-        rows.extend(build_rows(&root_tasks, collapsed_tasks, collapsed_sections, true));
+        rows.extend(build_rows_with_placement(&root_tasks, collapsed_tasks, collapsed_sections, true, in_place));
     }
 
     if show_subprojects {
@@ -677,11 +726,13 @@ pub fn project_rows(
             }
             let sub_sections = all_sections.get(&Some(sub.id)).map(Vec::as_slice).unwrap_or(&[]);
             if !sub_sections.is_empty() {
-                rows.extend(section_rows_in(Some(sub.id), &sub_tasks, sub_sections, collapsed_tasks, strings));
+                rows.extend(section_rows_with_placement(
+                    Some(sub.id), &sub_tasks, sub_sections, collapsed_tasks, strings, in_place,
+                ));
             } else {
                 // Inside an inline subproject without custom sections, render open tasks directly
                 // under the subproject header (SingularityApp style — no redundant "Tasks" sub-header).
-                let (open_tasks, open_notes, done) = partition_by_section(&sub_tasks);
+                let (open_tasks, open_notes, done) = partition_by_section(&sub_tasks, in_place);
                 if !open_tasks.is_empty() {
                     rows.extend(build_rows(&open_tasks, collapsed_tasks, &HashSet::new(), false));
                 }

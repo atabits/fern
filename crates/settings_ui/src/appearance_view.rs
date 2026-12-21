@@ -6,6 +6,7 @@ use theme::{Theme, ThemeRegistry};
 use ui::prelude::*;
 
 use desktop_common::i18n;
+use desktop_common::zoom::{LEVELS, UiZoom};
 use desktop_common::user_themes::{
     self, TemporaryTheme, apply_theme, clear_temporary, remembered, set_temporary, system_dark,
 };
@@ -260,6 +261,53 @@ impl SettingsWindow {
 
     fn toggle_animations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update(window, cx, |p| p.animations = !p.animations);
+    }
+
+    fn zoom_controls(&self, cx: &Context<Self>) -> impl IntoElement {
+        let title = i18n::t(cx).interface_scale;
+        let current = UiZoom::current(cx);
+        let colors = cx.theme().colors();
+        h_flex()
+            .min_h(px(ROW_HEIGHT))
+            .px_4()
+            .py_2()
+            .gap_2()
+            .flex_wrap()
+            .justify_between()
+            .child(Label::new(title))
+            .child(
+                h_flex().min_w_0().max_w_full().flex_wrap().gap_1().children(LEVELS.map(|level| {
+                    let selected = level == current;
+                    let label = format!("{level}%");
+                    div()
+                        .id(("zoom-level", u64::from(level)))
+                        .debug_selector(move || format!("settings-zoom-{level}"))
+                        .tab_index(0)
+                        .role(gpui::Role::RadioButton)
+                        .aria_toggled(selected.into())
+                        .aria_label(SharedString::from(format!("{title} {label}")))
+                        .flex_none()
+                        .rounded(px(6.))
+                        .px_2()
+                        .py_1()
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .cursor_pointer()
+                        .when(selected, |el| el.bg(colors.element_selected))
+                        .hover(|style| style.bg(colors.element_hover))
+                        .focus_visible(|style| style.border_color(colors.accent))
+                        .child(Label::new(label).color(if selected { Color::Accent } else { Color::Default }))
+                        .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                            if event.keystroke.modifiers == gpui::Modifiers::default()
+                                && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                            {
+                                cx.stop_propagation();
+                                UiZoom::choose(&this.store, level, cx);
+                            }
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| UiZoom::choose(&this.store, level, cx)))
+                })),
+            )
     }
 
     fn animation_switch(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -577,6 +625,8 @@ impl SettingsWindow {
                         )
                     })
                     .child(div().px_4().child(Divider::horizontal()))
+                    .child(self.zoom_controls(cx))
+                    .child(div().px_4().child(Divider::horizontal()))
                     .child(self.animation_switch(cx))
                     .child(div().px_4().child(Divider::horizontal()))
                     .child(self.project_icons_row(cx)),
@@ -647,6 +697,43 @@ mod tests {
 
     use super::*;
     use crate::SettingsHost;
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn zoom_buttons_and_shortcuts_share_one_local_value(cx: &mut gpui::TestAppContext) {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let (_, cursor) = store.changes_since(0).unwrap();
+        let initial = store.preferences().unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            cx.set_global(i18n::CurrentLocale(i18n::Locale::Ru));
+            UiZoom::load(&store).install(store.clone(), cx);
+            assert!(desktop_common::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let host = SettingsHost::noop(cx);
+            let mut view = SettingsWindow::new(store.clone(), host, cx);
+            view.set_page(super::super::Page::Appearance, cx);
+            window.focus(&view.focus_handle, cx);
+            view
+        });
+        cx.simulate_resize(gpui::size(px(720.), px(550.)));
+        let button = cx.debug_bounds("settings-zoom-125").expect("zoom in Appearance");
+        cx.simulate_click(button.center(), gpui::Modifiers::default());
+        cx.update(|_, cx| assert_eq!(UiZoom::current(cx), 125));
+        assert_eq!(UiZoom::load(&store).factor(), 1.25);
+        for (key, percent) in [
+            ("secondary-+", 150), ("secondary-=", 150), ("secondary--", 125),
+            ("secondary-0", 100), ("secondary--", 90), ("secondary--", 90),
+            ("secondary-=", 100), ("secondary-shift-=", 110), ("secondary-0", 100),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.update(|_, cx| assert_eq!(UiZoom::current(cx), percent, "{key}"));
+        }
+        assert_eq!(UiZoom::load(&store).factor(), 1.);
+        assert_eq!(store.preferences().unwrap().theme, initial.theme);
+        assert!(store.changes_since(cursor).unwrap().0.is_empty());
+    }
 
     #[cfg(debug_assertions)]
     #[gpui::test]

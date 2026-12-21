@@ -154,6 +154,7 @@ mod imp {
         state: State,
         held: Option<Point<Pixels>>,
         line_height: f32,
+        view_scale: Option<f32>,
         zones: Vec<Bounds<Pixels>>,
         last_mouse: isize,
         refresh: Option<UnboundedSender<()>>,
@@ -165,6 +166,7 @@ mod imp {
                 state: State::default(),
                 held: None,
                 line_height: 20.,
+                view_scale: None,
                 zones: Vec::new(),
                 last_mouse: -1,
                 refresh: None,
@@ -205,6 +207,7 @@ mod imp {
         WINDOWS.with_borrow_mut(|map| {
             let entry = map.entry(key).or_default();
             entry.line_height = line_height;
+            entry.view_scale = Some(window.scale_factor());
             entry.refresh = Some(sender);
         });
         let window_handle = window.window_handle();
@@ -247,6 +250,7 @@ mod imp {
         WINDOWS.with_borrow_mut(|map| {
             if let Some(entry) = map.get_mut(&key) {
                 entry.line_height = line_height;
+                entry.view_scale = Some(window.scale_factor());
                 entry.zones.clear();
             }
         });
@@ -654,6 +658,10 @@ mod imp {
     }
 
     fn scale(hwnd: HWND) -> f32 {
+        // GPUI drag zones include both monitor DPI and Fern's interface scale.
+        if let Some(scale) = WINDOWS.with_borrow(|map| map.get(&(hwnd.0 as isize)).and_then(|win| win.view_scale)) {
+            return scale;
+        }
         match unsafe { GetDpiForWindow(hwnd) } {
             0 => 1.,
             dpi => dpi as f32 / 96.,

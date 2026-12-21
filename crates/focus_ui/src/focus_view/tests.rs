@@ -589,3 +589,56 @@ fn ensure_stats_data_caches_habits_checkins_and_tag_colors_and_refreshes_on_relo
         });
     });
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn mini_window_toggles_from_both_views_without_changing_the_session(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        cx.set_reduce_motion(true);
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let (view, window) = cx.add_window_view(|_, cx| FocusView::new(store, cx));
+    window.simulate_resize(gpui::size(px(1040.), px(820.)));
+    window.run_until_parked();
+    let bar = window.debug_bounds("focus-bar-mini").unwrap();
+    window.simulate_click(bar.center(), gpui::Modifiers::default());
+    window.run_until_parked();
+    window.update(|_, cx| {
+        assert!(crate::focus_mini::current(cx).is_some());
+        assert!(!view.read(cx).is_running());
+        view.update(cx, |v, cx| {
+            v.start_mode(true, cx);
+            v.toggle_pause(cx);
+            v.set_expanded(true, cx);
+        });
+    });
+    window.run_until_parked();
+    let started = window.update(|_, cx| view.read(cx).running.as_ref().unwrap().timer.started_at);
+    let page = window.debug_bounds("focus-page-mini").unwrap();
+    window.simulate_click(page.center(), gpui::Modifiers::default());
+    window.run_until_parked();
+    window.update(|_, cx| {
+        assert!(crate::focus_mini::current(cx).is_none());
+        let timer = view.read(cx).running.as_ref().unwrap().timer;
+        assert_eq!(timer.started_at, started);
+        assert!(timer.is_paused());
+    });
+    // OS close (no button or Escape), then reopen with the global shortcut's action.
+    window.simulate_click(page.center(), gpui::Modifiers::default());
+    window.run_until_parked();
+    window.update(|_, cx| {
+        crate::focus_mini::current(cx).unwrap().update(cx, |_, mini, _| mini.remove_window()).unwrap();
+    });
+    window.run_until_parked();
+    window.update(|_, cx| {
+        assert!(crate::focus_mini::current(cx).is_none());
+        crate::focus_mini::toggle(view.clone(), cx);
+        assert!(crate::focus_mini::current(cx).is_some());
+        crate::focus_mini::toggle(view.clone(), cx);
+        let timer = view.read(cx).running.as_ref().unwrap().timer;
+        assert!(timer.is_paused());
+        assert_eq!(timer.started_at, started);
+    });
+}

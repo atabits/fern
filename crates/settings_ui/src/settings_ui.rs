@@ -1018,7 +1018,13 @@ impl SettingsWindow {
         });
         v_flex()
             .flex_none()
-            .w(px(240.))
+            // Zoom can make the logical viewport smaller than the native
+            // minimum. Leave room to reach the scale controls and reset them.
+            .w(if window.viewport_size().width < px(MIN_WIDTH) {
+                (window.viewport_size().width * 0.36).max(px(148.))
+            } else {
+                px(240.)
+            })
             .h_full()
             .bg(cx.theme().colors().panel_background)
             .border_r_1()

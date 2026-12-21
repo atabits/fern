@@ -5240,6 +5240,57 @@ fn project_completed_menu_keeps_manual_positions_local_and_reversible(cx: &mut T
     assert!(!store.task(middle).unwrap().unwrap().is_completed());
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn large_zoom_keeps_selected_task_and_restores_saved_panel_widths(cx: &mut TestAppContext) {
+    use desktop_common::zoom::UiZoom;
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Read the proposal").unwrap();
+    store.set_setting("lists_width", "320").unwrap();
+    store.set_setting("detail_width", "445").unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        cx.set_reduce_motion(true);
+        UiZoom::load(&store).install(store.clone(), cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.simulate_resize(gpui::size(px(900.), px(720.)));
+    cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.save_preferences(|p| p.popup_details = false, cx);
+            v.select(task.id, cx);
+        });
+        UiZoom::choose(&store, 150, cx);
+    });
+    // A GPUI TestWindow has no desktop backend. Supply its corresponding
+    // logical viewport and monitor factor, then exercise the real list view.
+    cx.simulate_resize(gpui::size(px(600.), px(480.)));
+    cx.simulate_scale_factor_change(1.5);
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(v.uses_popup_details());
+        assert_eq!(v.detail.read(cx).task_id(), Some(task.id));
+        assert!(!v.preferences.popup_details);
+    });
+    let row = cx.debug_bounds(format!("task-row-{}", task.id).leak()).unwrap();
+    assert!(row.size.width > px(240.));
+    cx.update(|_, cx| UiZoom::choose(&store, 100, cx));
+    cx.simulate_resize(gpui::size(px(900.), px(720.)));
+    cx.simulate_scale_factor_change(1.);
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(!v.uses_popup_details());
+        assert_eq!(v.selected, Some(task.id));
+        assert_eq!((v.lists_width, v.detail_width), (320., 445.));
+    });
+    assert_eq!(store.setting("lists_width").unwrap().as_deref(), Some("320"));
+    assert_eq!(store.setting("detail_width").unwrap().as_deref(), Some("445"));
+}
+
 #[gpui::test]
 fn completion_and_order_replicate_but_display_and_zoom_stay_on_each_device(cx: &mut TestAppContext) {
     use desktop_common::zoom::UiZoom;

@@ -235,6 +235,7 @@ pub struct TodoView {
     lists_width: f32,
     detail_width: f32,
     narrow_viewport: bool,
+    zoom_needs_popup: bool,
     resizing: Option<Panel>,
     save_widths: Option<gpui::Task<()>>,
     collapsed_tasks: HashSet<Id>,
@@ -465,6 +466,7 @@ impl TodoView {
             lists_width,
             detail_width,
             narrow_viewport,
+            zoom_needs_popup: Self::zoom_needs_popup(window, cx),
             resizing: None,
             save_widths: None,
             collapsed_tasks: HashSet::new(),
@@ -678,8 +680,16 @@ impl TodoView {
         self.uses_board_layout() && self.timeline.enabled && !self.kanban.enabled
     }
 
+    // At 150% a 900-point window has just 600 logical points. Keeping
+    // three panels open would squeeze most of the task list out of view.
+    // Use the existing popup temporarily without changing the saved layout.
+    fn zoom_needs_popup(window: &Window, cx: &App) -> bool {
+        desktop_common::zoom::UiZoom::current(cx) > 100
+            && window.viewport_size().width < px(desktop_common::window_state::MIN_WIDTH)
+    }
+
     fn uses_popup_details(&self) -> bool {
-        self.preferences.popup_details && self.narrow_viewport
+        self.zoom_needs_popup || (self.preferences.popup_details && self.narrow_viewport)
     }
 
     fn uses_list_detail_panel(&self) -> bool {
@@ -699,8 +709,10 @@ impl TodoView {
 
     fn sync_viewport(&mut self, window: &Window, cx: &mut Context<Self>) {
         let narrow = window.viewport_size().width < px(NARROW_WINDOW);
-        if self.narrow_viewport != narrow {
+        let zoom_needs_popup = Self::zoom_needs_popup(window, cx);
+        if self.narrow_viewport != narrow || self.zoom_needs_popup != zoom_needs_popup {
             self.narrow_viewport = narrow;
+            self.zoom_needs_popup = zoom_needs_popup;
             self.sync_detail_inset(cx);
             cx.notify();
         }
@@ -947,7 +959,9 @@ impl Render for TodoView {
         let detail_width = self.detail_width.min(self.max_detail_width(view_width)).max(DETAIL_MIN_WIDTH);
         // A wide sidebar saved on a larger screen must not squeeze the editor out
         // of a three-column window. Keep the saved width for when it fits again.
-        let lists_width = if detail_open || self.view == View::Summary {
+        let lists_width = if self.zoom_needs_popup {
+            self.lists_width.min((view_width - LIST_MIN_WIDTH).max(lists_panel::MIN_WIDTH))
+        } else if detail_open || self.view == View::Summary {
             self.lists_width.min((view_width - DETAIL_MIN_WIDTH - LIST_MIN_WIDTH).max(lists_panel::MIN_WIDTH))
         } else {
             self.lists_width

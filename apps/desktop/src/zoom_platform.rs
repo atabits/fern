@@ -422,6 +422,51 @@ mod tests {
         assert!((f32::from(actual.y) - f32::from(expected.y)).abs() < 0.001);
     }
 
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn reset_remains_clickable_at_large_zoom_in_a_small_settings_window(cx: &mut gpui::TestAppContext) {
+        use std::rc::Rc;
+        use desktop_common::zoom::UiZoom;
+        use gpui::Focusable as _;
+        use settings_ui::{Page, SettingsHost, SettingsWindow};
+
+        let store = Rc::new(fern_core::Store::open_in_memory().unwrap());
+        cx.update(|cx| {
+            theme::init(cx);
+            cx.set_global(crate::i18n::CurrentLocale(crate::i18n::Locale::Ru));
+            UiZoom::load(&store).install(store.clone(), cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let host = SettingsHost::noop(cx);
+            let mut view = SettingsWindow::new(store, host, cx);
+            view.set_page(Page::Appearance, cx);
+            window.focus(&view.focus_handle(cx), cx);
+            view
+        });
+        cx.simulate_resize(size(px(840.), px(680.)));
+        let large = cx.debug_bounds("settings-zoom-150").unwrap();
+        cx.simulate_click(large.center(), gpui::Modifiers::default());
+        cx.update(|_, cx| assert_eq!(UiZoom::current(cx), 150));
+
+        // Reproduce the logical size reported for a 640 x 400 native window.
+        // A TestWindow has no platform adapter, so feed its events through the
+        // same conversion as ZoomWindow::on_input.
+        cx.simulate_resize(size(px(640. / 1.5), px(400. / 1.5)));
+        cx.simulate_scale_factor_change(1.5);
+        cx.run_until_parked();
+        let reset = cx.debug_bounds("settings-zoom-100").unwrap();
+        let page = cx.debug_bounds("settings-page").unwrap();
+        assert!(page.contains(&reset.center()), "reset {reset:?} outside {page:?}");
+        let position = reset.center().map(|v| v * 1.5);
+        let press = PlatformInput::MouseDown(MouseDownEvent { position, click_count: 1, ..Default::default() });
+        let release = PlatformInput::MouseUp(MouseUpEvent { position, click_count: 1, ..Default::default() });
+        let PlatformInput::MouseDown(press) = view_input(press, 1.5) else { panic!() };
+        let PlatformInput::MouseUp(release) = view_input(release, 1.5) else { panic!() };
+        cx.simulate_event(press);
+        cx.simulate_event(release);
+        cx.update(|_, cx| assert_eq!(UiZoom::current(cx), 100));
+    }
+
     #[test]
     fn pointer_drag_and_drop_match_drawn_coordinates_at_every_level() {
         for percent in desktop_common::zoom::LEVELS {

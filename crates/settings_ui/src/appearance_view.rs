@@ -276,7 +276,7 @@ impl SettingsWindow {
             .justify_between()
             .child(Label::new(title))
             .child(
-                h_flex().flex_wrap().gap_1().children(LEVELS.map(|level| {
+                h_flex().min_w_0().max_w_full().flex_wrap().gap_1().children(LEVELS.map(|level| {
                     let selected = level == current;
                     let label = format!("{level}%");
                     div()

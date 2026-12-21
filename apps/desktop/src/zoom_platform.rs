@@ -9,7 +9,22 @@ use std::sync::Arc;
 
 use desktop_common::zoom::UiZoom;
 use futures::channel::oneshot;
-use gpui::*;
+use gpui::{
+    A11yCallbacks, Action, ActivationPolicy, ActivityGuard, AnyWindowHandle, AppLifecyclePhase,
+    BackgroundExecutor, Bounds, Capslock, ClipboardItem, ClipboardReadError, CursorStyle, Decorations,
+    DispatchEventResult, ExternalDragPayload, FileDropEvent, ForegroundExecutor, GpuSpecs,
+    GraphicalEnvironment, Keymap, Menu, MenuItem, Modifiers, OwnedMenu, PathPromptOptions, Pixels,
+    Platform, PlatformAtlas, PlatformDisplay, PlatformGestures, PlatformInput, PlatformInputHandler,
+    PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, Point,
+    PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Result, Scene, ScreenCaptureSource,
+    ScrollDelta, Size, SystemNotification, SystemNotificationResponse, SystemWindowTab, Task,
+    TextInputConfiguration, TextInputStateChange, ThermalState, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowButtonLayout, WindowControlArea, WindowControls,
+    WindowDecorations, WindowInsets, WindowKind, WindowParams, WindowVisibility, WindowingRequest,
+    accesskit,
+};
+#[cfg(target_os = "linux")]
+use gpui::layer_shell;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle};
 use smallvec::SmallVec;
 
@@ -396,7 +411,11 @@ impl PlatformWindow for ZoomWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{scale_centered, view_input};
+    use gpui::{
+        Bounds, FileDropEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+        PlatformInput, Point, ScrollDelta, ScrollWheelEvent, point, px, size,
+    };
 
     fn near(actual: Point<Pixels>, expected: Point<Pixels>) {
         assert!((f32::from(actual.x) - f32::from(expected.x)).abs() < 0.001);

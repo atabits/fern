@@ -23,6 +23,9 @@ theme.workspace = true
 ui.workspace = true
 web-time.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+clipboard-rs.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 

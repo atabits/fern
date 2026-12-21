@@ -82,7 +82,7 @@ impl TodoView {
         let done = settled_done || self.completing.contains_key(&id);
         let details_line = self
             .show_details
-            .then(|| task.notes.lines().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_owned()))
+            .then(|| task_rows::first_note_line(&task.notes).map(str::to_owned))
             .flatten();
         let has_note_icon = details_line.is_none() && !task.notes.trim().is_empty();
         let deadline_badge = task_rows::deadline_badge_with(

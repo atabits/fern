@@ -1182,15 +1182,34 @@ impl Store {
     pub fn save_attachment(&self, mut prepared: PreparedAttachment, dir: &Path) -> Result<Attachment> {
         let attachment = prepared.metadata().clone();
         prepared.publish(dir)?;
-        let inserted = self.conn.execute(
-            "INSERT INTO task_attachments (id, task_id, name, size, created_at)
-             SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ?2 AND deleted_at IS NULL)",
-            params![attachment.id.to_string(), attachment.task_id.to_string(), attachment.name, attachment.size as i64, attachment.created_at],
-        ).map_err(anyhow::Error::from).and_then(|count| {
-            anyhow::ensure!(count == 1, "cannot attach to a deleted or missing task");
+        self.insert_attachment_record(&attachment)?;
+        prepared.keep_publication();
+        Ok(attachment)
+    }
+
+    /// A clipboard paste can finish after navigation. Publish the attachment
+    /// and its optional off-screen note edit in one transaction. A newer note
+    /// wins the comparison without losing the file or overwriting remote text.
+    pub fn save_pasted_attachment(
+        &self,
+        mut prepared: PreparedAttachment,
+        dir: &Path,
+        note_change: Option<(&str, &str)>,
+    ) -> Result<Attachment> {
+        let attachment = prepared.metadata().clone();
+        let id = attachment.task_id;
+        prepared.publish(dir)?;
+        self.in_tx(|| {
+            anyhow::ensure!(!self.is_task_read_only(id)?, "cannot attach to a read-only task");
+            self.insert_attachment_record(&attachment)?;
+            if let Some((expected, next)) = note_change {
+                self.conn.execute(
+                    "UPDATE tasks SET notes = ?1 WHERE id = ?2 AND notes = ?3 AND deleted_at IS NULL",
+                    params![next, id.to_string(), expected],
+                )?;
+            }
             Ok(())
-        });
-        inserted?;
+        })?;
         prepared.keep_publication();
         Ok(attachment)
     }
@@ -1198,6 +1217,11 @@ impl Store {
     /// Records metadata for a file already encrypted and uploaded directly to Fern Cloud
     /// (used by browser WASM builds without a host filesystem attachments directory).
     pub fn save_cloud_attachment_record(&self, attachment: &Attachment) -> Result<Attachment> {
+        self.insert_attachment_record(attachment)?;
+        Ok(attachment.clone())
+    }
+
+    fn insert_attachment_record(&self, attachment: &Attachment) -> Result<()> {
         let count = self.conn.execute(
             "INSERT INTO task_attachments (id, task_id, name, size, created_at)
              SELECT ?1, ?2, ?3, ?4, ?5 WHERE EXISTS (SELECT 1 FROM tasks WHERE id = ?2 AND deleted_at IS NULL)",
@@ -1210,7 +1234,7 @@ impl Store {
             ],
         )?;
         anyhow::ensure!(count == 1, "cannot attach to a deleted or missing task");
-        Ok(attachment.clone())
+        Ok(())
     }
 
     /// A task's attachments, oldest first.

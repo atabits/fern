@@ -1177,7 +1177,7 @@ impl TodoView {
                     .into_any_element()
             })
             // "Show Details": the first line of the notes under the title.
-            .when_some(details.then(|| task.notes.lines().find(|l| !l.trim().is_empty())).flatten(), |el, line| {
+            .when_some(details.then(|| task_rows::first_note_line(&task.notes)).flatten(), |el, line| {
                 el.child(Label::new(line.trim().to_owned()).size(LabelSize::XSmall).color(Color::Muted).truncate())
             });
         let timezone = || {

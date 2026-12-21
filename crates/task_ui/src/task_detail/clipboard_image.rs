@@ -29,6 +29,27 @@ pub(super) fn storage_bytes(image: gpui::Image) -> anyhow::Result<Vec<u8>> {
     Ok(encoded.into_inner())
 }
 
+/// GPUI's Linux backend caches an image inside the application but only advertises
+/// text targets to other programs. Own the original encoded MIME data for as long
+/// as the X11 selection is ours, also supporting native Wayland data control.
+#[cfg(all(target_os = "linux", not(test)))]
+pub(super) fn copy_linux(format: gpui::ImageFormat, bytes: Vec<u8>) -> anyhow::Result<()> {
+    use clipboard_rs::{Clipboard, ClipboardContext};
+    use std::sync::Mutex;
+
+    static OWNER: Mutex<Option<ClipboardContext>> = Mutex::new(None);
+    let mut guard = OWNER.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Some(ClipboardContext::new().map_err(|err| anyhow::anyhow!("{err}"))?);
+    }
+    if let Some(clipboard) = &*guard {
+        clipboard
+            .set_buffer(format.mime_type(), bytes)
+            .map_err(|err| anyhow::anyhow!("{err}"))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

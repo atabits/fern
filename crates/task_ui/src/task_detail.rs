@@ -28,6 +28,7 @@ mod comments_attachments;
 mod draft;
 mod due_popup;
 mod image_preview;
+mod note_images;
 mod popup_actions;
 mod popups;
 mod render_body;
@@ -116,6 +117,8 @@ pub struct TaskDetail {
     /// The bottom bar's "A": the Markdown toolbar for the description, and its headings menu.
     format_bar: bool,
     format_headings: bool,
+    image_overlay: Option<note_images::ImageOverlay>,
+    files_collapsed: bool,
     copied_feedback: bool,
     copied_reset: Option<gpui::Task<()>>,
     word_count: usize,
@@ -352,6 +355,8 @@ impl TaskDetail {
             editing_comment: None,
             format_bar: false,
             format_headings: false,
+            image_overlay: None,
+            files_collapsed: false,
             copied_feedback: false,
             copied_reset: None,
             word_count: 0,
@@ -553,6 +558,15 @@ impl TaskDetail {
         self.flush_pending_text_edits(cx);
         let task_changed = self.session.task.as_ref().map(|t| t.id) != task.as_ref().map(|t| t.id);
         if task_changed {
+            self.image_overlay = None;
+            self.files_collapsed = false;
+            let persisted = self.session.draft.is_none();
+            self.notes.update(cx, |input, cx| {
+                if persisted {
+                    input.detach_image_pastes();
+                }
+                input.set_source_mode(false, cx);
+            });
             self.saved_text_feedback = None;
             self.body_scroll.set_offset(gpui::point(px(0.), px(0.)));
         }
@@ -595,7 +609,7 @@ impl TaskDetail {
         self.sync_checklist(cx);
         self.show_checklist = !self.checklist.is_empty();
         self.sync_subtasks();
-        self.sync_attachments();
+        self.sync_attachments(cx);
         image_preview::retry_failed_attachment_images(
             &self.session.attachments,
             self.session.attachments_dir.as_deref(),
@@ -716,7 +730,7 @@ impl TaskDetail {
         }
     }
 
-    pub(super) fn sync_attachments(&mut self) {
+    pub(super) fn sync_attachments(&mut self, cx: &mut Context<Self>) {
         if let Some(draft) = &self.session.draft {
             self.session.attachments = draft.attachments.iter().map(|prepared| prepared.metadata().clone()).collect();
         } else {
@@ -725,6 +739,7 @@ impl TaskDetail {
                 None => Vec::new(),
             };
         }
+        self.sync_note_images(cx);
         if let Some(PendingDelete::Attachment(att)) = &self.pending_delete
             && !self.session.attachments.iter().any(|item| item.id == att.id)
         {
@@ -819,7 +834,7 @@ impl TaskDetail {
                         }
                     }
                 }
-                this.sync_attachments();
+                this.sync_attachments(cx);
                 if saved_any {
                     cx.emit(TaskUpdated);
                 }
@@ -849,6 +864,7 @@ impl TaskDetail {
             desktop_common::logging::log_error("task_detail", "failed to locate the attachment folder");
             return;
         };
+        let anchor = insert_markdown.then(|| self.notes.update(cx, |input, _| input.anchor_image()));
         let ext = pasted_image_extension(image.format());
         let file_name = format!("pasted-image-{}.{ext}", Local::now().format("%Y%m%d-%H%M%S"));
         let staging_dir = dir.clone();
@@ -880,6 +896,10 @@ impl TaskDetail {
                         draft.pending_attachments = draft.pending_attachments.saturating_sub(1);
                     }
                     let strings = i18n::t(cx);
+                    if anchor.as_ref().is_some_and(|a| a.cancelled()) {
+                        cx.notify();
+                        return;
+                    }
                     let saved = prepared.and_then(|copy| {
                         let meta = copy.metadata().clone();
                         if is_draft {
@@ -888,23 +908,26 @@ impl TaskDetail {
                             }
                             Ok((meta, false))
                         } else {
-                            this.session.store.save_attachment(copy, &dir).map(|_| (meta, true))
+                            let detached = anchor.as_ref()
+                                .and_then(|a| a.detached_change(&meta.name, &meta.storage_name()));
+                            let edit = detached.as_ref().filter(|(expected, _)| {
+                                this.task_id() != Some(task)
+                                    || (this.pending_text_edits.is_none() && this.notes.read(cx).text() == expected.as_ref())
+                            });
+                            this.session.store.save_pasted_attachment(copy, &dir,
+                                edit.map(|(before, after)| (before.as_ref(), after.as_ref()))
+                            ).map(|file| (file, true))
                         }
                     });
                     match saved {
                         Ok((attachment, saved_to_store)) => {
-                            this.sync_attachments();
-                            if insert_markdown && this.task_id() == Some(task) {
-                                let alt = attachment.name.clone();
-                                let target = attachment.storage_name();
+                            this.sync_attachments(cx);
+                            if let Some(anchor) = &anchor
+                                && this.task_id() == Some(task)
+                                && !this.is_read_only()
+                            {
                                 this.notes.update(cx, |input, cx| {
-                                    let (next, sel) = insert_markdown_image_line(
-                                        input.text(),
-                                        input.selection(),
-                                        &alt,
-                                        &target,
-                                    );
-                                    input.edit(next, sel, window, cx);
+                                    input.insert_note_image(anchor, &attachment.name, &attachment.storage_name(), window, cx);
                                 });
                             }
                             if saved_to_store {
@@ -991,7 +1014,7 @@ impl TaskDetail {
                 self.sync_checklist(cx);
                 self.show_checklist |= !self.checklist.is_empty();
                 self.sync_subtasks();
-                self.sync_attachments();
+                self.sync_attachments(cx);
                 image_preview::retry_failed_attachment_images(
                     &self.session.attachments,
                     self.session.attachments_dir.as_deref(),
@@ -1411,6 +1434,7 @@ impl TaskDetail {
         let fg: Hsla = gpui::rgb(settings.foreground()).into();
         self.sticky_style = Some(settings);
         self.sticky_surface = Some((bg, fg));
+        self.sync_note_images(cx);
         self.editor_window.inline_popup = None;
         self.sync_sticky_inputs(cx);
         cx.notify();
@@ -1445,41 +1469,6 @@ fn pasted_image_extension(format: gpui::ImageFormat) -> &'static str {
         gpui::ImageFormat::Ico => "ico",
         gpui::ImageFormat::Pnm => "pnm",
     }
-}
-
-fn insert_markdown_image_line(
-    text: &str,
-    selection: std::ops::Range<usize>,
-    alt: &str,
-    target: &str,
-) -> (String, std::ops::Range<usize>) {
-    let mut start = selection.start.min(text.len());
-    while start > 0 && !text.is_char_boundary(start) {
-        start -= 1;
-    }
-    let mut end = selection.end.min(text.len()).max(start);
-    while end > start && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let before = &text[..start];
-    let after = &text[end..];
-    let prefix = if !before.is_empty() && !before.ends_with('\n') {
-        "\n"
-    } else {
-        ""
-    };
-    let suffix = if !after.is_empty() && !after.starts_with('\n') {
-        "\n"
-    } else {
-        ""
-    };
-    let snippet = format!("{prefix}![{alt}]({target}){suffix}");
-    let caret = start + snippet.len();
-    let mut out = String::with_capacity(before.len() + snippet.len() + after.len());
-    out.push_str(before);
-    out.push_str(&snippet);
-    out.push_str(after);
-    (out, caret..caret)
 }
 
 #[cfg(test)]

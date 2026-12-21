@@ -1,6 +1,6 @@
 //! Style task notes without ever replacing the editable Markdown buffer.
 
-use std::{ops::Range, rc::Rc};
+use std::{collections::HashMap, ops::Range, rc::Rc};
 
 use fern_core::markdown::{LivePreview, LiveRole, OffsetMap};
 use gpui::{
@@ -9,11 +9,12 @@ use gpui::{
 };
 use theme::ActiveTheme;
 
-use super::{TextInput, element::PreparedText};
+use super::{TextInput, element::PreparedText, inline_image::ImageBlock};
 
 pub(super) struct MarkdownLayout {
     pub(super) offsets: OffsetMap,
     pub(super) headings: Vec<(usize, u8)>,
+    pub(super) images: HashMap<usize, ImageBlock>,
     active: Option<Range<usize>>,
 }
 
@@ -76,7 +77,12 @@ pub(super) fn prepare(input: &TextInput, window: &Window, cx: &App) -> PreparedT
     } else {
         None
     };
-    let preview = LivePreview::new(&input.content, active.clone());
+    let mut images = HashMap::new();
+    let preview = LivePreview::with_images(&input.content, active.clone(), input.live_markdown, |index, source, target| {
+        let image = input.note_images.get(target)?;
+        images.insert(index, ImageBlock::new(target, source, image));
+        Some(format!("▧ {}", image.name))
+    });
     let marked = input
         .marked_range
         .as_ref()
@@ -146,6 +152,6 @@ pub(super) fn prepare(input: &TextInput, window: &Window, cx: &App) -> PreparedT
         text: preview.text.into(),
         runs: runs.into(),
         is_placeholder: false,
-        markdown: Some(Rc::new(MarkdownLayout { offsets: preview.offsets, headings: preview.headings, active })),
+        markdown: Some(Rc::new(MarkdownLayout { offsets: preview.offsets, headings: preview.headings, images, active })),
     }
 }

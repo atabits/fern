@@ -19,6 +19,8 @@ use unicode_segmentation::*;
 use crate::touch_keyboard;
 
 mod element;
+mod inline_image;
+pub use inline_image::{ImageActivated, ImageAnchor, NoteImage};
 mod markdown;
 use element::{TextElement, TextLayout};
 #[cfg(test)]
@@ -103,7 +105,7 @@ enum PastePayload {
     Files(Vec<PathBuf>),
 }
 
-fn clipboard_paste_payload(item: &ClipboardItem, intercept_image_paste: bool) -> Option<PastePayload> {
+fn clipboard_paste_payload(item: ClipboardItem, intercept_image_paste: bool) -> Option<PastePayload> {
     if !intercept_image_paste {
         return item.text().map(PastePayload::Text);
     }
@@ -117,26 +119,21 @@ fn clipboard_paste_payload(item: &ClipboardItem, intercept_image_paste: bool) ->
         return Some(PastePayload::Text(string_text));
     }
     // Clipboard providers can offer both the bitmap and the original PNG.
-    let mut images = item.entries().iter().filter_map(|entry| match entry {
-        ClipboardEntry::Image(image) => Some(image),
-        _ => None,
-    });
-    if let Some(first) = images.next() {
-        let image = if first.format() == gpui::ImageFormat::Bmp {
-            images.find(|image| image.format() == gpui::ImageFormat::Png).unwrap_or(first)
-        } else {
-            first
-        };
-        return Some(PastePayload::Image(image.clone()));
-    }
-    for entry in item.entries() {
-        if let ClipboardEntry::ExternalPaths(paths) = entry
-            && !paths.paths().is_empty()
-        {
-            return Some(PastePayload::Files(paths.paths().to_vec()));
+    // Move large bitmaps out of the clipboard item instead of cloning their bytes.
+    let mut image: Option<Image> = None;
+    let mut files = None;
+    for entry in item.entries {
+        match entry {
+            ClipboardEntry::Image(candidate) if image.as_ref().is_none_or(|first| {
+                first.format() == gpui::ImageFormat::Bmp && candidate.format() == gpui::ImageFormat::Png
+            }) => image = Some(candidate),
+            ClipboardEntry::ExternalPaths(paths) if files.is_none() && !paths.paths().is_empty() => {
+                files = Some(paths.paths().to_vec());
+            }
+            _ => {}
         }
     }
-    None
+    image.map(PastePayload::Image).or_else(|| files.map(PastePayload::Files))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +161,9 @@ pub struct TextInput {
     title_document: Option<fern_core::title_links::TitleDocument>,
     /// A display-only projection enabled specifically for task notes.
     live_markdown: bool,
+    source_mode: bool,
+    note_images: std::collections::HashMap<String, NoteImage>,
+    pending_images: Vec<std::rc::Weak<ImageAnchor>>,
     placeholder: SharedString,
     compact_placeholder: Option<SharedString>,
     text_color: Option<gpui::Hsla>,
@@ -207,6 +207,9 @@ impl TextInput {
             content: "".into(),
             title_document: None,
             live_markdown: false,
+            source_mode: false,
+            note_images: Default::default(),
+            pending_images: Vec::new(),
             placeholder: placeholder.into(),
             compact_placeholder: None,
             text_color: None,
@@ -280,7 +283,7 @@ impl TextInput {
         let can_paste = !self.read_only
             && cx
                 .read_from_clipboard()
-                .is_some_and(|item| clipboard_paste_payload(&item, self.intercept_image_paste).is_some());
+                .is_some_and(|item| clipboard_paste_payload(item, self.intercept_image_paste).is_some());
         self.context_menu = Some(ContextMenuState { position, can_paste });
         cx.notify();
     }
@@ -364,6 +367,7 @@ impl TextInput {
 
     /// Replaces the text without emitting [`Changed`], for loading data from outside.
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.pending_images.clear();
         self.load_source(text.into());
         let end = self.content.len();
         self.selected_range = end..end;
@@ -396,7 +400,7 @@ impl TextInput {
     /// A click on a static task preview must use the newly mounted editor's
     /// coordinates, even if a previous layout exists at another scroll position.
     pub fn focus_markdown_at(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.live_markdown {
+        if self.projects_markdown() {
             self.last_layout = None;
             self.pending_click = Some(position);
             cx.notify();
@@ -413,6 +417,7 @@ impl TextInput {
         if self.read_only {
             return;
         }
+        self.pending_images.clear();
         self.push_undo_snapshot();
         let start = snap_char_boundary(&text, selection.start);
         let end = snap_char_boundary(&text, selection.end).max(start);
@@ -513,13 +518,18 @@ impl TextInput {
         if self.read_only {
             return;
         }
+        if self.cancel_pending_image() {
+            cx.notify();
+            return;
+        }
         let Some((prev_text, prev_sel)) = self.undo_stack.pop() else {
             cx.propagate();
             return;
         };
         self.redo_stack.push((self.text().to_owned().into(), self.selected_range.clone()));
+        self.pending_images.clear();
         self.load_source(prev_text);
-        self.selected_range = prev_sel;
+        self.selected_range = self.image_selection(prev_sel);
         self.selection_reversed = false;
         self.marked_range = None;
         self.highlights.clear();
@@ -537,8 +547,9 @@ impl TextInput {
             return;
         };
         self.undo_stack.push((self.text().to_owned().into(), self.selected_range.clone()));
+        self.pending_images.clear();
         self.load_source(next_text);
-        self.selected_range = next_sel;
+        self.selected_range = self.image_selection(next_sel);
         self.selection_reversed = false;
         self.marked_range = None;
         self.highlights.clear();
@@ -725,6 +736,19 @@ impl TextInput {
         }
     }
 
+    fn replace_source_range(&mut self, range: Range<usize>, new_text: &str) -> usize {
+        let range = self.image_selection(range);
+        let (prefix, suffix) = self.image_separators(&range, new_text);
+        self.track_image_edits(&range, prefix.len() + new_text.len() + suffix.len());
+        if let Some(doc) = &mut self.title_document {
+            doc.replace_visible(range.clone(), new_text);
+        }
+        self.content =
+            (self.content[..range.start].to_owned() + prefix + new_text + suffix + &self.content[range.end..])
+                .into();
+        range.start + prefix.len()
+    }
+
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
         if self.read_only {
             return;
@@ -735,6 +759,7 @@ impl TextInput {
                 window.play_system_bell();
                 return;
             }
+            let prev = self.image_line(prev).map_or(prev, |line| line.start);
             self.select_to(prev, window, cx)
         }
         self.replace_text_in_range(None, "", window, cx)
@@ -750,6 +775,7 @@ impl TextInput {
                 window.play_system_bell();
                 return;
             }
+            let next = self.image_line(next).map_or(next, |line| line.end);
             self.select_to(next, window, cx)
         }
         self.replace_text_in_range(None, "", window, cx)
@@ -810,6 +836,9 @@ impl TextInput {
     ) {
         cx.stop_propagation();
         self.context_menu = None;
+        if self.activate_image(event.position, false, cx) {
+            return;
+        }
         window.focus(&self.focus_handle, cx);
         let offset = self.index_for_mouse_position(event.position);
         if self.live_markdown && !self.read_only && event.click_count == 1
@@ -870,6 +899,9 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) {
         cx.stop_propagation();
+        if self.activate_image(event.position, true, cx) {
+            return;
+        }
         if self.selected_range.is_empty() && self.last_layout.is_some() {
             let offset = self.index_for_mouse_position(event.position);
             self.move_to(offset, window, cx);
@@ -901,7 +933,7 @@ impl TextInput {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
-        let Some(payload) = clipboard_paste_payload(&item, self.intercept_image_paste) else {
+        let Some(payload) = clipboard_paste_payload(item, self.intercept_image_paste) else {
             return;
         };
         match payload {
@@ -1073,6 +1105,7 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        let offset = self.snap_image(offset, offset > self.cursor_offset());
         let had_marked = self.marked_range.take().is_some();
         self.selected_range = offset..offset;
         self.selection_reversed = false;
@@ -1109,14 +1142,22 @@ impl TextInput {
             return cursor;
         };
         let position = layout.position_for_offset(self.display_offset(cursor));
-        let target_y = position.y + layout.line_height * (direction + 0.5);
+        let mut target_y = position.y + layout.line_height * (direction + 0.5);
+        if direction > 0.
+            && let Some(paragraph) = layout.paragraphs.iter().find(|p| p.top == position.y && p.image.is_some())
+            && let Some(image) = &paragraph.image
+        {
+            target_y = paragraph.top + image.size.height.max(layout.line_height) + layout.line_height * 0.5;
+        }
         if target_y < px(0.) {
             return 0;
         }
         let total_height = layout
             .paragraphs
             .last()
-            .map_or(px(0.), |p| p.top + p.line.size(layout.line_height).height);
+            .map_or(px(0.), |p| p.top + p.image.as_ref().map_or_else(
+                || p.line.size(layout.line_height).height, |im| im.size.height.max(layout.line_height),
+            ));
         if target_y >= total_height {
             return self.content.len();
         }
@@ -1170,6 +1211,7 @@ impl TextInput {
     }
 
     fn select_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
+        let offset = self.snap_image(offset, offset > self.cursor_offset());
         let had_marked = self.marked_range.take().is_some();
         if self.selection_reversed {
             self.selected_range.start = offset
@@ -1377,13 +1419,9 @@ impl EntityInputHandler for TextInput {
         if !was_marked {
             self.push_undo_snapshot();
         }
-        if let Some(doc) = &mut self.title_document {
-            doc.replace_visible(range.clone(), new_text);
-        }
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
-        self.selected_range = range.start + new_text.len()..range.start + new_text.len();
+        let insertion_start = self.replace_source_range(range, new_text);
+        let caret = insertion_start + new_text.len();
+        self.selected_range = caret..caret;
         self.selection_reversed = false;
         self.marked_range.take();
         self.highlights.clear();
@@ -1420,14 +1458,9 @@ impl EntityInputHandler for TextInput {
         if !was_marked && !(range.is_empty() && new_text.is_empty()) {
             self.push_undo_snapshot();
         }
-        if let Some(doc) = &mut self.title_document {
-            doc.replace_visible(range.clone(), new_text);
-        }
-        self.content =
-            (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
-                .into();
+        let insertion_start = self.replace_source_range(range, new_text);
         if !new_text.is_empty() {
-            self.marked_range = Some(range.start..range.start + new_text.len());
+            self.marked_range = Some(insertion_start..insertion_start + new_text.len());
         } else {
             self.marked_range = None;
             if was_marked && self.undo_stack.last().is_some_and(|(text, _)| text.as_ref() == self.text()) {
@@ -1435,7 +1468,7 @@ impl EntityInputHandler for TextInput {
             }
         }
         self.highlights.clear();
-        let insertion_start_utf16 = self.offset_to_utf16(range.start);
+        let insertion_start_utf16 = self.offset_to_utf16(insertion_start);
         let inserted_length_utf16 = new_text.encode_utf16().count();
         self.selected_range = new_selected_range_utf16
             .map(|selected| {
@@ -1449,7 +1482,7 @@ impl EntityInputHandler for TextInput {
                         ..insertion_start_utf16 + e.min(inserted_length_utf16)),
                 )
             })
-            .unwrap_or_else(|| range.start + new_text.len()..range.start + new_text.len());
+            .unwrap_or_else(|| insertion_start + new_text.len()..insertion_start + new_text.len());
         self.selection_reversed = false;
 
         window.notify_text_input_changed(&self.focus_handle);

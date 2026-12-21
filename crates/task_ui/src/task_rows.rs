@@ -1031,6 +1031,21 @@ pub fn task_bar_fill(tint: Hsla, closed: bool, modern: bool) -> Hsla {
     })
 }
 
+/// Compact row previews should not expose an image's storage key.
+pub fn first_note_line(notes: &str) -> Option<&str> {
+    let mut alt = None;
+    for line in notes.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if let Some((label, _)) = fern_core::markdown::image(line) {
+            if !label.is_empty() && alt.is_none() {
+                alt = Some(label);
+            }
+        } else {
+            return Some(line);
+        }
+    }
+    alt
+}
+
 /// Keep the four choices distinguishable even with a monochrome or custom theme.
 pub fn priority_icon(priority: Priority) -> icons::IconName {
     use icons::IconName;

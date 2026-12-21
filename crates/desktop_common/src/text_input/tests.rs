@@ -63,6 +63,77 @@ fn displayed_note(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> Stri
 }
 
 #[gpui::test]
+fn inline_paste_preserves_typing_order_and_cancels_on_undo_or_document_change(cx: &mut TestAppContext) {
+    let (input, cx) = markdown_editor(cx);
+    cx.update(|window, cx| input.update(cx, |input, cx| {
+        input.set_text("До🌿", cx);
+        let first = input.anchor_image();
+        let second = input.anchor_image();
+        input.replace_text_in_range(None, "後", window, cx);
+        assert!(input.insert_note_image(&second, "B", "b.png", window, cx));
+        assert!(input.insert_note_image(&first, "A", "a.png", window, cx));
+        assert_eq!(input.text(), "До🌿\n![A](a.png)\n![B](b.png)\n後");
+        assert_eq!(input.cursor_offset(), input.text().len());
+        input.undo(&Undo, window, cx);
+        assert_eq!(input.text(), "До🌿\n![B](b.png)\n後");
+        input.redo(&Redo, window, cx);
+        assert_eq!(input.text(), "До🌿\n![A](a.png)\n![B](b.png)\n後");
+        let cancelled = input.anchor_image();
+        input.undo(&Undo, window, cx);
+        assert!(cancelled.cancelled());
+        assert!(!input.insert_note_image(&cancelled, "C", "c.png", window, cx));
+        let stale = input.anchor_image();
+        input.set_text("Another task", cx);
+        assert!(!input.insert_note_image(&stale, "D", "d.png", window, cx));
+        assert_eq!(input.text(), "Another task");
+    }));
+}
+
+#[gpui::test]
+fn inline_images_are_atomic_for_keyboard_and_ime_but_editable_in_source_mode(cx: &mut TestAppContext) {
+    let (input, cx) = markdown_editor(cx);
+    let source = "до\n![A](a.png)\n後";
+    let start = source.find('!').unwrap();
+    let end = source.rfind('\n').unwrap();
+    cx.update(|_, cx| {
+        crate::ActivePreferences::update(cx, |p| p.live_markdown = false);
+        input.update(cx, |input, cx| {
+            input.set_note_images([("a.png".to_owned(), NoteImage {
+                name: "Photo".to_owned(), path: None, max_height: 300.,
+            })].into(), cx);
+            input.set_text(source, cx);
+        });
+    });
+    assert_eq!(displayed_note(&input, cx), "до\n▧ Photo\n後");
+    cx.update(|window, cx| input.update(cx, |input, cx| {
+        input.move_to(end + 1, window, cx);
+        input.backspace(&Backspace, window, cx);
+        assert_eq!(input.text(), "до\n後");
+        input.undo(&Undo, window, cx);
+        input.move_to(start - 1, window, cx);
+        input.delete(&Delete, window, cx);
+        assert_eq!(input.text(), "до\n後");
+        input.undo(&Undo, window, cx);
+        input.move_to(start, window, cx);
+        input.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+        input.replace_text_in_range(None, "你", window, cx);
+        assert_eq!(input.text(), "до\n你\n![A](a.png)\n後");
+        input.undo(&Undo, window, cx);
+        input.move_to(end, window, cx);
+        input.replace_text_in_range(None, "ok", window, cx);
+        assert_eq!(input.text(), "до\n![A](a.png)\nok\n後");
+        input.undo(&Undo, window, cx);
+        input.set_source_mode(true, cx);
+        input.move_to(start + 2, window, cx);
+        input.replace_text_in_range(None, "B", window, cx);
+        assert_eq!(input.text(), "до\n![BA](a.png)\n後");
+        input.set_source_mode(false, cx);
+        assert_eq!(input.cursor_offset(), end + 1);
+    }));
+    assert_eq!(displayed_note(&input, cx), "до\n▧ Photo\n後");
+}
+
+#[gpui::test]
 fn live_markdown_renders_while_typing_and_observes_preference_changes(cx: &mut TestAppContext) {
     let (input, cx) = markdown_editor(cx);
     cx.simulate_input("## Test\n**bold");
@@ -985,5 +1056,5 @@ fn clipboard_prefers_png_to_a_second_copy_as_a_bitmap() {
             ClipboardEntry::Image(png.clone()),
         ],
     };
-    assert!(matches!(clipboard_paste_payload(&item, true), Some(PastePayload::Image(image)) if image == png));
+    assert!(matches!(clipboard_paste_payload(item, true), Some(PastePayload::Image(image)) if image == png));
 }

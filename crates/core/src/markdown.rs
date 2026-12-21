@@ -281,10 +281,15 @@ fn classify(line: &str) -> (BlockKind, &str) {
 }
 
 /// A line that is just an image, `![alt](url)`: its alt text and address.
-fn image(line: &str) -> Option<(&str, &str)> {
+pub fn image(line: &str) -> Option<(&str, &str)> {
     let rest = line.strip_prefix("![")?.strip_suffix(')')?;
     let (alt, url) = rest.split_once("](")?;
-    (!url.is_empty() && !url.contains(char::is_whitespace)).then_some((alt, url))
+    // Legacy file paths use the exact storage name. Uploaded names may contain
+    // spaces. Do not broaden URL parsing or accept directories as attachments.
+    let attachment = url.get(..36).is_some_and(|prefix| crate::Id::parse_str(prefix).is_ok())
+        && url.as_bytes().get(36) == Some(&b'-')
+        && !url.contains(['/', '\\', '\r', '\n', '\0']);
+    (!url.is_empty() && (attachment || !url.contains(char::is_whitespace))).then_some((alt, url))
 }
 
 fn heading(line: &str) -> Option<(u8, &str)> {
@@ -500,7 +505,9 @@ pub fn format_task_plain_text(
 pub fn count_words(text: &str) -> usize {
     let mut count = 0usize;
     let mut in_word = false;
-    for ch in text.chars() {
+    // Filenames and UUIDs in an image block are not words in the description.
+    let lines = text.split_inclusive('\n').filter(|line| image(line.trim()).is_none());
+    for ch in lines.flat_map(str::chars) {
         let is_cjk = matches!(
             ch as u32,
             0x4E00..=0x9FFF | 0x3400..=0x4DBF | 0x3040..=0x30FF | 0xAC00..=0xD7AF
@@ -689,6 +696,7 @@ mod tests {
         assert_eq!(count_words("Привет, мир! 2026"), 3);
         assert_eq!(count_words("你好世界"), 4);
         assert_eq!(count_words("Hello 世界 test"), 4);
+        assert_eq!(count_words("Before\n![pasted-image.png](01a2935f-ff56-73b0-9d0c-d8f04b22d212-file name.png)\nAfter"), 2);
     }
 
     #[test]

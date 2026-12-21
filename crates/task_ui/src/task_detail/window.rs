@@ -111,6 +111,12 @@ impl EditorWindow {
                     this.attach_paths(task, paths.clone(), cx);
                 }
             }, cx),
+            subscribe(window, detail.clone(), notes, |this, _, event: &crate::text_input::ImageActivated, window, cx| {
+                let id = this.session.attachments.iter().find(|a| a.storage_name() == event.target).map(|a| a.id);
+                if let Some(id) = id {
+                    this.open_note_image(id, event.menu, window, cx);
+                }
+            }, cx),
             subscribe(window, detail.clone(), notes, |this, _, ImagePasted(image), window, cx| {
                 this.attach_pasted_image(image.clone(), true, window, cx);
             }, cx),

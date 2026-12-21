@@ -17,23 +17,23 @@ pub(super) const STICKY_MARKDOWN_IMAGE_MAX_HEIGHT: f32 = 200.;
 /// Uses [`Path::extension`] so extensionless filenames such as `"png"` or dotfiles such as
 /// `".png"` are rejected instead of being misclassified as images.
 pub(super) fn is_previewable_image(name: &str) -> bool {
-    Path::new(name)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(is_previewable_image_ext)
+    preview_image_format(name).is_some()
 }
 
-fn is_previewable_image_ext(ext: &str) -> bool {
-    ext.eq_ignore_ascii_case("png")
-        || ext.eq_ignore_ascii_case("jpg")
-        || ext.eq_ignore_ascii_case("jpeg")
-        || ext.eq_ignore_ascii_case("gif")
-        || ext.eq_ignore_ascii_case("webp")
-        || ext.eq_ignore_ascii_case("bmp")
-        || ext.eq_ignore_ascii_case("svg")
-        || ext.eq_ignore_ascii_case("ico")
-        || ext.eq_ignore_ascii_case("tif")
-        || ext.eq_ignore_ascii_case("tiff")
+pub(super) fn preview_image_format(name: &str) -> Option<gpui::ImageFormat> {
+    use gpui::ImageFormat;
+    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => ImageFormat::Png,
+        "jpg" | "jpeg" => ImageFormat::Jpeg,
+        "gif" => ImageFormat::Gif,
+        "webp" => ImageFormat::Webp,
+        "bmp" => ImageFormat::Bmp,
+        "svg" => ImageFormat::Svg,
+        "ico" => ImageFormat::Ico,
+        "tif" | "tiff" => ImageFormat::Tiff,
+        _ => return None,
+    })
 }
 
 fn is_svg_extension(path: &Path) -> bool {
@@ -217,6 +217,7 @@ enum FittedImageMode {
         alt: SharedString,
         muted: Hsla,
         open_target: Option<MarkdownImageTarget>,
+        activate: Option<super::note_images::ActivateImage>,
     },
 }
 
@@ -267,6 +268,17 @@ impl FittedImage {
         }
     }
 
+    pub(super) fn linked(mut self, target: Option<(PathBuf, super::note_images::ActivateImage)>) -> Self {
+        if let Some((path, callback)) = target
+            && let FittedImageMode::MarkdownBlock { open_target, activate, .. } = &mut self.mode
+        {
+            self.resource = Resource::from(path);
+            *open_target = None;
+            *activate = Some(callback);
+        }
+        self
+    }
+
     pub(super) fn markdown_block(
         ix: usize,
         url: &str,
@@ -289,6 +301,7 @@ impl FittedImage {
                 alt,
                 muted,
                 open_target,
+                activate: None,
             },
         }
     }
@@ -381,6 +394,7 @@ impl Element for FittedImage {
                 FittedImageMode::MarkdownBlock {
                     wrap_id,
                     open_target,
+                    activate,
                     ..
                 },
                 Some((render_image, max_w, max_h, ratio)),
@@ -405,6 +419,19 @@ impl Element for FittedImage {
                             .aspect_ratio(ratio)
                             .rounded(self.corner_radius)
                             .overflow_hidden()
+                            .when_some(activate.clone(), |el, handler| {
+                                let menu = handler.clone();
+                                el.cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        menu(true, window, cx);
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        handler(false, window, cx);
+                                    })
+                            })
                             .when_some(open_target, |el, target| {
                                 el.cursor_pointer()
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {

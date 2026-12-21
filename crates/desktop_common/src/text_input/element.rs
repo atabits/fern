@@ -29,6 +29,7 @@ pub(super) struct Paragraph {
     pub(super) line: WrappedLine,
     pub(super) start: usize,
     pub(super) top: Pixels,
+    pub(super) image: Option<super::inline_image::PlacedImage>,
 }
 
 impl TextLayout {
@@ -48,6 +49,10 @@ impl TextLayout {
             .rev()
             .find(|p| p.start <= offset)
             .unwrap_or(&self.paragraphs[0]);
+        if let Some(image) = &paragraph.image {
+            let x = if offset > paragraph.start { image.size.width } else { px(0.) };
+            return point(x, paragraph.top);
+        }
         let local = (offset - paragraph.start).min(paragraph.line.len());
         let position = paragraph
             .line
@@ -67,6 +72,9 @@ impl TextLayout {
             .rev()
             .find(|p| p.top <= position.y)
             .unwrap_or(&self.paragraphs[0]);
+        if let Some(image) = &paragraph.image {
+            return if position.x < image.size.width / 2. { image.source.start } else { image.source.end };
+        }
         let height = paragraph.line.size(self.line_height).height;
         let local = point(
             position.x.max(px(0.)),
@@ -219,7 +227,7 @@ pub(super) struct PreparedText {
 }
 
 fn prepare(input: &TextInput, window: &Window, cx: &App) -> PreparedText {
-    if input.live_markdown && !input.content.is_empty() && !input.masked {
+    if input.projects_markdown() && !input.content.is_empty() && !input.masked {
         return super::markdown::prepare(input, window, cx);
     }
     let theme = cx.theme();
@@ -276,7 +284,12 @@ impl Element for TextElement {
 
         // The height depends on the width, so it is measured during layout.
         let max_height = input.max_visible_lines.map(|lines| line_height * lines as f32);
-        let display = prepare(input, window, cx);
+        let mut display = prepare(input, window, cx);
+        if let Some(md) = display.markdown.as_mut().and_then(Rc::get_mut) {
+            for image in md.images.values_mut() {
+                image.load(window, cx);
+            }
+        }
         let measured = display.clone();
         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
         let layout_id = window.request_measured_layout(style, move |known, available, window, _| {
@@ -287,7 +300,13 @@ impl Element for TextElement {
             let lines = measured.shape(font_size, line_height, width.map(text_width), window);
             let height = lines
                 .iter()
-                .map(|line| line.size(line_height).height)
+                .enumerate()
+                .map(|(index, line)| {
+                    measured.markdown.as_ref()
+                        .and_then(|md| md.images.get(&index))
+                        .and_then(|image| image.fitted_size(text_width(width.unwrap_or_default())))
+                        .map_or_else(|| line.size(line_height).height, |size| size.height.max(line_height))
+                })
                 .fold(px(0.), |a, b| a + b)
                 .max(line_height);
             size(width.unwrap_or_default(), max_height.map_or(height, |limit| height.min(limit)))
@@ -332,10 +351,13 @@ impl Element for TextElement {
 
         let mut paragraphs = Vec::with_capacity(lines.len());
         let (mut start, mut top) = (0, px(0.));
-        for line in lines {
+        for (index, line) in lines.into_iter().enumerate() {
             let len = line.len();
-            let height = line.size(line_height).height;
-            paragraphs.push(Paragraph { line, start, top });
+            let image = display.markdown.as_ref()
+                .and_then(|md| md.images.get(&index))
+                .and_then(|image| image.place(text_width(bounds.size.width)));
+            let height = image.as_ref().map_or_else(|| line.size(line_height).height, |im| im.size.height.max(line_height));
+            paragraphs.push(Paragraph { line, start, top, image });
             start += len + 1;
             top += height;
         }
@@ -360,7 +382,7 @@ impl Element for TextElement {
         if let Some(offset) = pending_offset {
             let focus_handle = self.input.update(cx, |input, cx| {
                 input.pending_click = None;
-                if input.live_markdown {
+                if input.projects_markdown() {
                     cx.notify();
                 }
                 input.selected_range = offset..offset;
@@ -509,6 +531,15 @@ impl Element for TextElement {
                 window.paint_quad(quad);
             }
             for paragraph in &layout.paragraphs {
+                if let Some(image) = &paragraph.image {
+                    let origin = layout.origin() + point(px(0.), paragraph.top);
+                    image.paint(origin, window);
+                    let selected = &self.input.read(cx).selected_range;
+                    if selected.start < image.source.end && selected.end > image.source.start {
+                        window.paint_quad(fill(Bounds::new(origin, image.size), cx.theme().colors().accent.opacity(0.28)));
+                    }
+                    continue;
+                }
                 paragraph
                     .line
                     .paint(

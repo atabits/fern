@@ -696,17 +696,17 @@ impl TaskDetail {
             ATTACHMENT_PREVIEW_MAX_HEIGHT
         };
         v_flex().gap_1p5().children(self.session.attachments.iter().map(|attachment| {
-            let path = match &self.session.draft {
-                Some(draft) => draft.attachments.iter().find(|prepared| prepared.metadata().id == attachment.id).map(|prepared| prepared.path().to_owned()),
-                None => self.session.attachments_dir.as_ref().map(|dir| attachment.path(dir)),
-            };
+            let path = self.attachment_path(attachment);
             let removed = attachment.clone();
             let storage_name = attachment.storage_name();
             let display_name = attachment.name.clone();
             let att_id = attachment.id;
             let group_name = SharedString::from(format!("attachment-{att_id}"));
             let is_image = is_previewable_image(&attachment.name);
-            let preview_path = if is_image { path.clone() } else { None };
+            let inline = super::note_images::inline_file(attachment);
+            let linked = inline && self.image_in_notes(&storage_name, cx);
+            let preview_path = if is_image && !linked { path.clone() } else { None };
+            let toggle_label = if linked { strings.keep_as_attachment } else { strings.insert_in_notes };
             v_flex()
                 .id(group_name.clone())
                 .debug_selector(|| "task-attachment".to_owned())
@@ -751,7 +751,34 @@ impl TaskDetail {
                                 .size(LabelSize::XSmall)
                                 .color(muted_color),
                         )
-                        .when(!read_only, |el| {
+                        .when(inline && !read_only, |el| {
+                            el.child(
+                                div()
+                                    .debug_selector(|| "note-image-toggle".to_owned())
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .child(IconButton::new(SharedString::from(format!("toggle-image-{att_id}")),
+                                        if linked { IconName::Paperclip } else { IconName::BetweenVerticalEnd })
+                                        .size(px(22.))
+                                        .icon_size(IconSize::Small)
+                                        .aria_label(toggle_label)
+                                        .tooltip(Tooltip::text(toggle_label))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.toggle_image_link(att_id, window, cx);
+                                        })))
+                            )
+                        })
+                        .when(inline, |el| el.child(
+                            IconButton::new(SharedString::from(format!("image-menu-{att_id}")), IconName::Ellipsis)
+                                .size(px(22.)).icon_size(IconSize::Small)
+                                .aria_label(strings.more)
+                                .tooltip(Tooltip::text(strings.more))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_note_image(att_id, true, window, cx);
+                                }))
+                        ))
+                        .when(!read_only && !linked, |el| {
                             el.child(
                                 div()
                                     .when(cfg!(test), |el| {
@@ -767,35 +794,26 @@ impl TaskDetail {
                                             .tooltip(Tooltip::text(strings.delete))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
-                                                if this.is_read_only() {
-                                                    return;
-                                                }
-                                                if let Some(draft) = &mut this.session.draft {
-                                                    if let Some(prepared) = draft.attachments.iter().find(|prepared| prepared.metadata().id == removed.id) {
-                                                        image_preview::evict_image_asset(prepared.path(), cx);
-                                                    }
-                                                    draft.attachments.retain(|prepared| prepared.metadata().id != removed.id);
-                                                    this.sync_attachments();
-                                                    cx.notify();
-                                                    return;
-                                                }
-                                                this.request_delete(
-                                                    PendingDelete::Attachment(removed.clone()),
-                                                    window,
-                                                    cx,
-                                                );
+                                                this.request_remove_file(removed.clone(), window, cx);
                                             })),
                                     ),
                             )
                         }),
                 )
-                .on_click(move |_, _, cx| {
-                    if let Some(path) = &path {
+                .when(inline, |el| el.on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_note_image(att_id, true, window, cx);
+                })))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    if linked {
+                        this.open_note_image(att_id, false, window, cx);
+                    } else if let Some(path) = &path {
                         image_preview::open_path_with_system(path, cx);
                     } else if let Some(bridge) = cx.try_global::<desktop_common::sync::CloudAttachmentBridge>().cloned() {
                         (bridge.open)(storage_name.clone(), display_name.clone(), cx);
                     }
-                })
+                }))
         }))
     }
 }

@@ -156,13 +156,14 @@ impl TaskDetail {
                         self.sticky_style,
                         self.session.attachments_dir.as_deref(),
                         Rc::new(|_, _, _| {}),
+                        self.image_handler(cx),
                         cx,
                     ))
                     .into_any_element()
             } else {
                 div().into_any_element()
             }
-        } else if !notes_editing && !task.notes.trim().is_empty() {
+        } else if !notes_editing && !self.notes.read(cx).source_mode() && !task.notes.trim().is_empty() {
             let notes = self.notes.clone();
             div()
                 .id("notes-formatted")
@@ -191,6 +192,7 @@ impl TaskDetail {
                                 .ok();
                         })
                     },
+                    self.image_handler(cx),
                     cx,
                 ))
                 .into_any_element()
@@ -546,7 +548,8 @@ impl Render for TaskDetail {
                         ))
                         .when(self.show_checklist, |el| el.child(self.render_checklist(cx)))
                         .when(!self.session.attachments.is_empty(), |el| {
-                            el.child(self.render_attachments(cx))
+                            el.child(self.render_attachment_header(strings, cx))
+                                .when(!self.files_collapsed, |el| el.child(self.render_attachments(cx)))
                         })
                         .children(self.session.attachment_errors.iter().map(|error| {
                             Label::new(error.clone()).color(sticky_tokens.map_or(Color::Error, |t| Color::Custom(t.error)))
@@ -626,6 +629,9 @@ impl Render for TaskDetail {
             // Bottom bar: list ……… formatting, comments, more; for a trashed task, as in the
             // original: Restore ……… delete forever; for an archived-list task, read-only list label.
             .child(self.render_footer_bar(&meta, window, cx))
+            .when_some(self.image_overlay.as_ref(), |el, overlay| {
+                el.track_focus(&self.focus).child(self.render_image_overlay(overlay, window, cx))
+            })
             .when_some(self.pending_delete.clone(), |el, pending| {
                 el.child(self.render_pending_delete(pending, strings, cx))
             });
@@ -650,6 +656,7 @@ pub fn render_markdown(
         true,
         attachments_dir.as_deref(),
         None,
+        None,
         cx,
     )
 }
@@ -659,6 +666,7 @@ fn render_markdown_interactive(
     sticky: Option<crate::sticky_settings::StickySettings>,
     attachments_dir: Option<&std::path::Path>,
     on_toggle_check: MarkdownCheckToggle,
+    images: super::note_images::ImageHandler,
     cx: &App,
 ) -> AnyElement {
     render_markdown_blocks(
@@ -667,6 +675,7 @@ fn render_markdown_interactive(
         true,
         attachments_dir,
         Some(on_toggle_check),
+        Some(images),
         cx,
     )
 }
@@ -708,7 +717,7 @@ pub fn render_release_markdown(text: &str, cx: &App) -> AnyElement {
             reflowed.push(block);
         }
     }
-    render_markdown_blocks(reflowed, None, false, None, None, cx)
+    render_markdown_blocks(reflowed, None, false, None, None, None, cx)
 }
 
 fn render_markdown_blocks(
@@ -717,6 +726,7 @@ fn render_markdown_blocks(
     show_images: bool,
     attachments_dir: Option<&std::path::Path>,
     on_toggle_check: Option<MarkdownCheckToggle>,
+    images: Option<super::note_images::ImageHandler>,
     cx: &App,
 ) -> AnyElement {
     use fern_core::markdown::BlockKind;
@@ -867,6 +877,7 @@ fn render_markdown_blocks(
                 // the notes block into edit mode.
                 BlockKind::Image(url) => {
                     let alt = SharedString::from(block.text);
+                    let linked = images.as_ref().and_then(|handler| handler(&url));
                     let max_height = if sticky.is_some() {
                         super::image_preview::STICKY_MARKDOWN_IMAGE_MAX_HEIGHT
                     } else {
@@ -880,6 +891,7 @@ fn render_markdown_blocks(
                         max_height,
                         attachments_dir,
                     )
+                    .linked(linked)
                     .into_any_element()
                 }
                 BlockKind::Paragraph => body.into_any_element(),

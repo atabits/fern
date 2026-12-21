@@ -82,12 +82,33 @@ impl LivePreview {
     /// Reveal the syntax under the caret or selection. At the end of a completed
     /// span, the closing delimiter folds immediately, even before typing a space.
     pub fn new(source: &str, active: Option<Range<usize>>) -> Self {
+        Self::with_images(source, active, true, |_, _, _| None)
+    }
+
+    /// Substitute only images resolved by the host. The caller supplies a short
+    /// fallback label and may reserve a taller paragraph for the decoded asset.
+    /// Other Markdown can remain plain text independently of image previews.
+    pub fn with_images(
+        source: &str,
+        active: Option<Range<usize>>,
+        style_markdown: bool,
+        mut image_label: impl FnMut(usize, Range<usize>, &str) -> Option<String>,
+    ) -> Self {
         let mut preview = Self { text: String::with_capacity(source.len()), ..Self::default() };
         let mut offset = 0;
         for (index, raw) in source.split_inclusive('\n').enumerate() {
             let line = raw.strip_suffix('\n').unwrap_or(raw);
             let line = line.strip_suffix('\r').unwrap_or(line);
-            preview.line(line, index, offset, active.as_ref());
+            let range = offset..offset + line.len();
+            if let Some((_, target)) = super::image(line.trim())
+                && let Some(label) = image_label(index, range.clone(), target)
+            {
+                preview.replace(range, &label, false);
+            } else if style_markdown {
+                preview.line(line, index, offset, active.as_ref());
+            } else {
+                preview.push(line, LiveRole::Body, Style::default());
+            }
             preview.push(&raw[line.len()..], LiveRole::Body, Style::default());
             offset += raw.len();
         }
@@ -203,6 +224,25 @@ impl LivePreview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attachment_projection_preserves_boundaries_and_plain_markdown() {
+        let target = "01947ffd-9b64-7000-8000-000000000000-Два слова.png";
+        let source = format!("**字**\n![photo]({target})\n後\n![remote](https://example.com/a)");
+        let start = source.find('!').unwrap();
+        let end = source.find("\n後").unwrap();
+        let view = LivePreview::with_images(&source, Some(0..source.len()), false, |index, range, url| {
+            if url != target { return None; }
+            assert_eq!((index, range), (1, start..end));
+            Some("▧ photo".into())
+        });
+        assert_eq!(view.text, "**字**\n▧ photo\n後\n![remote](https://example.com/a)");
+        assert_eq!(view.offsets.to_display(start + 4), start);
+        assert_eq!(view.offsets.to_source(start), start);
+        assert_eq!(view.offsets.to_source(start + "▧ photo".len()), end);
+        assert_eq!(view.offsets.to_source(view.text.len()), source.len());
+        assert!(super::super::image("![x](https://example.com/not a url)").is_none());
+    }
 
     #[test]
     fn live_markdown_reveals_only_the_span_being_edited() {

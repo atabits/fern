@@ -428,18 +428,31 @@ impl TaskDetail {
         }
         match pending {
             PendingDelete::Attachment(att) => {
+                // A remote edit or Undo may have restored the link during confirmation.
+                let target = att.storage_name();
+                if self.task_id() != Some(att.task_id) || self.image_in_notes(&target, cx) {
+                    return;
+                }
+                if self.pending_text_edits.is_some() && !self.flush_pending_text_edits(cx) {
+                    return;
+                }
+                let Ok(Some(current)) = self.session.store.task(att.task_id) else { return };
+                if current.is_deleted() || super::note_images::linked(&current.notes, &target) {
+                    return;
+                }
                 if let Some(dir) = &self.session.attachments_dir {
                     let removed_path = att.path(dir);
                     match self.session.store.delete_attachment(&att, dir) {
                         Ok(()) => {
                             super::image_preview::evict_image_asset(&removed_path, cx);
+                            self.forget_image_history(&att, cx);
                             cx.emit(TaskUpdated);
                         }
                         Err(err) => {
                             desktop_common::logging::log_error("task_detail", format!("failed to remove the attachment: {err:#}"));
                         }
                     }
-                    self.sync_attachments();
+                    self.sync_attachments(cx);
                     cx.notify();
                 }
             }
@@ -458,7 +471,7 @@ impl TaskDetail {
 
     /// Dismisses a popover even if focus is still in the task list or calendar.
     pub fn dismiss_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.dismiss_pending_delete(window, cx) {
+        if self.dismiss_image(window, cx) || self.dismiss_pending_delete(window, cx) {
             return true;
         }
         if let Some(edit) = self.editing_comment.as_mut() {

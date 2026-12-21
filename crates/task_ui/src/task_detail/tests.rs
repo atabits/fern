@@ -1548,3 +1548,194 @@ fn pasting_clipboard_image_into_notes_attaches_and_inserts_markdown(cx: &mut Tes
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn inline_attachment_survives_refresh_source_mode_unlink_undo_and_delete_guard(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path().join("attachments");
+    let src = dir.path().join("план 1.png");
+    write_test_png(&src, 320, 140);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Sketch").unwrap();
+    let att = store.add_attachment(task.id, &src, &files).unwrap();
+    let path = att.path(&files);
+    let source = format!("Before\n![Figure]({})\nAfter", att.storage_name());
+    store.set_notes(task.id, &source).unwrap();
+    let task = store.task(task.id).unwrap().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(i18n::Locale::En));
+        assert!(desktop_common::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store.clone(), window, cx);
+        detail.session.attachments_dir = Some(files.clone());
+        detail.show(Some(task.clone()), cx);
+        detail
+    });
+    cx.simulate_resize(gpui::size(px(402.), px(800.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("task-markdown-image-fallback").is_some());
+    assert!(cx.debug_bounds("task-attachment-preview").is_none());
+
+    // A metadata-only sync followed by a later blob download must recover without re-opening.
+    std::fs::copy(&src, &path).unwrap();
+    cx.update(|_, cx| view.update(cx, |detail, cx| detail.refresh(Some(task.clone()), cx)));
+    cx.run_until_parked();
+    let photo = cx.debug_bounds("task-markdown-image").expect("inline preview");
+    assert!(cx.debug_bounds("task-attachment-preview").is_none());
+    let modifiers = gpui::Modifiers::default();
+    cx.simulate_click(photo.center(), modifiers);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("note-image-viewer").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("note-image-viewer").is_none());
+    cx.simulate_mouse_down(photo.center(), gpui::MouseButton::Right, modifiers);
+    cx.simulate_mouse_up(photo.center(), gpui::MouseButton::Right, modifiers);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("note-image-menu").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("note-image-menu").is_none());
+    for enabled in [true, false] {
+        let toggle = cx.debug_bounds("note-markdown-source").unwrap();
+        cx.simulate_click(toggle.center(), modifiers);
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let notes = view.read(cx).notes.read(cx);
+            assert_eq!(notes.source_mode(), enabled);
+            assert_eq!(notes.text(), source);
+        });
+    }
+    let editor = cx.debug_bounds("task-notes-editor").unwrap();
+    assert!(editor.size.height > px(150.), "editor must reserve space for the image");
+    cx.simulate_click(editor.center(), modifiers);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("note-image-viewer").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let toggle = cx.debug_bounds("note-image-toggle").unwrap();
+    cx.simulate_click(toggle.center(), modifiers);
+    cx.run_until_parked();
+    cx.update(|_, cx| view.update(cx, |detail, cx| {
+        assert_eq!(detail.notes.read(cx).text(), "Before\nAfter");
+        detail.flush_pending_text_edits(cx);
+    }));
+    assert_eq!(store.task(task.id).unwrap().unwrap().notes, "Before\nAfter");
+    assert_eq!(store.attachments(task.id).unwrap().len(), 1);
+    assert!(cx.debug_bounds("task-attachment-preview").is_some());
+    assert_eq!(std::fs::read(&path).unwrap(), std::fs::read(&src).unwrap());
+    cx.dispatch_action(desktop_common::text_input::Undo);
+    cx.run_until_parked();
+    cx.update(|window, cx| view.update(cx, |detail, cx| {
+        assert_eq!(detail.notes.read(cx).text(), source);
+        detail.confirm_pending_delete(PendingDelete::Attachment(att.clone()), window, cx);
+        detail.flush_pending_text_edits(cx);
+    }));
+    assert!(path.exists());
+    assert_eq!(store.task(task.id).unwrap().unwrap().notes, source);
+    assert_eq!(store.attachments(task.id).unwrap().len(), 1);
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn inline_paste_in_flight_keeps_its_task_and_respects_intervening_synced_edits(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path().join("attachments");
+    let src = dir.path().join("capture.png");
+    write_test_png(&src, 64, 16);
+    let png = gpui::Image::from_bytes(gpui::ImageFormat::Png, std::fs::read(&src).unwrap());
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let first = store.add_task("First").unwrap();
+    let other = store.add_task("Other").unwrap();
+    let changed = store.add_task("Changed").unwrap();
+    let archived = store.create_list("To archive").unwrap().id;
+    let read_only = store.add_task("Archived").unwrap();
+    store.set_list(read_only.id, Some(archived)).unwrap();
+    store.set_notes(first.id, "До").unwrap();
+    cx.update(theme::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store.clone(), window, cx);
+        detail.session.attachments_dir = Some(files.clone());
+        detail.show(store.task(first.id).unwrap(), cx);
+        detail
+    });
+    // These transitions happen in the same event tick, before the file worker
+    // can publish anything. The last visible task must receive no text or file.
+    cx.update(|window, cx| view.update(cx, |detail, cx| {
+        detail.attach_pasted_image(png.clone(), true, window, cx);
+        detail.attach_pasted_image(png.clone(), true, window, cx);
+        detail.show(Some(changed.clone()), cx);
+        detail.attach_pasted_image(png.clone(), true, window, cx);
+        detail.show(store.task(read_only.id).unwrap(), cx);
+        detail.attach_pasted_image(png.clone(), true, window, cx);
+        detail.show(Some(other.clone()), cx);
+        store.set_notes(changed.id, "Newer version on the other device").unwrap();
+        store.set_list_archived(archived, true).unwrap();
+    }));
+    cx.run_until_parked();
+    let saved = store.task(first.id).unwrap().unwrap();
+    let images = store.attachments(first.id).unwrap();
+    assert_eq!(images.len(), 2);
+    assert!(saved.notes.starts_with("До\n!["));
+    for file in images {
+        assert!(note_images::linked(&saved.notes, &file.storage_name()));
+        assert!(file.path(&files).exists());
+    }
+    assert_eq!(store.task(changed.id).unwrap().unwrap().notes, "Newer version on the other device");
+    assert_eq!(store.attachments(changed.id).unwrap().len(), 1);
+    assert!(store.attachments(read_only.id).unwrap().is_empty());
+    assert!(store.attachments(other.id).unwrap().is_empty());
+    assert_eq!(std::fs::read_dir(&files).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count(), 3);
+    cx.update(|_, cx| {
+        let detail = view.read(cx);
+        assert_eq!(detail.task_id(), Some(other.id));
+        assert!(detail.notes.read(cx).text().is_empty());
+    });
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn inline_draft_publishes_one_file_and_one_reference_only_when_saved(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let files = dir.path().join("attachments");
+    let src = dir.path().join("draft.png");
+    write_test_png(&src, 320, 140);
+    let bytes = std::fs::read(&src).unwrap();
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    cx.update(theme::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut detail = TaskDetail::new(store.clone(), window, cx);
+        detail.session.attachments_dir = Some(files.clone());
+        detail.begin_draft(Local::now().date_naive(), None, false, cx);
+        detail.title.update(cx, |input, cx| input.set_text("Draft with photo", cx));
+        window.focus(&detail.notes.focus_handle(cx), cx);
+        detail
+    });
+    cx.simulate_resize(gpui::size(px(380.), px(780.)));
+    cx.simulate_input("Before");
+    cx.update(|window, cx| view.update(cx, |detail, cx| {
+        let img = gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.clone());
+        detail.attach_pasted_image(img, true, window, cx);
+        assert!(!detail.finish_draft(cx));
+    }));
+    cx.run_until_parked();
+    cx.simulate_input("After");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("task-notes-editor").unwrap().size.height > px(150.));
+    assert!(cx.debug_bounds("task-attachment-preview").is_none());
+    assert!(store.tasks().unwrap().is_empty());
+    cx.update(|_, cx| view.update(cx, |detail, cx| assert!(detail.finish_draft(cx))));
+    let tasks = store.tasks().unwrap();
+    assert_eq!(tasks.len(), 1);
+    let task = &tasks[0];
+    let attachments = store.attachments(task.id).unwrap();
+    assert_eq!(attachments.len(), 1);
+    let file = &attachments[0];
+    assert_eq!(std::fs::read(file.path(&files)).unwrap(), bytes);
+    assert_eq!(task.notes, format!("Before\n![{}]({})\nAfter", file.name, file.storage_name()));
+}

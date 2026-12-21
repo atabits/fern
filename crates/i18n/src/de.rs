@@ -529,6 +529,8 @@ pub const DE: Strings = Strings {
     section_name: "Abschnittsname",
     view_label: "Ansicht",
     hide_completed: "Erledigte ausblenden",
+    completed_at_bottom: "Am Listenende",
+    completed_in_place: "An Ort und Stelle",
     show_details: "Details anzeigen",
     hide_details: "Details ausblenden",
     link_parent: "Übergeordnete Aufgabe verknüpfen",

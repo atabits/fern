@@ -535,6 +535,8 @@ pub static RU: Strings = Strings {
     section_name: "Название раздела",
     view_label: "Вид",
     hide_completed: "Скрыть выполненные",
+    completed_at_bottom: "В конце списка",
+    completed_in_place: "На своих местах",
     show_details: "Показывать подробности",
     hide_details: "Скрыть подробности",
     link_parent: "Связать родительскую задачу",

@@ -529,6 +529,8 @@ pub const IT: Strings = Strings {
     section_name: "Nome sezione",
     view_label: "Vista",
     hide_completed: "Nascondi completate",
+    completed_at_bottom: "In fondo all’elenco",
+    completed_in_place: "Mantieni in posizione",
     show_details: "Mostra dettagli",
     hide_details: "Nascondi dettagli",
     link_parent: "Collega attività principale",

@@ -528,6 +528,8 @@ pub const ZH_TW: Strings = Strings {
     section_name: "分組名稱",
     view_label: "檢視",
     hide_completed: "隱藏已完成",
+    completed_at_bottom: "顯示在清單底部",
+    completed_in_place: "保留在原位",
     show_details: "顯示詳情",
     hide_details: "隱藏詳情",
     link_parent: "關聯父任務",

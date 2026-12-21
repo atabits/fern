@@ -73,6 +73,7 @@ mod kanban;
 mod kanban_cards;
 mod kanban_dnd;
 mod layout_settings;
+use layout_settings::CompletedDisplay;
 mod list_motion;
 mod list_render;
 mod menus;
@@ -263,6 +264,8 @@ pub struct TodoView {
     closed_lists: Option<Vec<Option<Id>>>,
     show_details: bool,
     show_completed: bool,
+    project_completed: Option<CompletedDisplay>,
+    manual_task_ranks: HashMap<Id, usize>,
     sort_descending: bool,
     hide_new_section: bool,
     sort_by: SortBy,
@@ -492,6 +495,8 @@ impl TodoView {
             closed_lists: None,
             show_details: false,
             show_completed: true,
+            project_completed: None,
+            manual_task_ranks: HashMap::new(),
             sort_descending: false,
             hide_new_section: false,
             sort_by: SortBy::Custom,

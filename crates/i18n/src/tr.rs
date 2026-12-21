@@ -529,6 +529,8 @@ pub const TR: Strings = Strings {
     section_name: "Bölüm adı",
     view_label: "Görünüm",
     hide_completed: "Tamamlananları Gizle",
+    completed_at_bottom: "Listenin sonunda",
+    completed_in_place: "Yerinde tut",
     show_details: "Ayrıntıları Göster",
     hide_details: "Ayrıntıları Gizle",
     link_parent: "Üst Göreve Bağla",

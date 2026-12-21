@@ -529,6 +529,8 @@ pub static EN: Strings = Strings {
     section_name: "Section name",
     view_label: "View",
     hide_completed: "Hide Completed",
+    completed_at_bottom: "At the bottom",
+    completed_in_place: "Keep in place",
     show_details: "Show Details",
     hide_details: "Hide Details",
     link_parent: "Link Parent Task",

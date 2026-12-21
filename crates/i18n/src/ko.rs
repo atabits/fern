@@ -529,6 +529,8 @@ pub const KO: Strings = Strings {
     section_name: "섹션 이름",
     view_label: "보기",
     hide_completed: "완료된 항목 숨기기",
+    completed_at_bottom: "목록 맨 아래에 표시",
+    completed_in_place: "원래 위치에 유지",
     show_details: "상세 정보 표시",
     hide_details: "상세 정보 숨기기",
     link_parent: "상위 작업 연결",

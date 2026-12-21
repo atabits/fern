@@ -676,6 +676,8 @@ pub struct Strings {
     pub section_name: &'static str,
     pub view_label: &'static str,
     pub hide_completed: &'static str,
+    pub completed_at_bottom: &'static str,
+    pub completed_in_place: &'static str,
     pub show_details: &'static str,
     pub hide_details: &'static str,
     pub link_parent: &'static str,

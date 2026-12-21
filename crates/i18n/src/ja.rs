@@ -529,6 +529,8 @@ pub const JA: Strings = Strings {
     section_name: "セクション名",
     view_label: "表示",
     hide_completed: "完了済みを隠す",
+    completed_at_bottom: "リストの末尾に表示",
+    completed_in_place: "元の位置に表示",
     show_details: "詳細を表示",
     hide_details: "詳細を隠す",
     link_parent: "親タスクを紐付け",

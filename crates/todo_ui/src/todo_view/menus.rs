@@ -1591,12 +1591,36 @@ impl TodoView {
                                 })),
                         )
                     })
-                    .child(
-                        ListItem::new("toggle-completed")
-                            .start_slot(Icon::new(IconName::SquareCheck).color(Color::Icon))
-                            .child(Label::new(if completed { strings.hide_completed } else { strings.show_completed }))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_view_flag("show_completed", true, cx))),
-                    )
+                    .map(|el| {
+                        if !self.supports_completed_placement() {
+                            return el.child(
+                                ListItem::new("toggle-completed")
+                                    .start_slot(Icon::new(IconName::SquareCheck).color(Color::Icon))
+                                    .child(Label::new(if completed { strings.hide_completed } else { strings.show_completed }))
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_view_flag("show_completed", true, cx))),
+                            );
+                        }
+                        let choices = [
+                            ("completed-hidden", strings.hide_completed, CompletedDisplay::Hidden),
+                            ("completed-bottom", strings.completed_at_bottom, CompletedDisplay::Bottom),
+                            ("completed-in-place", strings.completed_in_place, CompletedDisplay::InPlace),
+                        ];
+                        let selected = self.completed_display();
+                        el.child(div().px_2().child(Label::new(strings.group_completed).size(LabelSize::Small).color(Color::Muted)))
+                            .children(choices.map(|(id, label, mode)| {
+                                div()
+                                    .when(cfg!(test), |el| el.debug_selector(move || id.to_owned()))
+                                    .child(
+                                        ListItem::new(id)
+                                            .child(Label::new(label))
+                                            .when(selected == mode, |item| {
+                                                item.end_slot(Icon::new(IconName::Check).size(IconSize::Small).color(Color::Accent))
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| this.set_completed_display(mode, cx))),
+                                    )
+                            }))
+                            .child(div().my_1().child(Divider::horizontal()))
+                    })
                     .child(
                         ListItem::new("toggle-details")
                             .start_slot(Icon::new(IconName::FileText).color(Color::Icon))

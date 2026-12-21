@@ -528,6 +528,8 @@ pub static ZH_CN: Strings = Strings {
     section_name: "分组名称",
     view_label: "视图",
     hide_completed: "隐藏已完成",
+    completed_at_bottom: "显示在列表底部",
+    completed_in_place: "保留在原位",
     show_details: "显示详情",
     hide_details: "隐藏详情",
     link_parent: "关联父任务",

@@ -5218,6 +5218,11 @@ fn project_completed_menu_keeps_manual_positions_local_and_reversible(cx: &mut T
             assert_eq!(ids(v, cx), [first, last]);
             assert_ne!(v.selected, Some(middle));
             v.set_completed_display(CompletedDisplay::InPlace, cx);
+            v.multi_selected = HashSet::from([first, middle, last]);
+            v.set_completed_display(CompletedDisplay::Hidden, cx);
+            assert_eq!(v.multi_selected, HashSet::from([first, last]));
+            v.clear_multi_selection(cx);
+            v.set_completed_display(CompletedDisplay::InPlace, cx);
         });
     });
     assert_eq!(store.setting(&legacy_key).unwrap().as_deref(), Some("0"));
@@ -5326,11 +5331,13 @@ fn completed_in_place_keeps_sections_subprojects_counts_and_drop_status(cx: &mut
     let open = store.add_task("Open").unwrap().id;
     let done = store.add_task("Done").unwrap().id;
     let child = store.add_task("Child").unwrap().id;
-    for id in [open, done, child] {
+    for id in [open, done] {
         store.set_list(id, Some(sub.id)).unwrap();
         store.set_section(id, Some(sec.id)).unwrap();
     }
-    store.link_parent(child, done).unwrap();
+    // As during a partial sync, the child still has no section of its own.
+    store.set_list(child, Some(sub.id)).unwrap();
+    store.set_parent(child, Some(done)).unwrap();
     store.set_completed(child, true).unwrap();
     store.set_completed(done, true).unwrap();
     store.move_task(done, open, false).unwrap();
@@ -5367,7 +5374,9 @@ fn completed_in_place_keeps_sections_subprojects_counts_and_drop_status(cx: &mut
     let after = store.task(done).unwrap().unwrap();
     assert_eq!(after.completed_at, Some(finished));
     assert_eq!(after.section_id, Some(sec.id));
-    assert_eq!(store.task(child).unwrap().unwrap().parent_id, Some(done));
+    let nested = store.task(child).unwrap().unwrap();
+    assert_eq!(nested.parent_id, Some(done));
+    assert_eq!(nested.section_id, None, "rendering should not write inferred sections");
 }
 
 #[gpui::test]

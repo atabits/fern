@@ -158,10 +158,6 @@ impl TodoView {
             cx.notify();
             return;
         };
-        if self.is_multi_selecting() && mode != CompletedDisplay::InPlace {
-            // A batch must never act on tasks that just disappeared into a group.
-            self.clear_multi_selection(cx);
-        }
         self.update_group_visibility(cx, |this| {
             this.project_completed = Some(mode);
             this.manual_task_ranks = ranks;
@@ -169,6 +165,26 @@ impl TodoView {
                 this.collapsed_sections.remove(&Section::Completed);
             }
         });
+        if self.is_multi_selecting() {
+            // Preserve selections that remain visible. A hidden task must not
+            // silently remain a target of the next batch action.
+            let visible = self.visible_task_ids(i18n::t(cx), cx);
+            let keep: Vec<_> = visible.iter().copied().filter(|id| self.multi_selected.contains(id)).collect();
+            if keep.len() != self.multi_selected.len() {
+                self.batch_menu = None;
+                self.multi_selected.clear();
+                self.selected = None;
+                self.selection_anchor = keep.first().copied();
+                match keep.as_slice() {
+                    [] => self.detail.update(cx, |detail, cx| detail.show(None, cx)),
+                    [only] => self.select(*only, cx),
+                    _ => {
+                        self.selected = self.selection_anchor;
+                        self.multi_selected.extend(keep);
+                    }
+                }
+            }
+        }
         // Do not let a snapshot taken before this choice restore an older mode.
         if self.pending_reload.is_some() {
             self.reload_inner(false, false, cx);

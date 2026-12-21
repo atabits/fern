@@ -597,7 +597,6 @@ fn section_rows_with_placement(
     strings: &Strings,
     in_place: bool,
 ) -> Vec<Row> {
-    let by_id: HashMap<Id, usize> = tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
     let mut rows = Vec::new();
     let group = |label: String, drop: DropTarget, tasks: Vec<Task>, always: bool, rows: &mut Vec<Row>| {
         let count = if drop == DropTarget::Complete {
@@ -616,18 +615,35 @@ fn section_rows_with_placement(
     let mut unsectioned: Vec<Task> = Vec::new();
     let mut by_section: HashMap<Id, Vec<Task>> = HashMap::with_capacity(sections.len());
     let mut done: Vec<Task> = Vec::new();
-    for (idx, task) in tasks.iter().enumerate() {
-        let anchor_section = if !task.is_completed() {
-            Some(task.section_id.filter(|s| known.contains(s)))
+    let mut push = |task: &Task, section: Option<Id>| {
+        if let Some(id) = section.filter(|s| known.contains(s)) {
+            by_section.entry(id).or_default().push(task.clone());
         } else {
-            nearest_open_ancestor(tasks, &by_id, idx)
-                .or_else(|| in_place.then_some(idx))
-                .map(|anc_idx| tasks[anc_idx].section_id.filter(|s| known.contains(s)))
-        };
-        match anchor_section {
-            Some(Some(sec_id)) => by_section.entry(sec_id).or_default().push(task.clone()),
-            Some(None) => unsectioned.push(task.clone()),
-            None => done.push(task.clone()),
+            unsectioned.push(task.clone());
+        }
+    };
+    if in_place {
+        // A sync can deliver a parent's section before its children's rows.
+        // Keep the complete visible subtree together, without correcting data
+        // on disk or detaching descendants of a completed parent.
+        let tree = fern_core::TaskTree::build(tasks);
+        let mut section = None;
+        for (task, depth) in tree.flatten_with_depth(|_| true) {
+            if depth == 0 {
+                section = task.section_id;
+            }
+            push(task, section);
+        }
+    } else {
+        let by_id: HashMap<Id, usize> = tasks.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+        for (idx, task) in tasks.iter().enumerate() {
+            if !task.is_completed() {
+                push(task, task.section_id);
+            } else if let Some(parent) = nearest_open_ancestor(tasks, &by_id, idx) {
+                push(task, tasks[parent].section_id);
+            } else {
+                done.push(task.clone());
+            }
         }
     }
     group(

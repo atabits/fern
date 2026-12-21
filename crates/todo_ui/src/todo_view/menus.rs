@@ -1609,10 +1609,27 @@ impl TodoView {
                         el.child(div().px_2().child(Label::new(strings.group_completed).size(LabelSize::Small).color(Color::Muted)))
                             .children(choices.map(|(id, label, mode)| {
                                 div()
+                                    .id(id)
+                                    .tab_index(0)
+                                    .role(gpui::Role::RadioButton)
+                                    .aria_label(label)
+                                    .aria_toggled((selected == mode).into())
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(gpui::transparent_black())
+                                    .focus_visible(|style| style.border_color(theme.colors().accent))
                                     .when(cfg!(test), |el| el.debug_selector(move || id.to_owned()))
+                                    .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                                        if event.keystroke.modifiers == gpui::Modifiers::default()
+                                            && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                        {
+                                            cx.stop_propagation();
+                                            this.set_completed_display(mode, cx);
+                                        }
+                                    }))
                                     .child(
-                                        ListItem::new(id)
-                                            .child(Label::new(label))
+                                        ListItem::new("completion-choice")
+                                            .child(Label::new(label).truncate())
                                             .when(selected == mode, |item| {
                                                 item.end_slot(Icon::new(IconName::Check).size(IconSize::Small).color(Color::Accent))
                                             })

@@ -366,11 +366,9 @@ fn unchecking_a_completed_row_reopens_the_task(cx: &mut TestAppContext) {
         view.set_view(View::Completed, cx);
         view
     });
-    let selector = format!("task-title-{}", task.id).leak();
+    let selector = format!("task-marker-{}", task.id).leak();
     let click_checkbox = |cx: &mut gpui::VisualTestContext| {
-        let title = cx.debug_bounds(selector).expect("completed task is rendered");
-        // The 16px checkbox is immediately before the title, with a 10px gap.
-        let position = point(title.left() - px(18.), title.center().y);
+        let position = cx.debug_bounds(selector).expect("completed task checkbox is rendered").center();
         let modifiers = Modifiers::default();
         cx.simulate_mouse_move(position, None, modifiers);
         cx.simulate_click(position, modifiers);
@@ -903,8 +901,9 @@ fn saved_filter_completion_moves_selection_and_details_in_display_order(cx: &mut
         v.select(third, cx);
     }));
     cx.run_until_parked();
-    let title = cx.debug_bounds(format!("task-title-{third}").leak()).unwrap();
-    cx.simulate_click(point(title.left() - px(18.), title.center().y), Modifiers::default());
+    let marker = cx.debug_bounds(format!("task-marker-{third}").leak()).unwrap();
+    cx.simulate_click(marker.center(), Modifiers::default());
+    assert!(store.task(third).unwrap().unwrap().is_completed());
     assert_list_selection(&view, Some(fourth), cx);
     cx.update(|_, cx| view.update(cx, |v, cx| v.toggle(fourth, true, cx)));
     cx.run_until_parked();
@@ -5851,7 +5850,8 @@ fn subtask_progress_matches_across_views_and_completed_visibility(cx: &mut TestA
         cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
         cx.set_reduce_motion(true);
     });
-    for (done, show_completed) in [(0, true), (1, true), (1, false), (0, false), (2, false)] {
+    let cases = [(0, true), (1, true), (1, false), (0, false), (2, false)];
+    for (index, (done, show_completed)) in cases.into_iter().enumerate() {
         store.set_completed(b, done >= 1).unwrap();
         if done == 2 {
             store.set_completed(a, true).unwrap();
@@ -5870,7 +5870,12 @@ fn subtask_progress_matches_across_views_and_completed_visibility(cx: &mut TestA
                 if v.view_flag("show_completed", true) != show_completed {
                     v.toggle_view_flag("show_completed", true, cx);
                 }
-                v.toggle_task_collapsed(root, cx);
+                // Each new window restores the board fold, independently of the list.
+                assert_eq!(v.task_is_folded(root), board && index > 0);
+                if !v.task_is_folded(root) {
+                    v.toggle_task_collapsed(root, cx);
+                }
+                assert!(v.task_is_folded(root));
             }));
             window.run_until_parked();
             let layout = if board { "kanban" } else { "list" };

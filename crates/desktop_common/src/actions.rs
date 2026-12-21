@@ -6,6 +6,9 @@ actions!(
     fern,
     [
         Quit,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom,
         CloseWindow,
         NewTask,
         Search,

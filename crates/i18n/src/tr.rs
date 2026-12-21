@@ -392,6 +392,8 @@ pub const TR: Strings = Strings {
         "Devam Et / Duraklat", "Başlat / Bitir",
         // Sticky Note (57..63)
         "Sabitle", "Renk", "Genişlet / Daralt", "Üste hizala", "Sola hizala", "Sağa hizala",
+        // Zoom (63..66)
+        "Yakınlaştır", "Uzaklaştır", "Yakınlaştırmayı sıfırla",
     ],
     shortcut_groups: [
         "Genel",
@@ -827,6 +829,7 @@ pub const TR: Strings = Strings {
     project_icons: "Proje simgeleri",
     project_icon_styles: ["İlerleme halkaları", "Klasörler ve listeler"],
     motion_title: "Animasyonlar",
+    interface_scale: "Arayüz ölçeği",
     motion_reduced_by_system: "Sistem hareketi azalttı",
     motion_milestones: ["Günün ilk görevi","Bugünün tüm görevleri tamamlandı","Alışkanlık tamamlandı","Yedi gün üst üste","Günlük odak hedefine ulaşıldı","Ayın tüm görevleri tamamlandı"],
     task_saved: "Değişiklikler kaydedildi",

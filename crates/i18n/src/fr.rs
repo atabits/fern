@@ -392,6 +392,8 @@ pub const FR: Strings = Strings {
         "Reprendre / Pause", "Démarrer / Terminer",
         // Sticky Note (57..63)
         "Épingler", "Couleur", "Déplier / Replier", "Aligner en haut", "Aligner à gauche", "Aligner à droite",
+        // Zoom (63..66)
+        "Zoom avant", "Zoom arrière", "Réinitialiser le zoom",
     ],
     shortcut_groups: [
         "Général",
@@ -827,6 +829,7 @@ pub const FR: Strings = Strings {
     project_icons: "Icônes de projet",
     project_icon_styles: ["Anneaux de progression", "Dossiers et listes"],
     motion_title: "Animations",
+    interface_scale: "Échelle de l’interface",
     motion_reduced_by_system: "Animations réduites par le système",
     motion_milestones: ["Première tâche du jour","Tout est fait pour aujourd’hui","Habitude accomplie","Sept jours de suite","Objectif quotidien de concentration atteint","Toutes les tâches du mois sont terminées"],
     task_saved: "Modifications enregistrées",

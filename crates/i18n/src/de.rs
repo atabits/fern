@@ -392,6 +392,8 @@ pub const DE: Strings = Strings {
         "Fortsetzen / Pause", "Starten / Beenden",
         // Haftnotiz (57..63)
         "Anheften", "Farbe", "Auf- / Zuklappen", "Oben ausrichten", "Links ausrichten", "Rechts ausrichten",
+        // Zoom (63..66)
+        "Vergrößern", "Verkleinern", "Zoom zurücksetzen",
     ],
     shortcut_groups: [
         "Allgemein",
@@ -827,6 +829,7 @@ pub const DE: Strings = Strings {
     project_icons: "Projektsymbole",
     project_icon_styles: ["Fortschrittsringe", "Ordner und Listen"],
     motion_title: "Animationen",
+    interface_scale: "Oberflächenskalierung",
     motion_reduced_by_system: "Bewegung vom System reduziert",
     motion_milestones: ["Erste Aufgabe des Tages","Heute alles erledigt","Gewohnheit geschafft","Sieben Tage in Folge","Tagesziel für Fokuszeit erreicht","Alle Monatsaufgaben erledigt"],
     task_saved: "Änderungen gespeichert",

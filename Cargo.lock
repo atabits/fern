@@ -1879,6 +1879,7 @@ dependencies = [
  "serde_json",
  "settings_ui",
  "sha2 0.10.9",
+ "smallvec",
  "sticky_ui",
  "task_ui",
  "theme",

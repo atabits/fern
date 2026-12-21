@@ -392,6 +392,8 @@ pub static EN: Strings = Strings {
         "Resume / Pause", "Start / End",
         // Sticky Note (57..63)
         "Pin", "Color", "Expand / Collapse", "Align to top", "Align to left", "Align to right",
+        // Zoom (63..66)
+        "Zoom in", "Zoom out", "Reset zoom",
     ],
     shortcut_groups: [
         "General",
@@ -827,6 +829,7 @@ pub static EN: Strings = Strings {
     project_icons: "Project icons",
     project_icon_styles: ["Progress rings", "Folders and lists"],
     motion_title: "Motion",
+    interface_scale: "Interface scale",
     motion_reduced_by_system: "Motion reduced by system settings",
     motion_milestones: ["First task of the day","All done for today","Habit completed","Seven days in a row","Daily focus goal reached","Month completed"],
     task_saved: "Changes saved",

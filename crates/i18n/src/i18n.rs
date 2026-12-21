@@ -556,7 +556,7 @@ pub struct Strings {
     pub reload_keymap: &'static str,
     pub keymap_errors: &'static str,
     /// Labels of `keymap::SHORTCUT_SPECS`, in order.
-    pub shortcut_labels: [&'static str; 63],
+    pub shortcut_labels: [&'static str; 66],
     /// Section titles in Settings → Shortcuts: General, Global, New Task, Quick Add, Edit Task,
     /// Navigation, Switch Views, Focus, Sticky Note.
     pub shortcut_groups: [&'static str; 9],
@@ -990,6 +990,7 @@ pub struct Strings {
     /// Progress rings, folders and lists.
     pub project_icon_styles: [&'static str; 2],
     pub motion_title: &'static str,
+    pub interface_scale: &'static str,
     pub motion_reduced_by_system: &'static str,
     pub motion_milestones: [&'static str; 6],
     pub task_saved: &'static str,

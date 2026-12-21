@@ -8,6 +8,22 @@ use crate::{
     task_rows::{self, DeadlineTone},
 };
 
+/// Occupy no space on unprioritized rows. Names are localized for assistive technology.
+pub fn priority_mark(task: &Task, strings: &Strings, color: Option<Hsla>) -> Option<Stateful<Div>> {
+    color.map(|color| {
+        let id = task.id;
+        let label = task_rows::priority_label(task.priority, strings);
+        div()
+            .id(SharedString::from(format!("priority-mark-{id}")))
+            .role(gpui::Role::Image)
+            .aria_label(format!("{} · {label}", strings.summary_priority))
+            .debug_selector(move || format!("priority-mark-{id}"))
+            .flex_none()
+            .tooltip(Tooltip::text(label))
+            .child(Icon::new(task_rows::priority_icon(task.priority)).size(IconSize::Small).color(color))
+    })
+}
+
 /// Keep the title and its metadata on one line when they fit. Wrapping the
 /// metadata as a unit lets the title use the whole first line on narrow panes.
 /// The flex basis is a preferred width, so even deeply indented rows can shrink.

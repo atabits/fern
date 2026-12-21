@@ -66,7 +66,7 @@ impl TaskDetail {
                         this.close_popup(cx);
                         this.start_checklist(cx);
                     })))
-                .child(item("sticky-priority", IconName::Flag, strings.summary_priority)
+                .child(item("sticky-priority", task_rows::priority_button_icon(task.priority), strings.summary_priority)
                     .on_click(cx.listener(|this, _, _, cx| this.open_popup(Popup::Priority, cx))))
                 .child(item("sticky-move", IconName::Inbox, strings.move_to)
                     .on_click(cx.listener(|this, _, window, cx| this.open_popup_from_ui(Popup::List, window, cx))))
@@ -532,7 +532,7 @@ impl TaskDetail {
             .children(items.into_iter().map(|(priority, id, label)| {
                 let color = task_rows::priority_color(priority, &theme).unwrap_or(theme.colors().checkbox_border);
                 ListItem::new(id)
-                    .start_slot(Icon::new(IconName::Flag).size(IconSize::Large).color(color))
+                    .start_slot(Icon::new(task_rows::priority_icon(priority)).size(IconSize::Large).color(color))
                     .child(Label::new(label))
                     .when(priority == current, |item| item.end_slot(check_mark()))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_priority(priority, cx)))

@@ -562,7 +562,8 @@ impl Render for QuickAddWindow {
                         div()
                             .debug_selector(|| "qa-priority".to_owned())
                             .child(
-                                IconButton::new("qa-priority", IconName::Flag)
+                                IconButton::new("qa-priority", task_rows::priority_button_icon(effective_priority))
+                                    .aria_label(priority_tip)
                                     .size(px(24.))
                                     .icon_size(IconSize::Small)
                                     .icon_color(priority_color)

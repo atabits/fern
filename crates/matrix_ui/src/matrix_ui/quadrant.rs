@@ -622,6 +622,7 @@ impl MatrixView {
                 )
             })
             .child(h_flex().flex_none().self_start().h(px(36.)).child(marker))
+            .children(row_layout::priority_mark(task, strings, task_rows::priority_color(task.priority, &theme)))
             .child(
                 h_flex()
                     .flex_1()

@@ -183,13 +183,11 @@ impl MatrixView {
                                         .cursor_pointer()
                                         .when(active, |el| el.bg(theme.colors().element_selected))
                                         .hover(|s| s.bg(theme.colors().element_hover))
+                                        .role(gpui::Role::Button)
+                                        .aria_label(tip)
                                         .tooltip(Tooltip::text(tip))
                                         .child(
-                                            Icon::new(if p == Priority::None {
-                                                IconName::Flag
-                                            } else {
-                                                IconName::FlagFilled
-                                            })
+                                            Icon::new(task_rows::priority_icon(p))
                                             .size(IconSize::Small)
                                             .color(flag_color),
                                         )

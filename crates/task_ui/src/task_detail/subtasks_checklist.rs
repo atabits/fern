@@ -486,6 +486,10 @@ impl TaskDetail {
                         .height(px(30.))
                         .when_some(sticky, |item, t| item.hover_color(t.surface))
                         .start_slot(checkbox)
+                        .children(crate::row_layout::priority_mark(subtask, strings, sticky.map_or_else(
+                            || task_rows::priority_color(subtask.priority, &theme),
+                            |t| t.priority_color(subtask.priority),
+                        )))
                         .child(
                             div()
                                 .flex_1()

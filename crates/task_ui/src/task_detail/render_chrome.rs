@@ -493,27 +493,16 @@ impl TaskDetail {
                             .justify_center()
                             .opacity(0.75)
                             .child(
-                                Icon::new(if kind == Kind::Note {
-                                    IconName::CircleAlert
-                                } else {
-                                    IconName::Flag
-                                })
+                                Icon::new(task_rows::priority_button_icon(task.priority))
                                 .color(priority_color),
                             )
                             .into_any_element()
                     } else {
-                        // A note's priority shows as the original's "!" in a circle.
-                        IconButton::new(
-                            "priority",
-                            if kind == Kind::Note {
-                                IconName::CircleAlert
-                            } else {
-                                IconName::Flag
-                            },
-                        )
+                        IconButton::new("priority", task_rows::priority_button_icon(task.priority))
+                        .aria_label(format!("{} · {}", strings.summary_priority, task_rows::priority_label(task.priority, strings)))
                         .icon_color(priority_color)
                         .when(self.session.popup != Some(Popup::Priority), |b| {
-                            b.tip(strings.summary_priority, TipSide::Below)
+                            b.tip(task_rows::priority_label(task.priority, strings), TipSide::Below)
                         })
                         .on_click(cx.listener(|this, _, _, cx| this.open_popup(Popup::Priority, cx)))
                         .into_any_element()

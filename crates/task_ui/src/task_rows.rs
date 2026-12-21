@@ -495,12 +495,7 @@ pub fn grouped_rows_in_with(
             },
             GroupBy::Priority => {
                 let order = 5 - task.priority as i64;
-                let label = match task.priority {
-                    Priority::High => strings.priority_high,
-                    Priority::Medium => strings.priority_medium,
-                    Priority::Low => strings.priority_low,
-                    Priority::None => strings.priority_none,
-                };
+                let label = priority_label(task.priority, strings);
                 (order, label.to_owned())
             }
             GroupBy::List => match task.list_id.and_then(|id| lists.iter().position(|(l, _)| *l == id)) {
@@ -1036,7 +1031,32 @@ pub fn task_bar_fill(tint: Hsla, closed: bool, modern: bool) -> Hsla {
     })
 }
 
-/// The checkbox and flag tint for a priority; `None` for no priority.
+/// Keep the four choices distinguishable even with a monochrome or custom theme.
+pub fn priority_icon(priority: Priority) -> icons::IconName {
+    use icons::IconName;
+    match priority {
+        Priority::High => IconName::PriorityHigh,
+        Priority::Medium => IconName::PriorityMedium,
+        Priority::Low => IconName::PriorityLow,
+        Priority::None => IconName::Minus,
+    }
+}
+
+/// Keep a recognizable entry point when no priority has been assigned.
+pub fn priority_button_icon(priority: Priority) -> icons::IconName {
+    if priority == Priority::None { icons::IconName::Flag } else { priority_icon(priority) }
+}
+
+pub fn priority_label(priority: Priority, strings: &Strings) -> &'static str {
+    match priority {
+        Priority::High => strings.priority_high,
+        Priority::Medium => strings.priority_medium,
+        Priority::Low => strings.priority_low,
+        Priority::None => strings.priority_none,
+    }
+}
+
+/// The checkbox and icon tint for a priority; `None` for no priority.
 pub fn priority_color(priority: Priority, theme: &Theme) -> Option<Hsla> {
     match priority {
         Priority::High => Some(theme.status().error),

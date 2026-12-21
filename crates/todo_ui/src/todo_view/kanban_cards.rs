@@ -253,6 +253,9 @@ impl TodoView {
                     )
                 }
             })
+            .when_some(task_ui::row_layout::priority_mark(task, strings, task_rows::priority_color(task.priority, &theme)), |el, mark| {
+                el.child(div().pt(px(3.)).flex_none().child(mark))
+            })
             .child(if let Some(input) = title_input {
                 div()
                     .id(SharedString::from(format!("card-title-edit-{id}")))

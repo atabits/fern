@@ -1046,3 +1046,16 @@ fn plan_task_drop_forbids_nesting_open_task_under_completed_subtask() {
     assert_eq!(reorder_done.target_level, 1);
     assert_eq!(reorder_done.new_parent, Some(parent.id));
 }
+
+#[test]
+fn priorities_have_distinct_shapes_without_color() {
+    use icons::IconName;
+    let levels = [Priority::None, Priority::Low, Priority::Medium, Priority::High];
+    assert_eq!(levels.map(priority_icon), [
+        IconName::Minus, IconName::PriorityLow, IconName::PriorityMedium, IconName::PriorityHigh,
+    ]);
+    assert_eq!(priority_button_icon(Priority::None), IconName::Flag);
+    for p in &levels[1..] {
+        assert_eq!(priority_button_icon(*p), priority_icon(*p));
+    }
+}

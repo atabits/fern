@@ -543,7 +543,7 @@ impl TodoView {
                                             h_flex()
                                                 .gap_1p5()
                                                 .child(
-                                                    Icon::new(IconName::Flag)
+                                                    Icon::new(task_rows::priority_icon(priority))
                                                         .size(IconSize::XSmall)
                                                         .color(color.map_or(Color::Muted, Color::Custom)),
                                                 )

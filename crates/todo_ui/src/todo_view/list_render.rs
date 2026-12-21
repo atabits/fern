@@ -1447,6 +1447,7 @@ impl TodoView {
                                 .color(Color::Muted),
                         )
                     })
+                    .children(row_layout::priority_mark(task, strings, task_rows::priority_color(task.priority, &theme)))
                     .when(task.pinned_at.is_some() && !closed_view, |el| {
                         el.child(ui::motion::Pin { size: IconSize::XSmall, color: Color::Accent })
                     })

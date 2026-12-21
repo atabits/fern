@@ -793,7 +793,8 @@ impl TodoView {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(date_button)
                     .child(
-                        IconButton::new("add-priority", IconName::Flag)
+                        IconButton::new("add-priority", task_rows::priority_button_icon(self.quick_add.draft.priority.unwrap_or_default()))
+                            .aria_label(task_rows::priority_label(self.quick_add.draft.priority.unwrap_or_default(), strings))
                             .size(px(24.))
                             .icon_size(IconSize::Small)
                             .icon_color(priority_color)
@@ -867,7 +868,10 @@ impl TodoView {
                 .cursor_pointer()
                 .when(selected, |el| el.bg(theme.colors().element_selected))
                 .hover(|s| s.bg(theme.colors().element_hover))
-                .child(Icon::new(if priority == Priority::None { IconName::Flag } else { IconName::FlagFilled }).color(Color::Custom(color)))
+                .role(gpui::Role::Button)
+                .aria_label(task_rows::priority_label(priority, strings))
+                .tooltip(Tooltip::text(task_rows::priority_label(priority, strings)))
+                .child(Icon::new(task_rows::priority_icon(priority)).color(Color::Custom(color)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.quick_add.draft.priority = if selected { None } else { Some(priority) };
                     cx.notify();

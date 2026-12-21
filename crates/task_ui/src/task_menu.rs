@@ -260,7 +260,9 @@ pub fn render<V: TagMenuHost>(
         ]
         .map(|(priority, tip)| {
             let color = task_rows::priority_color(priority, &theme).map_or(Color::Muted, Color::Custom);
-            icon_button(SharedString::from(format!("task-menu-priority-{}", priority.to_i64())), IconName::Flag, color, task.priority == priority)
+            icon_button(SharedString::from(format!("task-menu-priority-{}", priority.to_i64())), task_rows::priority_icon(priority), color, task.priority == priority)
+                .role(gpui::Role::Button)
+                .aria_label(tip)
                 .tooltip(ui::Tooltip::text(tip))
                 .on_click(on_click(&act, MenuAction::Priority(priority), cx))
         }),

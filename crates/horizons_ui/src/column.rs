@@ -929,6 +929,7 @@ impl HorizonsView {
                 .w_full()
                 .items_start()
                 .gap(px(4.))
+                .children(task_ui::row_layout::priority_mark(task, strings, tint))
                 .child(
                     div()
                         .flex_1()

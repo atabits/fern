@@ -26,6 +26,7 @@ pub struct IconButton {
     disabled: bool,
     hover_color: Option<gpui::Hsla>,
     on_click: Option<ClickHandler>,
+    aria_label: Option<gpui::SharedString>,
     tooltip: Option<TooltipBuilder>,
     tip: Option<(gpui::SharedString, crate::TipSide)>,
 }
@@ -45,9 +46,15 @@ impl IconButton {
             disabled: false,
             hover_color: None,
             on_click: None,
+            aria_label: None,
             tooltip: None,
             tip: None,
         }
+    }
+
+    pub fn aria_label(mut self, label: impl Into<gpui::SharedString>) -> Self {
+        self.aria_label = Some(label.into());
+        self
     }
 
     pub fn spinning(mut self, active: bool) -> Self {
@@ -151,6 +158,7 @@ impl RenderOnce for IconButton {
             .when_some(hover_group.clone(), |icon, (group, color)| icon.group_hover_color(group, color));
         let button = div()
             .id(self.id)
+            .when_some(self.aria_label, |el, label| el.role(gpui::Role::Button).aria_label(label))
             .when_some(hover_group, |el, (group, _)| el.group(group))
             .flex_none()
             .size(self.size)

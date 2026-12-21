@@ -5890,3 +5890,36 @@ fn subtask_progress_matches_across_views_and_completed_visibility(cx: &mut TestA
         assert!(card.debug_bounds(format!("detail-progress-{done}-2").leak()).is_some());
     }
 }
+
+#[gpui::test]
+fn priorities_keep_their_shape_in_the_list_and_board(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let priorities = [Priority::High, Priority::Medium, Priority::Low, Priority::None];
+    let rows = priorities.map(|priority| {
+        let task = store.add_task("A task with a priority").unwrap();
+        store.set_priority(task.id, priority).unwrap();
+        (format!("priority-mark-{}", task.id).leak() as &'static str, priority)
+    });
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::De));
+        cx.set_reduce_motion(true);
+    });
+    let (view, window) = cx.add_window_view(|window, cx| {
+        let mut v = TodoView::new(store, window, cx);
+        v.set_view(View::Inbox, cx);
+        v
+    });
+    window.simulate_resize(gpui::size(px(980.), px(720.)));
+    for board in [false, true] {
+        window.update(|_, cx| view.update(cx, |v, cx| v.set_layout(board, false, cx)));
+        window.run_until_parked();
+        for (selector, p) in rows {
+            let mark = window.debug_bounds(selector);
+            assert_eq!(mark.is_some(), p != Priority::None, "board={board}, priority={p:?}");
+            if let Some(bounds) = mark {
+                assert!(bounds.size.width >= px(12.) && bounds.size.height >= px(12.));
+            }
+        }
+    }
+}

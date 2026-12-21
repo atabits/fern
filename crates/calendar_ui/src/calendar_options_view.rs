@@ -323,7 +323,7 @@ impl CalendarOptionsDialog {
                     ColorBy::Priority => [Priority::High, Priority::Medium, Priority::Low, Priority::None]
                         .into_iter()
                         .zip([strings.priority_high, strings.priority_medium, strings.priority_low, strings.priority_none])
-                        .map(|(p, label)| row(IconName::Flag, label.into(), task_rows::priority_color(p, &theme).unwrap_or(accent)).into_any_element())
+                        .map(|(p, label)| row(task_rows::priority_icon(p), label.into(), task_rows::priority_color(p, &theme).unwrap_or(accent)).into_any_element())
                         .collect(),
                 };
                 (strings.color_by_options.to_vec(), index, Some(strings.color_by_hints[index]), rows)

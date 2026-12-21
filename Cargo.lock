@@ -6001,6 +6001,7 @@ dependencies = [
  "fern_i18n",
  "gpui",
  "icons",
+ "image",
  "rusqlite",
  "tempfile",
  "theme",

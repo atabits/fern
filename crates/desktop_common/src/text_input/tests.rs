@@ -975,3 +975,15 @@ fn paste_emits_image_and_files_when_opted_in(cx: &mut TestAppContext) {
         assert_eq!(host.read(cx).images.len(), 1);
     });
 }
+
+#[test]
+fn clipboard_prefers_png_to_a_second_copy_as_a_bitmap() {
+    let png = gpui::Image::from_bytes(gpui::ImageFormat::Png, vec![1, 2, 3]);
+    let item = ClipboardItem {
+        entries: vec![
+            ClipboardEntry::Image(gpui::Image::from_bytes(gpui::ImageFormat::Bmp, vec![4, 5])),
+            ClipboardEntry::Image(png.clone()),
+        ],
+    };
+    assert!(matches!(clipboard_paste_payload(&item, true), Some(PastePayload::Image(image)) if image == png));
+}

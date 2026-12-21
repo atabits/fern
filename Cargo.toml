@@ -86,6 +86,7 @@ futures = "0.3"
 getrandom = { version = "0.2", features = ["js"] }
 hex = "0.4"
 hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["bmp", "png"] }
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 notify-rust = "4"
 objc2 = "0.6"

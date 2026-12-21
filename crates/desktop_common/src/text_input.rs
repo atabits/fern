@@ -116,10 +116,18 @@ fn clipboard_paste_payload(item: &ClipboardItem, intercept_image_paste: bool) ->
     if !string_text.is_empty() {
         return Some(PastePayload::Text(string_text));
     }
-    for entry in item.entries() {
-        if let ClipboardEntry::Image(image) = entry {
-            return Some(PastePayload::Image(image.clone()));
-        }
+    // Clipboard providers can offer both the bitmap and the original PNG.
+    let mut images = item.entries().iter().filter_map(|entry| match entry {
+        ClipboardEntry::Image(image) => Some(image),
+        _ => None,
+    });
+    if let Some(first) = images.next() {
+        let image = if first.format() == gpui::ImageFormat::Bmp {
+            images.find(|image| image.format() == gpui::ImageFormat::Png).unwrap_or(first)
+        } else {
+            first
+        };
+        return Some(PastePayload::Image(image.clone()));
     }
     for entry in item.entries() {
         if let ClipboardEntry::ExternalPaths(paths) = entry

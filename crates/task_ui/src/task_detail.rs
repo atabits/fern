@@ -23,6 +23,7 @@ use crate::i18n::{self, CurrentLocale, Strings};
 use crate::markdown_toolbar::ToolbarAction;
 use crate::text_input::{Cancelled, Changed, FilesPasted, ImagePasted, Mode, Submitted, TextInput};
 
+mod clipboard_image;
 mod comments_attachments;
 mod draft;
 mod due_popup;
@@ -850,7 +851,6 @@ impl TaskDetail {
         };
         let ext = pasted_image_extension(image.format());
         let file_name = format!("pasted-image-{}.{ext}", Local::now().format("%Y%m%d-%H%M%S"));
-        let bytes = image.bytes().to_vec();
         let staging_dir = dir.clone();
         let is_draft = if self.task_id() == Some(task)
             && let Some(draft) = self.session.draft.as_mut()
@@ -862,6 +862,7 @@ impl TaskDetail {
         };
         let bg_name = file_name.clone();
         let prepared_task = cx.background_spawn(async move {
+            let bytes = clipboard_image::storage_bytes(image)?;
             PreparedAttachment::from_bytes(task, &bg_name, &bytes, &staging_dir)
         });
         let entity = cx.weak_entity();
@@ -1435,12 +1436,11 @@ fn format_size(bytes: u64) -> String {
 
 fn pasted_image_extension(format: gpui::ImageFormat) -> &'static str {
     match format {
-        gpui::ImageFormat::Png => "png",
+        gpui::ImageFormat::Png | gpui::ImageFormat::Bmp => "png",
         gpui::ImageFormat::Jpeg => "jpg",
         gpui::ImageFormat::Webp => "webp",
         gpui::ImageFormat::Gif => "gif",
         gpui::ImageFormat::Svg => "svg",
-        gpui::ImageFormat::Bmp => "bmp",
         gpui::ImageFormat::Tiff => "tiff",
         gpui::ImageFormat::Ico => "ico",
         gpui::ImageFormat::Pnm => "pnm",

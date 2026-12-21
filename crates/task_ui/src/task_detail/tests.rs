@@ -1524,5 +1524,27 @@ fn pasting_clipboard_image_into_notes_attaches_and_inserts_markdown(cx: &mut Tes
         assert_eq!(view.read(cx).title.read(cx).text(), "Paste image task");
     });
 
+    // Windows hands us a BMP for CF_DIB. Paste through the editor action, then
+    // verify the actual synced metadata and file, not just the suggested extension.
+    let mut bmp = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(64, 32).write_to(&mut bmp, image::ImageFormat::Bmp).unwrap();
+    let bitmap = gpui::Image::from_bytes(gpui::ImageFormat::Bmp, bmp.into_inner());
+    cx.update(|window, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_image(&bitmap));
+        window.focus(&view.read(cx).notes.focus_handle(cx), cx);
+    });
+    cx.dispatch_action(desktop_common::text_input::Paste);
+    cx.run_until_parked();
+    let files = store.attachments(task.id).unwrap();
+    assert_eq!(files.len(), 3);
+    let pasted = files.last().unwrap();
+    assert!(pasted.name.ends_with(".png"));
+    let data = std::fs::read(pasted.path(&attachments_dir)).unwrap();
+    assert_eq!(image::guess_format(&data).unwrap(), image::ImageFormat::Png);
+    assert_eq!(pasted.size, data.len() as u64);
+    cx.update(|_, cx| {
+        assert!(view.read(cx).notes.read(cx).text().contains(&pasted.storage_name()));
+    });
+
     let _ = std::fs::remove_dir_all(&dir);
 }

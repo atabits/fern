@@ -6217,6 +6217,7 @@ dependencies = [
  "fern_i18n",
  "gpui",
  "rusqlite",
+ "serde_json",
  "summary_ui",
  "task_ui",
  "tempfile",

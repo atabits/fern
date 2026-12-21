@@ -728,8 +728,9 @@ impl TodoView {
         })();
         if self.check(result).is_some()
             && let Some(parent_id) = plan.expand_parent
+            && self.kanban.folded_tasks.contains(&parent_id)
         {
-            self.collapsed_tasks.remove(&parent_id);
+            self.kanban.revealed.insert(parent_id);
         }
         self.reload(cx);
     }

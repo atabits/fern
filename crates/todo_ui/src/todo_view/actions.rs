@@ -357,7 +357,7 @@ impl TodoView {
         self.overlays.postpone_menu = false;
         self.kanban.column_menu = None;
         self.kanban.column_add = None;
-        self.kanban.folded_sub.clear();
+        self.kanban.folds_view = None;
         self.new_section = None;
         self.new_section_index = None;
         self.section_rename = None;
@@ -682,11 +682,36 @@ impl TodoView {
         }
     }
 
+    pub(super) fn task_is_folded(&self, id: Id) -> bool {
+        if self.uses_board_layout() && self.kanban.enabled {
+            self.kanban.folded_tasks.contains(&id) && !self.kanban.revealed.contains(&id)
+        } else {
+            self.collapsed_tasks.contains(&id)
+        }
+    }
+
+    fn set_tasks_folded(&mut self, ids: impl IntoIterator<Item = Id>, folded: bool) {
+        let board = self.uses_board_layout() && self.kanban.enabled;
+        let set = if board { &mut self.kanban.folded_tasks } else { &mut self.collapsed_tasks };
+        for id in ids {
+            if board {
+                self.kanban.revealed.remove(&id);
+            }
+            if folded {
+                set.insert(id);
+            } else {
+                set.remove(&id);
+            }
+        }
+        if board {
+            self.persist_board_folds();
+        }
+    }
+
     pub(super) fn toggle_task_collapsed(&mut self, id: Id, cx: &mut Context<Self>) {
         self.update_group_visibility(cx, |this| {
-            if !this.collapsed_tasks.remove(&id) {
-                this.collapsed_tasks.insert(id);
-            }
+            let collapse = !this.task_is_folded(id);
+            this.set_tasks_folded([id], collapse);
         });
     }
 
@@ -1029,16 +1054,8 @@ impl TodoView {
         if parents.is_empty() {
             return;
         }
-        let any_expanded = parents.iter().any(|id| !self.collapsed_tasks.contains(id));
-        self.update_group_visibility(cx, |this| {
-            if any_expanded {
-                this.collapsed_tasks.extend(parents);
-            } else {
-                for id in parents {
-                    this.collapsed_tasks.remove(&id);
-                }
-            }
-        });
+        let any_expanded = parents.iter().any(|id| !self.task_is_folded(*id));
+        self.update_group_visibility(cx, |this| this.set_tasks_folded(parents, any_expanded));
     }
 
     pub(super) fn supports_board_layouts(&self) -> bool {

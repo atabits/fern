@@ -1641,6 +1641,75 @@ fn nested_tasks_drag_unnest_unlink_and_toggle_all(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn kanban_folds_survive_reopen_without_leaking_to_lists_boards_or_sync(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("folds.db");
+    let store = Rc::new(Store::open(&path).unwrap());
+    let list = store.create_list("Board").unwrap().id;
+    let parent = store.add_task("Parent").unwrap().id;
+    store.set_list(parent, Some(list)).unwrap();
+    let child = store.add_subtask(parent, "Child").unwrap().id;
+    let other = store.add_task("Other").unwrap().id;
+    store.set_list(other, Some(list)).unwrap();
+    let sibling = store.add_subtask(other, "Visible").unwrap().id;
+    let (_, cursor) = store.changes_since(0).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        cx.set_reduce_motion(true);
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, window) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.set_view(View::List(list), cx);
+        view.set_layout(true, false, cx);
+        view
+    });
+    window.simulate_resize(gpui::size(px(1240.), px(860.)));
+    window.run_until_parked();
+    let chevron = window.debug_bounds(format!("card-fold-{parent}").leak()).unwrap();
+    window.simulate_click(chevron.center(), Modifiers::default());
+    window.run_until_parked();
+    window.update(|_, cx| view.update(cx, |v, cx| {
+        assert!(!v.visible_task_ids(i18n::t(cx), cx).contains(&child));
+        assert!(v.visible_task_ids(i18n::t(cx), cx).contains(&sibling));
+        v.toggle_kanban_subsection("sec:none:completed", cx);
+        v.set_layout(false, false, cx);
+        assert!(!v.task_is_folded(parent));
+        v.set_view(View::All, cx);
+        v.set_layout(true, false, cx);
+        assert!(!v.task_is_folded(parent));
+        assert!(v.kanban.folded_sub.is_empty());
+        v.set_view(View::List(list), cx);
+        v.set_layout(true, false, cx);
+        assert!(v.task_is_folded(parent));
+        // An automatic reveal during drag must not be persisted on the next manual fold.
+        v.kanban.revealed.insert(parent);
+        v.toggle_task_collapsed(other, cx);
+        v.toggle_task_collapsed(other, cx);
+        assert!(!v.task_is_folded(parent));
+    }));
+    let reopened = Rc::new(Store::open(&path).unwrap());
+    let (fresh, window) = cx.add_window_view(|window, cx| {
+        let mut v = TodoView::new(reopened.clone(), window, cx);
+        v.set_view(View::List(list), cx);
+        v
+    });
+    window.update(|_, cx| fresh.update(cx, |v, cx| {
+        assert!(v.task_is_folded(parent));
+        assert!(!v.task_is_folded(other));
+        assert!(v.kanban.folded_sub.contains("sec:none:completed"));
+        v.toggle_all_subtasks_now(cx);
+        assert!(v.task_is_folded(parent) && v.task_is_folded(other));
+        v.toggle_all_subtasks_now(cx);
+        assert!(!v.task_is_folded(parent) && !v.task_is_folded(other));
+        v.toggle_kanban_subsection("sec:none:completed", cx);
+        assert!(reopened.setting(&format!("kanban:folds:list:{list}")).unwrap().is_none());
+    }));
+    assert!(reopened.changes_since(cursor).unwrap().0.is_empty());
+}
+
+#[gpui::test]
 fn kanban_nested_tasks_drag_nest_outdent_reorder_and_cross_column(cx: &mut TestAppContext) {
     use gpui::{Modifiers, point, size};
 
@@ -1702,16 +1771,14 @@ fn kanban_nested_tasks_drag_nest_outdent_reorder_and_cross_column(cx: &mut TestA
     // 2. Per-level collapse: collapsing Child hides Sibling while keeping Child visible.
     cx.update(|_, cx| {
         view.update(cx, |v, cx| {
-            v.collapsed_tasks.insert(child.id);
-            cx.notify();
+            v.toggle_task_collapsed(child.id, cx);
         });
     });
     cx.run_until_parked();
     assert_eq!(visible_ids(cx), vec![parent.id, child.id, other.id], "collapsing depth-1 parent hides depth-2 child");
     cx.update(|_, cx| {
         view.update(cx, |v, cx| {
-            v.collapsed_tasks.remove(&child.id);
-            cx.notify();
+            v.toggle_task_collapsed(child.id, cx);
         });
     });
     cx.run_until_parked();
@@ -5803,9 +5870,7 @@ fn subtask_progress_matches_across_views_and_completed_visibility(cx: &mut TestA
                 if v.view_flag("show_completed", true) != show_completed {
                     v.toggle_view_flag("show_completed", true, cx);
                 }
-                v.collapsed_tasks.insert(root);
-                v.invalidate_rows();
-                cx.notify();
+                v.toggle_task_collapsed(root, cx);
             }));
             window.run_until_parked();
             let layout = if board { "kanban" } else { "list" };

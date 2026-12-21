@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use super::*;
 use crate::resize::{self, DraggedEdge, Panel};
 
-pub(super) const VIEW_SETTING_NAMES: [&str; 9] = [
+pub(super) const VIEW_SETTING_NAMES: [&str; 10] = [
     "show_details",
     "kanban",
     "timeline",
@@ -11,6 +11,7 @@ pub(super) const VIEW_SETTING_NAMES: [&str; 9] = [
     "show_completed",
     "descending",
     "kanban:hide_new_section",
+    "kanban:folds",
     "group",
     "sort",
 ];
@@ -38,6 +39,18 @@ impl TodoView {
         self.hide_new_section = Self::view_flag_from(settings, "kanban:hide_new_section", &key, false);
 
         let get = |what: &str| settings.get(&format!("{what}:{key}")).map(String::as_str).unwrap_or("");
+        // A background snapshot taken before a click must not undo a newer local choice.
+        if self.kanban.enabled && self.uses_board_layout() {
+            if self.kanban.folds_view.as_ref() != Some(&key) {
+                let (tasks, groups) = serde_json::from_str(get("kanban:folds")).unwrap_or_default();
+                self.kanban.folded_tasks = tasks;
+                self.kanban.folded_sub = groups;
+                self.kanban.revealed.clear();
+                self.kanban.folds_view = Some(key.clone());
+            }
+        } else {
+            self.kanban.folds_view = None;
+        }
         // A tag's view is grouped by list until chosen otherwise, as the original's.
         let group = match get("group") {
             g if g.is_empty() && matches!(self.view, View::Tag(_)) => GroupBy::List,

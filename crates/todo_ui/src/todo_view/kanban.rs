@@ -702,10 +702,23 @@ impl TodoView {
         self.start_rename_section(section, window, cx);
     }
 
+    pub(super) fn persist_board_folds(&mut self) {
+        let key = format!("kanban:folds:{}", self.view_key());
+        let result = if self.kanban.folded_tasks.is_empty() && self.kanban.folded_sub.is_empty() {
+            self.store.delete_setting(&key)
+        } else {
+            serde_json::to_string(&(&self.kanban.folded_tasks, &self.kanban.folded_sub))
+                .map_err(anyhow::Error::from)
+                .and_then(|value| self.store.set_setting(&key, &value))
+        };
+        self.check(result);
+    }
+
     pub(super) fn toggle_kanban_subsection(&mut self, key: &str, cx: &mut Context<Self>) {
         if !self.kanban.folded_sub.remove(key) {
             self.kanban.folded_sub.insert(key.to_owned());
         }
+        self.persist_board_folds();
         cx.notify();
     }
 

@@ -1622,7 +1622,7 @@ impl TodoView {
                         if parents.is_empty() {
                             return el;
                         }
-                        let any_expanded = parents.iter().any(|id| !self.collapsed_tasks.contains(id));
+                        let any_expanded = parents.iter().any(|id| !self.task_is_folded(*id));
                         el.child(
                             ListItem::new("toggle-all-subtasks")
                                 .start_slot(Icon::new(IconName::ChevronsUpDown).color(Color::Icon))

@@ -28,9 +28,9 @@ impl TodoView {
             card_tasks.push(root.clone());
             card_tasks.extend(subs.iter().cloned());
             let tree = fern_core::TaskTree::build(&card_tasks);
-            for (task, depth) in tree.flatten_with_depth(|id| !self.collapsed_tasks.contains(&id)) {
+            for (task, depth) in tree.flatten_with_depth(|id| !self.task_is_folded(id)) {
                 let has_children = tree.has_children(task.id);
-                let collapsed = has_children && self.collapsed_tasks.contains(&task.id);
+                let collapsed = has_children && self.task_is_folded(task.id);
                 out.push(KanbanVisibleRow {
                     task: task.clone(),
                     depth,
@@ -196,6 +196,7 @@ impl TodoView {
                 el.child(
                     div()
                         .id(SharedString::from(format!("card-fold-{id}")))
+                        .debug_selector(move || format!("card-fold-{id}"))
                         .absolute()
                         .left(px(1. + indent_px))
                         .top(if depth == 0 { px(11.) } else { px(9.) })
@@ -210,11 +211,7 @@ impl TodoView {
                                 return;
                             }
                             cx.stop_propagation();
-                            if !this.collapsed_tasks.remove(&id) {
-                                this.collapsed_tasks.insert(id);
-                            }
-                            this.invalidate_rows();
-                            cx.notify();
+                            this.toggle_task_collapsed(id, cx);
                         })),
                 )
             })

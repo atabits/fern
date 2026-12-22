@@ -80,7 +80,7 @@ jobs:
           retention-days: 7
 
   native-ui:
-    if: "!contains(github.event.head_commit.message, '[compat only]')"
+    if: "!contains(github.event.head_commit.message, '[checks only]')"
     name: Launch isolated preview and inspect native windows
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -134,6 +134,7 @@ jobs:
           -p theme -p things_ui -p todo_ui -p ui
 
   compatibility:
+    if: "!contains(github.event.head_commit.message, '[checks only]') || contains(github.event.head_commit.message, '[compat only]')"
     name: Round-trip v0.4.3 and project tabs on separate SQLite profiles
     runs-on: ubuntu-24.04
     timeout-minutes: 20

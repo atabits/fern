@@ -38,6 +38,7 @@ pub(super) struct ProjectNav {
     input: Entity<TextInput>,
     open: bool,
     return_focus: Option<FocusHandle>,
+    tab_focus: FocusHandle,
     entries: Vec<Entry>,
     selected: usize,
     scroll: ListState,
@@ -85,6 +86,7 @@ impl TodoView {
             input,
             open: false,
             return_focus: None,
+            tab_focus: cx.focus_handle().tab_stop(true),
             entries: Vec::new(),
             selected: 0,
             scroll: ListState::new(0, gpui::ListAlignment::Top, px(100.)),
@@ -261,6 +263,35 @@ impl TodoView {
         cx.notify();
     }
 
+    /// Use one tab stop for the strip. Only a focused tab takes arrow keys, so ordinary
+    /// list and editor navigation (including modified shortcuts) keeps working.
+    fn project_tab_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.modifiers != gpui::Modifiers::default() {
+            return;
+        }
+        let View::List(current) = self.view else { return };
+        match event.keystroke.key.as_str() {
+            "left" | "right" => {
+                let pins = &self.projects.pins;
+                if pins.is_empty() {
+                    return;
+                }
+                let index = pins.iter().position(|&id| id == current);
+                let next = if event.keystroke.key == "left" {
+                    (index.unwrap_or(0) + pins.len() - 1) % pins.len()
+                } else {
+                    index.map_or(0, |ix| (ix + 1) % pins.len())
+                };
+                self.open_project_tab(pins[next], window, cx);
+                window.focus(&self.projects.tab_focus, cx);
+            }
+            "enter" | "space" | "down" => self.show_project_menu(window, cx),
+            "escape" => window.focus(&self.list_focus, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
     fn project_menu_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.projects.entries.len();
         if count == 0 {
@@ -327,7 +358,7 @@ impl TodoView {
                         h_flex()
                             .id(SharedString::from(format!("project-choice-{id}")))
                             .debug_selector(move || format!("project-choice-{id}"))
-                            .role(gpui::Role::Button).aria_label(entry.label.clone())
+                            .role(gpui::Role::Button).aria_label(entry.label.clone()).aria_selected(current)
                             .flex_1().min_w_0().h_full().pl_2().gap_2().cursor_pointer()
                             .tooltip(Tooltip::text(entry.label.clone()))
                             .on_click(cx.listener(move |this, _, window, cx| this.open_project_tab(id, window, cx)))
@@ -389,8 +420,17 @@ impl TodoView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                this.close_project_menu(window, cx);
+            // Let a click on the trigger toggle the existing popover before dismissing it.
+            // Closing it on left mouse-down would reopen it on that same click.
+            .on_mouse_down_out(cx.listener(|this, event, window, cx| {
+                if event.button != MouseButton::Left {
+                    this.close_project_menu(window, cx);
+                }
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|_, _, window, cx| {
+                cx.defer_in(window, |this, window, cx| {
+                    this.close_project_menu(window, cx);
+                });
             }))
             .capture_key_down(cx.listener(Self::project_menu_keys))
             .child(
@@ -470,6 +510,12 @@ impl TodoView {
                 .id(SharedString::from(format!("project-tab-{id}")))
                 .debug_selector(move || format!("project-tab-{id}"))
                 .role(gpui::Role::Button).aria_label(hint.clone())
+                .aria_selected(selected)
+                .when(selected, |el| el
+                    .track_focus(&self.projects.tab_focus)
+                    .aria_expanded(self.projects.open)
+                    .focus_visible(|style| style.bg(colors.element_selected))
+                    .on_key_down(cx.listener(Self::project_tab_keys)))
                 .min_w_0().max_w_full().flex_shrink(1.).gap(px(6.))
                 .cursor_pointer()
                 .when(compact, |el| el
@@ -509,7 +555,7 @@ impl TodoView {
             .when(compact, |el| el.child(
                 h_flex().id("project-tabs-more")
                     .debug_selector(|| "project-tabs-more".to_owned())
-                    .role(gpui::Role::Button).aria_label(strings.all_lists)
+                    .role(gpui::Role::Button).aria_label(strings.all_lists).aria_expanded(self.projects.open)
                     .flex_none().min_w(px(28.)).h(px(28.)).px_1().justify_center()
                     .rounded(px(5.)).cursor_pointer()
                     .hover(|s| s.bg(colors.ghost_element_hover))
@@ -556,5 +602,82 @@ mod tests {
         assert_eq!(visible_tabs(&pins, other, 280.), (vec![pins[0], other], 3));
         assert_eq!(visible_tabs(&pins, other, 72.), (vec![other], 4));
         assert_eq!(visible_tabs(&[], other, 72.), (vec![other], 0));
+    }
+
+    #[gpui::test]
+    fn project_tabs_keyboard_toggle_and_live_refresh(cx: &mut gpui::TestAppContext) {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let first = store.create_list("Work").unwrap().id;
+        let second = store.create_list("Home").unwrap().id;
+        let third = store.create_list("Travel").unwrap().id;
+        let mut tabs = ProjectTabs::load(&store).unwrap();
+        tabs.toggle_pin(&store, first).unwrap();
+        tabs.toggle_pin(&store, second).unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+            cx.set_reduce_motion(true);
+            crate::keymap::load_default(&assets::Assets, cx).unwrap();
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut v = TodoView::new(store.clone(), window, cx);
+            v.toggle_lists(cx);
+            v.select_view(View::List(first), window, cx);
+            window.focus(&v.projects.tab_focus, cx);
+            v
+        });
+        cx.simulate_resize(gpui::size(px(1180.), px(740.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert_eq!(view.read(cx).view, View::List(second));
+            assert!(view.read(cx).projects.tab_focus.is_focused(window));
+        });
+        cx.simulate_keystrokes("left enter");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("project-switcher").is_some());
+        cx.simulate_input("trav");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).view, View::List(first));
+            assert_eq!(view.read(cx).projects.pins, [first, second, third]);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let trigger = cx.debug_bounds("project-tabs-more").unwrap().center();
+        for open in [true, false, true] {
+            cx.simulate_click(trigger, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("project-switcher").is_some(), open, "the trigger toggles once per click");
+        }
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).projects.selected_id(), Some(second)));
+        store.rename_list(second, "Personal").unwrap();
+        store.set_list_archived(third, true).unwrap();
+        cx.update(|_, cx| view.update(cx, |v, cx| v.reload_inner(false, false, cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let nav = &view.read(cx).projects;
+            assert_eq!(nav.selected_id(), Some(second));
+            assert_eq!(nav.entries[nav.selected].label, "Personal");
+            assert_eq!(nav.pins, [first, second]);
+        });
+        assert!(cx.debug_bounds(format!("project-tab-{third}").leak()).is_none());
+        let toggle = cx.debug_bounds("todo-header-toggle-sidebar").unwrap().center();
+        cx.simulate_click(toggle, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("project-switcher").is_none());
+        store.set_list_archived(third, false).unwrap();
+        store.delete_list(first).unwrap();
+        cx.update(|_, cx| view.update(cx, |v, cx| v.reload_inner(false, false, cx)));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).view, View::Inbox);
+            assert_eq!(view.read(cx).projects.pins, [second, third]);
+        });
     }
 }

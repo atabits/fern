@@ -73,6 +73,7 @@ pub(super) struct ProjectNav {
     tabs: Vec<Id>,
     closed: Vec<Id>,
     smart: Vec<Route>,
+    saved_smart: Vec<Route>,
     section: Option<Route>,
     preview_next: Option<Id>,
     notice: Option<(Notice, gpui::Task<()>)>,
@@ -139,7 +140,8 @@ impl TodoView {
             pins: Vec::new(),
             tabs: Vec::new(),
             closed: Vec::new(),
-            smart: Route::load_pins(store),
+            smart: Vec::new(),
+            saved_smart: Route::load_pins(store),
             section: None,
             preview_next: None,
             notice: None,
@@ -694,7 +696,9 @@ impl TodoView {
         let choice = format!("project-choice-{id}");
         let pin = format!("project-pin-{id}");
         let current = Route::current(&self.view) == route;
+        let drafted = route.view().is_some_and(|v| self.has_tab_draft(&v, cx));
         let strings = i18n::t(cx);
+        let hint = if drafted { format!("{} · {}", entry.label, strings.project_tabs_draft) } else { entry.label.clone() };
         let pinned = self.route_pinned(route);
         let label = if pinned { strings.unpin } else { strings.pin };
         let theme = cx.theme().clone();
@@ -723,9 +727,9 @@ impl TodoView {
                         h_flex()
                             .id(SharedString::from(choice.clone()))
                             .debug_selector(move || choice)
-                            .role(gpui::Role::Button).aria_label(entry.label.clone()).aria_selected(current)
+                            .role(gpui::Role::Button).aria_label(hint.clone()).aria_selected(current)
                             .flex_1().min_w_0().h_full().pl_2().gap_2().cursor_pointer()
-                            .tooltip(Tooltip::text(entry.label.clone()))
+                            .tooltip(Tooltip::text(hint))
                             .on_click(cx.listener(move |this, _, window, cx| this.open_from_switcher(route, window, cx)))
                             .child(div().flex_none().child(marker))
                             .child(
@@ -735,6 +739,9 @@ impl TodoView {
                                         .truncate(),
                                 ),
                             )
+                            .when(drafted, |el| el.child(
+                                Icon::new(IconName::Pencil).size(IconSize::XSmall).color(Color::Accent),
+                            ))
                             .when(current, |el| el.child(
                                 Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Accent),
                             ))

@@ -79,36 +79,27 @@ impl TodoView {
 
     pub(super) fn has_tab_draft(&self, view: &View, cx: &App) -> bool {
         let pending = &self.projects.pending;
-        let typed = |input: &Entity<TextInput>| !input.read(cx).text().is_empty();
+        let typed = |input: &Entity<TextInput>| !input.read(cx).text().trim().is_empty();
         let live = self.view == *view && (
             typed(&self.quick_add.input) || self.quick_add.draft != AddDraft::default()
             || self.kanban.column_add.as_ref().is_some_and(|(_, _, input)| typed(input))
             || self.kanban.quick_adds.values().any(|(_, input)| typed(input))
         );
-        live || pending.lists.contains_key(view)
+        live || pending.lists.get(view).is_some_and(|p| !p.text.trim().is_empty() || p.draft != AddDraft::default())
             || pending.columns.get(view).is_some_and(|column| typed(&column.input))
-            || self.projects.drafts.contains_key(view)
+            || self.projects.drafts.get(view).is_some_and(|items| items.values().any(|(_, text)| !text.trim().is_empty()))
     }
 
     /// Only unfinished task inputs count. Pinned tabs, restored scroll positions
     /// and already submitted tasks must never delay a normal exit.
     fn unsent_task_target(&self, cx: &App) -> Option<View> {
         let pending = &self.projects.pending;
-        let typed = |input: &Entity<TextInput>| !input.read(cx).text().trim().is_empty();
-        let unsent = |view: &View| {
-            (view == &self.view && (typed(&self.quick_add.input) || self.quick_add.draft != AddDraft::default()
-                || self.kanban.column_add.as_ref().is_some_and(|(_, _, input)| typed(input))
-                || self.kanban.quick_adds.values().any(|(_, input)| typed(input))))
-                || pending.lists.get(view).is_some_and(|p| !p.text.trim().is_empty() || p.draft != AddDraft::default())
-                || pending.columns.get(view).is_some_and(|p| typed(&p.input))
-                || self.projects.drafts.get(view).is_some_and(|items| items.values().any(|(_, s)| !s.trim().is_empty()))
-        };
         // Prefer what's on screen, then the last visited tab. Closed tabs and
         // drafts beyond the bounded scroll history still need protection.
         std::iter::once(&self.view)
             .chain(self.projects.positions.iter().map(|p| &p.view))
             .chain(pending.lists.keys()).chain(pending.columns.keys()).chain(self.projects.drafts.keys())
-            .find(|v| unsent(v)).cloned()
+            .find(|v| self.has_tab_draft(v, cx)).cloned()
     }
 
     /// A deleted filter or a removed column can no longer own an editor.
@@ -242,6 +233,7 @@ mod tests {
             assert!(!v.begin_draft_exit(cx));
             v.select_view(View::List(a), win, cx);
             v.quick_add.input.update(cx, |input, cx| input.set_text("  ", cx));
+            assert!(!v.has_tab_draft(&v.view, cx));
             assert!(!v.begin_draft_exit(cx));
             v.quick_add.input.update(cx, |input, cx| input.set_text("Retain only in memory", cx));
             v.set_layout(true, false, cx);

@@ -204,7 +204,7 @@ with log.open('w') as stream:
         assert snapshot() == (initial_tasks, initial_tabs)
         click(310)
         click(320, 70)
-        xdo('type', '--delay', '45', 'No accidental task')
+        xdo('type', '--delay', '45', 'Review launch plan')
         time.sleep(0.45)
         click(454)
         capture('draft-indicator')
@@ -229,7 +229,7 @@ with log.open('w') as stream:
             assert first == initial_tabs[1], 'Escape did not restore the focus after global search'
         xdo('key', 'ctrl+Tab')
         capture('overflow')
-        click(418)
+        click(481)
         capture('overflow-list')
         xdo('key', 'Escape')
         time.sleep(0.5)
@@ -266,7 +266,7 @@ with log.open('w') as stream:
             raw = db.execute("SELECT value FROM settings WHERE key='project_tabs:session:v1'").fetchone()[0]
             session = json.loads(raw)
             assert session['active'] == 'list:' + initial_tabs[-1] and session['sidebar'] is False, session
-            assert 'No accidental task' not in raw
+            assert 'Review launch plan' not in raw
         print('Verified quit saved active tab and hidden sidebar without pending text')
         proc = sp.Popen([exe], stdout=stream, stderr=sp.STDOUT)
         for _ in range(30):
@@ -346,7 +346,7 @@ with log.open('w') as stream:
         assert db_path.is_relative_to(out.resolve() / 'demo-only')
         with sqlite3.connect(db_path) as db:
             for key, value in {'theme': 'dark', 'project_tabs:smart:v1': 'inbox',
-                               'project_tabs:open:v1': '\\n'.join(initial_tabs),
+                               'project_tabs:open:v1': '\n'.join(initial_tabs),
                                'project_tabs:session:v1': json.dumps({'active':'all','sidebar':False})}.items():
                 assert db.execute('UPDATE settings SET value=? WHERE key=?', (value, key)).rowcount == 1
         proc = sp.Popen([exe], stdout=stream, stderr=sp.STDOUT)
@@ -360,6 +360,7 @@ with log.open('w') as stream:
                 pass
         xdo('windowsize', wid, 1140, 720)
         xdo('windowfocus', wid)
+        assert snapshot() == (initial_tasks, initial_tabs), 'dark profile fixture must restore all three projects'
         capture('all-dark')
         click(428)
         capture('retained-dark')

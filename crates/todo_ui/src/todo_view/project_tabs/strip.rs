@@ -346,8 +346,17 @@ impl TodoView {
                     .truncate()))
                 .when(editable && preview, |el| el.child(
                     h_flex().id("project-tab-keep").debug_selector(|| "project-tab-keep".to_owned())
-                        .role(gpui::Role::Button).aria_label(strings.project_tabs_keep)
+                        .role(gpui::Role::Button).aria_label(strings.project_tabs_keep).tab_index(0)
                         .flex_none().h(px(24.)).rounded(px(7.)).justify_center().cursor_pointer()
+                        .focus_visible(|s| s.bg(colors.accent.opacity(0.25)))
+                        .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                cx.stop_propagation();
+                                if this.keep_tab(id, cx) {
+                                    window.focus(&this.projects.tab_focus, cx);
+                                }
+                            }
+                        }))
                         .bg(colors.accent.opacity(0.11)).hover(|s| s.bg(colors.accent.opacity(0.21)))
                         .tooltip(Tooltip::text(strings.project_tabs_keep))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

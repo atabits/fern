@@ -6,17 +6,14 @@ use serde_json::{Value, json};
 const SESSION: &str = "project_tabs:session:v1";
 
 fn key(view: &View) -> Option<String> {
-    Some(match view {
-        View::List(id) => format!("list:{id}"),
-        View::Inbox => "inbox".into(),
-        View::Today => "today".into(),
-        View::Tomorrow => "tomorrow".into(),
-        View::Next7Days => "week".into(),
-        View::All => "all".into(),
-        View::Filter(id) => format!("filter:{id}"),
-        View::Day(date) => format!("day:{date}"),
-        _ => return None,
-    })
+    match view {
+        View::List(id) => Some(format!("list:{id}")),
+        View::Day(date) => Some(format!("day:{date}")),
+        _ => match Route::current(view) {
+            Route::Current => None,
+            section => Some(section.slug()),
+        },
+    }
 }
 
 fn offset(handle: &gpui::ScrollHandle) -> [f32; 2] {
@@ -108,27 +105,17 @@ impl TodoView {
 
     fn session_view(&self, value: &Value) -> Option<View> {
         let name = value.as_str()?;
-        match name {
-            "inbox" => Some(View::Inbox),
-            "today" => Some(View::Today),
-            "tomorrow" => Some(View::Tomorrow),
-            "week" => Some(View::Next7Days),
-            "all" => Some(View::All),
-            _ => {
-                let (kind, value) = name.split_once(':')?;
-                match kind {
-                    "day" => Some(View::Day(value.parse().ok()?)),
-                    "list" => {
-                        let id = value.parse().ok()?;
-                        self.projects.tabs.contains(&id).then_some(View::List(id))
-                    }
-                    "filter" => {
-                        let id = value.parse().ok()?;
-                        self.filters.iter().any(|(filter, _)| filter.id == id).then_some(View::Filter(id))
-                    }
-                    _ => None,
-                }
+        if let Some(route) = Route::section(name) {
+            return route.view().filter(|_| route.available(&self.filters));
+        }
+        let (kind, value) = name.split_once(':')?;
+        match kind {
+            "day" => Some(View::Day(value.parse().ok()?)),
+            "list" => {
+                let id = value.parse().ok()?;
+                self.projects.tabs.contains(&id).then_some(View::List(id))
             }
+            _ => None,
         }
     }
 

@@ -779,6 +779,55 @@ mod tests {
     }
 
     #[gpui::test]
+    fn project_tabs_restart_checks_drafts_before_caching_or_staging(cx: &mut gpui::TestAppContext) {
+        use crate::app_view::AppView;
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        cx.update(|cx| {
+            theme::init(cx);
+            assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+            let updater = cx.new(|_| Updater {
+                store: store.clone(),
+                install: None,
+                status: Status::Ready(Rc::new(ReleaseNotes::new("99.0.0", "https://example.com", "- Test update."))),
+                staged: None,
+                restarting: false,
+                automatic: false,
+            });
+            cx.set_global(GlobalUpdater(updater));
+        });
+        let (app, cx) = cx.add_window_view(|win, cx| AppView::new(store.clone(), false, win, cx));
+        cx.update(|win, cx| {
+            let main = win.window_handle().downcast::<AppView>().unwrap();
+            set_before_restart_hook(
+                |_| panic!("no installer in this test"),
+                move |cx| main.update(cx, |view, win, cx| view.prepare_update_exit(win, cx)).unwrap_or(false),
+                cx,
+            );
+            app.update(cx, |view, cx| view.quick_add(win, cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Check update later");
+        cx.run_until_parked();
+        for cancel in [true, false] {
+            let restart = cx.debug_bounds("title-bar-restart-update").unwrap().center();
+            cx.simulate_click(restart, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("draft-exit-body").is_some());
+            assert!(store.setting("release_notes:99.0.0").unwrap().is_none());
+            if cancel {
+                cx.simulate_keystrokes("escape");
+            } else {
+                let leave = cx.debug_bounds("draft-leave").unwrap().center();
+                cx.simulate_click(leave, gpui::Modifiers::default());
+            }
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("draft-exit-body").is_none());
+            assert_eq!(store.setting("release_notes:99.0.0").unwrap().is_none(), cancel);
+            assert!(store.tasks().unwrap().is_empty());
+        }
+    }
+
+    #[gpui::test]
     fn release_preview_is_next_to_restart_in_the_title_bar_and_settings(cx: &mut gpui::TestAppContext) {
         let store = Rc::new(Store::open_in_memory().unwrap());
         cx.update(|cx| {

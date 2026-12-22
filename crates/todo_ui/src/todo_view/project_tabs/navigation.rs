@@ -129,7 +129,10 @@ impl TodoView {
     pub(super) fn refresh_section(&mut self) {
         let current = Route::current(&self.view);
         let nav = &mut self.projects;
-        nav.smart.retain(|route| route.available(&self.filters));
+        // A saved filter can arrive after the first sync snapshot. Like project
+        // pins, hide missing destinations without erasing their local order.
+        nav.smart.clear();
+        nav.smart.extend(nav.saved_smart.iter().copied().filter(|r| r.available(&self.filters)));
         if current.available(&self.filters) && !nav.smart.contains(&current) {
             nav.section = Some(current);
         } else if nav.section.is_some_and(|r| !r.available(&self.filters) || nav.smart.contains(&r)) {
@@ -174,10 +177,15 @@ impl TodoView {
         if !route.available(&self.filters) {
             return;
         }
-        let mut pins = self.projects.smart.clone();
+        let mut pins = self.projects.saved_smart.clone();
         if let Some(ix) = pins.iter().position(|item| *item == route) {
             if let Some(delta) = shift {
-                let Some(to) = ix.checked_add_signed(delta).filter(|ix| *ix < pins.len()) else { return };
+                let visible = &self.projects.smart;
+                let Some(to) = visible.iter().position(|r| *r == route)
+                    .and_then(|from| from.checked_add_signed(delta))
+                    .and_then(|dest| visible.get(dest))
+                    .and_then(|other| pins.iter().position(|r| r == other))
+                else { return };
                 pins.swap(ix, to);
             } else {
                 pins.remove(ix);
@@ -188,7 +196,7 @@ impl TodoView {
         let value = pins.iter().map(|r| r.slug()).collect::<Vec<_>>().join("\n");
         self.projects.save_failed = self.store.set_setting(SMART_PINS, &value).is_err();
         if !self.projects.save_failed {
-            self.projects.smart = pins;
+            self.projects.saved_smart = pins;
             self.projects.reveal.set(None);
             self.refresh_project_shortcuts(cx);
         } else if self.projects.menu.is_none() {

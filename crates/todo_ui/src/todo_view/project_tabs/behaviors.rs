@@ -516,7 +516,15 @@ fn project_tabs_first_visit_keep_button_and_conditional_pin_label(cx: &mut TestA
         assert_eq!(view.read(cx).projects.tabs, [a, b]);
         assert_eq!(view.read(cx).projects.saved.preview_id(), Some(b));
     });
-    click(app, "project-tab-keep");
+    app.update(|win, cx| {
+        let tab = view.read(cx).projects.tab_focus.clone();
+        win.focus(&tab, cx);
+        win.focus_next(cx);
+    });
+    app.simulate_keystrokes("space");
+    app.run_until_parked();
+    assert!(app.debug_bounds("project-tab-keep").is_none());
+    app.update(|win, cx| assert!(view.read(cx).projects.tab_focus.is_focused(win)));
     click(app, "todo-header-toggle-sidebar");
     click(app, &format!("project-tab-{a}"));
     context(app, &format!("project-tab-{a}"));
@@ -539,4 +547,45 @@ fn project_tabs_first_visit_keep_button_and_conditional_pin_label(cx: &mut TestA
     click(app, "project-tabs-more");
     assert!(app.debug_bounds("project-switcher").is_some());
     assert_eq!(db.lists().unwrap().len(), 6);
+}
+
+#[gpui::test]
+fn project_tabs_late_filter_survives_unrelated_pin_changes_and_locale_switch(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let filter = fern_core::SmartFilter { name: "Long saved filter name".into(), ..Default::default() };
+    let route = Route::Filter(filter.id);
+    db.set_setting("project_tabs:smart:v1", &format!("inbox\n{}\ntoday", route.slug())).unwrap();
+    let (view, app) = cx.add_window_view(|win, cx| TodoView::new(db.clone(), win, cx));
+    app.simulate_resize(size(px(1280.), px(720.)));
+    app.run_until_parked();
+    app.update(|_, cx| view.update(cx, |v, cx| {
+        assert_eq!(v.projects.smart, [Route::Inbox, Route::Today]);
+        v.change_smart_pin(Route::Today, Some(-1), cx);
+        assert_eq!(Route::load_pins(&db), [Route::Today, route, Route::Inbox]);
+        db.save_filter(&filter).unwrap();
+        v.reload(cx);
+        assert_eq!(v.projects.smart, [Route::Today, route, Route::Inbox]);
+        v.toggle_lists(cx);
+    }));
+    app.run_until_parked();
+    click(app, &format!("tab-{}", route.slug()));
+    for locale in [i18n::Locale::Ru, i18n::Locale::De, i18n::Locale::En] {
+        app.update(|_, cx| cx.set_global(i18n::CurrentLocale(locale)));
+        for width in [640., 740., 1130.] {
+            app.simulate_resize(size(px(width), px(680.)));
+            app.run_until_parked();
+            let bar = app.debug_bounds("project-tabs").unwrap();
+            let selected = app.debug_bounds(format!("tab-{}", route.slug()).leak()).unwrap();
+            assert!(selected.left() >= bar.left() && selected.right() <= bar.right());
+            assert!(bar.right() <= app.debug_bounds("project-tabs-add").unwrap().left());
+        }
+        click(app, "project-tabs-add");
+        let q = app.update(|_, cx| i18n::t(cx).next_7_days_short.to_owned());
+        app.simulate_input(&q);
+        app.run_until_parked();
+        app.update(|_, cx| assert_eq!(view.read(cx).projects.selected_route(), Some(Route::Week)));
+        app.simulate_keystrokes("escape");
+        app.run_until_parked();
+    }
 }

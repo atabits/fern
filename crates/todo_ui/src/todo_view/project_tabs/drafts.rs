@@ -165,6 +165,14 @@ impl TodoView {
             return false;
         }
         self.close_card(cx);
+        let list_draft = !self.quick_add.input.read(cx).text().trim().is_empty() || self.quick_add.draft != AddDraft::default();
+        let board_draft = self.projects.pending.columns.contains_key(&self.view)
+            || self.projects.drafts.contains_key(&self.view);
+        // A layout switch can hide an editor without switching tabs. Restore
+        // its normal layout only when the user explicitly asks to resume it.
+        if !list_draft && board_draft && !self.kanban.enabled {
+            self.set_layout(true, false, cx);
+        }
         if self.kanban.enabled && !self.timeline.enabled {
             let columns = self.board_columns(i18n::t(cx), cx);
             for (index, col) in columns.iter().enumerate() {
@@ -179,7 +187,11 @@ impl TodoView {
                     return true;
                 }
             }
-        } else if !self.quick_add.input.read(cx).text().trim().is_empty() || self.quick_add.draft != AddDraft::default() {
+        }
+        if list_draft {
+            if self.uses_board_layout() {
+                self.set_layout(false, false, cx);
+            }
             window.focus(&self.quick_add.input.focus_handle(cx), cx);
             cx.notify();
             return true;
@@ -212,6 +224,54 @@ impl TodoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn project_tabs_exit_finds_closed_layout_and_orphaned_drafts(cx: &mut gpui::TestAppContext) {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let a = store.create_list("Origin").unwrap().id;
+        let b = store.create_list("Next").unwrap().id;
+        cx.update(|cx| {
+            theme::init(cx);
+            cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+            cx.set_reduce_motion(true);
+            crate::keymap::load_default(&assets::Assets, cx).unwrap();
+        });
+        let (view, app) = cx.add_window_view(|win, cx| TodoView::new(store.clone(), win, cx));
+        app.simulate_resize(gpui::size(px(1280.), px(720.)));
+        app.update(|win, cx| view.update(cx, |v, cx| {
+            assert!(!v.begin_draft_exit(cx));
+            v.select_view(View::List(a), win, cx);
+            v.quick_add.input.update(cx, |input, cx| input.set_text("  ", cx));
+            assert!(!v.begin_draft_exit(cx));
+            v.quick_add.input.update(cx, |input, cx| input.set_text("Retain only in memory", cx));
+            v.set_layout(true, false, cx);
+            v.select_view(View::List(b), win, cx);
+            v.close_project_tab(a, win, cx);
+            v.projects.positions.clear();
+            assert!(!v.projects.tabs.contains(&a));
+            assert!(v.begin_draft_exit(cx));
+            assert!(v.resume_task_draft(win, cx));
+            v.cancel_draft_exit();
+            assert_eq!(v.view, View::List(a));
+            assert!(!v.kanban.enabled);
+            assert!(v.quick_add.input.focus_handle(cx).is_focused(win));
+            assert_eq!(v.quick_add.input.read(cx).text(), "Retain only in memory");
+            v.select_view(View::List(b), win, cx);
+            store.delete_list(a).unwrap();
+            v.reload(cx);
+            let cursor = store.changes_since(0).unwrap().1;
+            assert!(v.begin_draft_exit(cx));
+            assert!(!v.resume_task_draft(win, cx));
+            assert_eq!(v.view, View::List(b));
+            assert!(v.quick_add.input.read(cx).text().is_empty());
+            assert_eq!(v.unavailable_task_text(cx), "Retain only in memory");
+            v.cancel_draft_exit();
+            v.save_tab_session();
+            assert!(!store.setting("project_tabs:session:v1").unwrap().unwrap().contains("Retain only"));
+            assert!(store.changes_since(cursor).unwrap().0.is_empty());
+            assert!(store.tasks().unwrap().is_empty());
+        }));
+    }
 
     #[gpui::test]
     fn project_tabs_park_drafts_without_creating_tasks_or_leaking_input(cx: &mut gpui::TestAppContext) {

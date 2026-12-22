@@ -9,6 +9,7 @@ fn main() -> Result<()> {
             db.set_list_parent(second, Some(first))?;
             db.set_setting(&format!("kanban:list:{first}"), "1")?;
             db.set_setting("locale", "de")?;
+            db.save_filter(&fern_core::SmartFilter { name: "Initial view".into(), ..Default::default() })?;
             fs::write("ids", format!("{first}\n{second}"))?;
         }
         "receive" | "restore" => {
@@ -23,6 +24,9 @@ fn main() -> Result<()> {
             let lists = db.lists()?;
             ensure!(lists.iter().any(|l| l.id == second && l.parent_id == Some(first) && l.name == "From preview"));
             if mode == "receive" {
+                let mut view = db.filters()?.into_iter().find(|f| f.name == "Initial view").unwrap();
+                view.name = "Renamed remotely".into();
+                db.save_filter(&view)?;
                 db.rename_list(first, "From public release")?;
                 db.set_list_color(first, Some("#3355AA"))?;
                 db.set_list_archived(first, true)?;
@@ -42,7 +46,8 @@ fn main() -> Result<()> {
             ensure!(db.setting("locale")?.as_deref() == Some("de"));
             ensure!(db.setting("project_tabs:smart:v1")?.as_deref() == Some("inbox\ntoday\nall\ntomorrow\nweek"));
             let state: serde_json::Value = serde_json::from_str(&db.setting("project_tabs:session:v1")?.unwrap())?;
-            ensure!(state["section"] == "week" && state["active"] == format!("list:{first}"));
+            let filter = db.filters()?.into_iter().find(|f| f.name == "Renamed remotely").unwrap();
+            ensure!(state["section"] == format!("filter:{}", filter.id) && state["active"] == format!("list:{first}"));
             ensure!(db.setting(&format!("kanban:list:{first}"))?.as_deref() == Some("1"));
             db.rename_list(second, "After rollback")?;
             db.set_setting("locale", "ru")?;

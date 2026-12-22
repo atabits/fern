@@ -1430,7 +1430,10 @@ fn active_alert_blocks_click_through_while_leaving_rest_of_window_interactive(
 
 #[gpui::test]
 fn project_tabs_native_close_and_quit_return_to_inactive_draft_without_submitting(cx: &mut gpui::TestAppContext) {
-    cx.update(theme::init);
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
     let store = Rc::new(Store::open_in_memory().unwrap());
     let source = store.create_list("Source").unwrap().id;
     let other = store.create_list("Other").unwrap().id;
@@ -1479,7 +1482,10 @@ fn project_tabs_native_close_and_quit_return_to_inactive_draft_without_submittin
 
 #[gpui::test]
 fn project_tabs_exit_prompt_click_never_commits_a_temporary_column(cx: &mut gpui::TestAppContext) {
-    cx.update(theme::init);
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
     let store = Rc::new(Store::open_in_memory().unwrap());
     let board = store.create_list("Board").unwrap().id;
     store.set_setting(&format!("kanban:list:{board}"), "1").unwrap();

@@ -83,7 +83,7 @@ impl StripLayout {
         } else {
             0.
         };
-        let more = if slack >= 70. { 70. } else if slack >= 16. { 16. } else { 0. };
+        let more = if slack >= 54. { 54. } else if slack >= 16. { 16. } else { 0. };
         let (fixed, regular, viewport) = if more > 0. {
             tab_sizes(total, pins, available - more)
         } else {
@@ -178,7 +178,7 @@ impl TodoView {
         self.uses_tab_bar() && (self.projects.menu.is_some()
             || (position.y >= bounds.top() && position.y <= bounds.bottom()
                 && position.x >= bounds.left() - self.projects.fixed_width.get() - px(32.)
-                && position.x <= bounds.right() + px(CONTROLS)))
+                && position.x <= bounds.right() + px(CONTROLS) + self.projects.overflow_extra.get()))
     }
 
     fn render_smart_tab(&self, route: Route, width: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -237,7 +237,9 @@ impl TodoView {
             .when(pinned || width >= 94., |el| el.child(
                 Icon::new(route.icon()).size(IconSize::Small).color(if selected { Color::Accent } else { Color::Icon })))
             .when(!compact_pin, |el| el.child(div().min_w_0().flex_shrink(1.)
-                .child(Label::new(title).weight(FontWeight::SEMIBOLD)
+                .child(Label::new(title)
+                    .when(selected, |label| label.weight(FontWeight::SEMIBOLD))
+                    .when(!selected, |label| label.color(Color::Custom(colors.background.blend(colors.text.opacity(0.73)))))
                     .when(width < COMPACT_TAB, |label| label.size(LabelSize::Small)).truncate())))
             .when(draft, |el| el.child(draft_marker()))
             .when(self.projects.menu == Some(menu), |el| el.child(PopoverAttachment::new(Placement::BelowLeft,
@@ -397,7 +399,7 @@ impl TodoView {
             ("project-tabs-add", IconName::Plus, strings.project_tabs_new, Placement::BelowLeft)
         };
         let more = strings.project_tabs_more.replace("{n}", &hidden.to_string());
-        let caption = if extra >= 70. { more.clone() } else if hidden > 99 { "99+".into() } else { hidden.to_string() };
+        let caption = if extra >= 54. { more.clone() } else if hidden > 99 { "99+".into() } else { hidden.to_string() };
         let tooltip = if menu == Menu::Open {
             let shortcut = if cfg!(target_os = "macos") { "⌘T" } else { "Ctrl+T" };
             format!("{hint}   {shortcut}")
@@ -427,7 +429,8 @@ impl TodoView {
                     cx.stop_propagation();
                 }
             }))
-            .when(hidden > 0, |el| el.gap(px(2.))
+            .when(hidden > 0, |el| el.gap(px(2.)).h(px(26.)).rounded(px(8.))
+                .when(!open, |el| el.bg(colors.accent.opacity(0.085)))
                 .child(div().debug_selector(|| "tab-overflow-count".to_owned()).min_w_0().child(
                     Label::new(caption).size(LabelSize::Small).weight(FontWeight::SEMIBOLD)
                         .color(Color::Accent).truncate(),
@@ -455,6 +458,7 @@ impl TodoView {
         let layout = StripLayout::new(routes.len(), pins, width, active, preview);
         let StripLayout { fixed, fixed_width, viewport, regular: tab_width, .. } = layout;
         nav.fixed_width.set(px(fixed_width));
+        nav.overflow_extra.set(px(layout.more));
         let projects: HashMap<_, _> = self.lists.iter().map(|item| (item.id, item)).collect();
         let mut strip = h_flex().id("project-tabs").debug_selector(|| "project-tabs".to_owned())
             .role(gpui::Role::TabList).aria_label(i18n::t(cx).project_tabs_active)

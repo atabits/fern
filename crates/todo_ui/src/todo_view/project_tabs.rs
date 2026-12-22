@@ -78,6 +78,7 @@ pub(super) struct ProjectNav {
     notice: Option<(Notice, gpui::Task<()>)>,
     strip_scroll: gpui::ScrollHandle,
     fixed_width: std::cell::Cell<Pixels>,
+    overflow_extra: std::cell::Cell<Pixels>,
     // Only reveal the active tab after a switch, resize or reorder, never on each frame.
     reveal: std::cell::Cell<Option<RevealKey>>,
     paths: HashMap<Id, String>,
@@ -144,6 +145,7 @@ impl TodoView {
             notice: None,
             strip_scroll: gpui::ScrollHandle::new(),
             fixed_width: std::cell::Cell::new(px(0.)),
+            overflow_extra: std::cell::Cell::new(px(0.)),
             reveal: std::cell::Cell::new(None),
             paths: HashMap::new(),
             labels: HashMap::new(),

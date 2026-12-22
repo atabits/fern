@@ -212,7 +212,8 @@ with log.open('w') as stream:
         capture('draft')
         assert snapshot() == (initial_tasks, initial_tabs)
         print('Verified closure, reopen at the same position, no new task on tab switch')
-        xdo('key', 'Escape')
+        # Escape on the board cancels the column editor. Keep it alive while
+        # opening and dismissing global search, then leave via the tab strip.
         click(310)
         xdo('key', 'ctrl+k')
         capture('search')
@@ -228,6 +229,10 @@ with log.open('w') as stream:
             assert first == initial_tabs[1], 'Escape did not restore the focus after global search'
         xdo('key', 'ctrl+Tab')
         capture('overflow')
+        click(418)
+        capture('overflow-list')
+        xdo('key', 'Escape')
+        time.sleep(0.5)
         with sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True) as db:
             first = db.execute("SELECT value FROM settings WHERE key='project_tabs:recent:v1'").fetchone()[0].splitlines()[0]
             assert first == initial_tabs[-1], "Ctrl+Tab did not reach the hidden project"
@@ -286,6 +291,13 @@ with log.open('w') as stream:
             assert active == initial_tabs[1], 'wrong active project after cold launch'
         assert snapshot() == (initial_tasks, initial_tabs)
         print('Verified new process reopened Lisbon, Ctrl+Shift+Tab reached Personal, no live account')
+        click(222)
+        capture('pinned-project')
+        selected_project = initial_tabs[1]
+        click(545)
+        time.sleep(0.35)
+        with sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True) as db:
+            assert db.execute("SELECT value FROM settings WHERE key='project_tabs:recent:v1'").fetchone()[0].splitlines()[0] == selected_project
         click(79)
         capture('sidebar')
         # Opening two sidebar entries replaces a single transient slot. Double
@@ -327,6 +339,52 @@ with log.open('w') as stream:
             assert len(new) == 1, 'project not saved exactly once'
             assert snapshot() == (initial_tasks, expected + [new[0][0]])
         print('Verified explicit confirmation created one exact project name and a permanent tab')
+        xdo('key', 'ctrl+q')
+        assert proc.wait(timeout=15) == 0
+
+        # Reuse only the temporary sample DB. No account or external configuration.
+        assert db_path.is_relative_to(out.resolve() / 'demo-only')
+        with sqlite3.connect(db_path) as db:
+            for key, value in {'theme': 'dark', 'project_tabs:smart:v1': 'inbox',
+                               'project_tabs:open:v1': '\\n'.join(initial_tabs),
+                               'project_tabs:session:v1': json.dumps({'active':'all','sidebar':False})}.items():
+                assert db.execute('UPDATE settings SET value=? WHERE key=?', (value, key)).rowcount == 1
+        proc = sp.Popen([exe], stdout=stream, stderr=sp.STDOUT)
+        for _ in range(40):
+            time.sleep(0.5)
+            assert proc.poll() is None
+            try:
+                wid = xdo('search', '--onlyvisible', '--name', 'Fern Tabs Preview 4').splitlines()[0]
+                break
+            except (sp.CalledProcessError, IndexError):
+                pass
+        xdo('windowsize', wid, 1140, 720)
+        xdo('windowfocus', wid)
+        capture('all-dark')
+        click(428)
+        capture('retained-dark')
+        selected('Работа')
+        click(274)
+        capture('return-dark')
+        xdo('key', 'ctrl+t')
+        capture('menu-dark')
+        click(812, 344)
+        capture('filter-dark')
+        xdo('key', 'ctrl+Tab')
+        time.sleep(0.6)
+        selected('Работа')
+        capture('filter-retained')
+        click(274)
+        capture('filter-return')
+        xdo('key', 'ctrl+q')
+        assert proc.wait(timeout=15) == 0
+        with sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True) as db:
+            session = json.loads(db.execute("SELECT value FROM settings WHERE key='project_tabs:session:v1'").fetchone()[0])
+            ident = db.execute("SELECT id FROM filters WHERE name='К запуску'").fetchone()[0]
+            assert session['section'] == session['active'] == 'filter:' + ident, session
+            assert session['sidebar'] is False and 'К запуску' not in str(session)
+            assert snapshot() == (initial_tasks, initial_tabs)
+        print('Verified saved filter through +, return via tab, dark theme, ID-only session')
     finally:
         if proc.poll() is None:
             proc.terminate()

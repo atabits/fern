@@ -26,8 +26,9 @@ fn main() -> Result<()> {
             ensure!(tabs.preview_id() == Some(first));
             tabs.visit(&db, first)?;
             ensure!(tabs.preview_id().is_none());
+            let filter = db.filters()?.into_iter().find(|f| f.name == "Initial view").unwrap();
             db.set_setting("project_tabs:smart:v1", "inbox\ntoday\nall\ntomorrow\nweek")?;
-            let session = serde_json::json!({"active":format!("list:{first}"),"sidebar":false,"section":"week"});
+            let session = serde_json::json!({"active":format!("list:{first}"),"sidebar":false,"section":format!("filter:{}", filter.id)});
             db.set_setting("project_tabs:session:v1", &session.to_string())?;
             ensure!(tabs.close_many(&db, &[first, second])? == 1);
             tabs.undo_close_many(&db, &std::collections::HashSet::from([first, second]))?;
@@ -44,6 +45,10 @@ fn main() -> Result<()> {
         }
         "pull" => {
             receive(&db)?;
+            let renamed = db.filters()?.into_iter().find(|f| f.name == "Renamed remotely").unwrap();
+            let state: serde_json::Value = serde_json::from_str(&db.setting("project_tabs:session:v1")?.unwrap())?;
+            ensure!(state["section"] == format!("filter:{}", renamed.id));
+            ensure!(!state.to_string().contains("Initial view"));
             ensure!(db.lists()?.iter().any(|l| l.id == first && l.name == "From public release" && l.archived
                 && l.color.as_deref() == Some("#3355AA")));
             ensure!(visible(&tabs)? == (vec![], vec![]));
@@ -62,7 +67,8 @@ fn main() -> Result<()> {
             ensure!(db.setting("locale")?.as_deref() == Some("ru"));
             ensure!(db.setting("project_tabs:smart:v1")?.as_deref() == Some("inbox\ntoday\nall\ntomorrow\nweek"));
             let state: serde_json::Value = serde_json::from_str(&db.setting("project_tabs:session:v1")?.unwrap())?;
-            ensure!(state["section"] == "week" && state["active"] == format!("list:{first}"));
+            let filter = db.filters()?.into_iter().find(|f| f.name == "Renamed remotely").unwrap();
+            ensure!(state["section"] == format!("filter:{}", filter.id) && state["active"] == format!("list:{first}"));
         }
         _ => unreachable!(),
     }

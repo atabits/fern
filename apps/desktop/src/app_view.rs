@@ -103,6 +103,7 @@ pub struct AppView {
     window_handle: Option<gpui::WindowHandle<Self>>,
     title_bar: gpui::Entity<TitleBar>,
     pub(crate) search: Option<gpui::Entity<SearchModal>>,
+    search_return_focus: Option<gpui::FocusHandle>,
     pub(crate) account_menu_open: bool,
     notices: Notices,
     notices_open: bool,
@@ -446,6 +447,7 @@ impl AppView {
             plugin_views: HashMap::new(),
             window_handle,
             search: None,
+            search_return_focus: None,
             account_menu_open: false,
             notices: Notices::default(),
             notices_open: false,
@@ -662,18 +664,28 @@ impl AppView {
         true
     }
 
-    fn close_search(&mut self, cx: &mut Context<Self>) -> bool {
-        let closed = self.search.take().is_some();
-        if closed {
-            SearchModal::clear_plugin_search_hits(cx);
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(search) = self.search.take() else { return false };
+        SearchModal::clear_plugin_search_hits(cx);
+        // Dismissing search should resume the same editor, tab or list. A result
+        // that navigates elsewhere can then focus its own destination.
+        if let Some(previous) = self.search_return_focus.take()
+            && self.section == Section::Tasks
+            && search.focus_handle(cx).is_focused(window)
+        {
+            window.focus(&previous, cx);
         }
-        closed
+        cx.notify();
+        true
     }
 
     pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_none() && self.section == Section::Tasks {
+            self.search_return_focus = window.focused(cx);
+        }
         let search = cx.new(|cx| SearchModal::new(self.store.clone(), cx));
         cx.subscribe_in(&search, window, |this, _, event, window, cx| {
-            this.close_search(cx);
+            this.close_search(window, cx);
             match event {
                 SearchEvent::OpenTask(id) => {
                     this.open_task(*id, window, cx);
@@ -898,7 +910,7 @@ impl AppView {
     ) {
         self.account_menu_open = false;
         if notes.is_some() {
-            self.close_search(cx);
+            self.close_search(window, cx);
         }
         if let Some(settings) = self.settings {
             let reused = settings.update(cx, |settings, settings_window, cx| {
@@ -1005,7 +1017,7 @@ impl AppView {
             self.set_notices_open(false, cx);
             return true;
         }
-        if self.close_search(cx) {
+        if self.close_search(window, cx) {
             cx.notify();
             return true;
         }
@@ -1320,16 +1332,16 @@ impl Render for AppView {
                         .occlude()
                         .on_mouse_down(
                             gpui::MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
+                            cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.close_search(cx);
+                                this.close_search(window, cx);
                             }),
                         )
                         .on_mouse_down(
                             gpui::MouseButton::Right,
-                            cx.listener(|this, _, _, cx| {
+                            cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.close_search(cx);
+                                this.close_search(window, cx);
                             }),
                         )
                         .on_click(|_, _, cx| cx.stop_propagation())

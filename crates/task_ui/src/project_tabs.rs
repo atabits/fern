@@ -171,13 +171,20 @@ impl ProjectTabs {
     pub fn undo_close_many(&mut self, store: &Store, active: &HashSet<Id>) -> Result<()> {
         let saved = Self::load(store)?;
         let mut open = saved.open;
+        let mut skipped = 0;
         for &(id, slot) in &self.last_batch {
-            if active.contains(&id) && !saved.pins.contains(&id) && !open.contains(&id) && self.preview != Some(id) {
-                open.insert(slot.min(open.len()), id);
+            if open.contains(&id) {
+                continue;
+            }
+            if active.contains(&id) && !saved.pins.contains(&id) && self.preview != Some(id) {
+                open.insert(slot.saturating_sub(skipped).min(open.len()), id);
+            } else {
+                // A deleted tab must not shift the next tab past an untouched neighbour.
+                skipped += 1;
             }
         }
         self.save_open(store, open)?;
-        self.closed.retain(|(id, _)| !self.open.contains(id));
+        self.closed.retain(|(id, _)| !self.open.contains(id) && !self.last_batch.iter().any(|item| item.0 == *id));
         self.last_batch.clear();
         Ok(())
     }
@@ -362,9 +369,10 @@ mod tests {
         assert_eq!(tabs.strip(&db.lists()?, &archived).0, [ids[0]]);
         assert_eq!(tabs.open, [ids[0], ids[5]]);
         let mut active: HashSet<_> = ids.iter().copied().collect();
+        active.remove(&ids[2]);
         active.remove(&ids[9]);
         tabs.undo_close_many(&db, &active)?;
-        let expected: Vec<_> = ids.iter().copied().filter(|id| ![ids[9], ids[16]].contains(id)).collect();
+        let expected: Vec<_> = ids.iter().copied().filter(|id| ![ids[2], ids[9], ids[16]].contains(id)).collect();
         assert_eq!(tabs.open, expected);
         assert!(tabs.closed.is_empty());
         assert!(db.changes_since(cursor)?.0.is_empty());

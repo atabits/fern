@@ -77,6 +77,8 @@ with log.open('w') as stream:
         capture('create')
         xdo('key', 'Return')
         capture('dialog')
+        assert (out / 'create.jpg').read_bytes() != (out / 'board.jpg').read_bytes(), 'search with a space dismissed the popup'
+        assert (out / 'dialog.jpg').read_bytes() != (out / 'board.jpg').read_bytes(), 'missing creation dialog'
         xdo('key', 'Escape')
         time.sleep(0.4)
         assert snapshot() == (initial_tasks, initial_tabs)
@@ -121,7 +123,7 @@ with log.open('w') as stream:
         capture('compact')
         click(304)
         xdo('key', 'ctrl+Tab')
-        time.sleep(0.45)
+        capture('middle')
         xdo('key', 'ctrl+Tab')
         capture('overflow')
         with sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True) as db:

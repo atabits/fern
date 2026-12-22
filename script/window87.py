@@ -337,6 +337,76 @@ with log.open('w') as stream:
         capture('drag-back')
         assert snapshot() == (initial_tasks, initial_tabs), 'wrong leftward drop'
         print('Verified real pointer motion, two-way drops, Escape and outside cancellation in the native window')
+        # Record the real synthetic Fern window, confined to its title and board
+        # header on this throwaway Xvfb display. No other applications or profiles.
+        if os.environ.get('GITHUB_ACTIONS') == 'true':
+            assert db_path.resolve().is_relative_to(out.resolve() / 'demo-only')
+            xdo('windowmove', wid, 0, 0)
+            move(318)
+            film = out / 'tab-gesture.mp4'
+            ff = sp.Popen([
+                'ffmpeg', '-loglevel', 'error', '-nostdin', '-f', 'x11grab',
+                '-window_id', wid, '-video_size', '1140x160', '-draw_mouse', '1',
+                '-framerate', '30', '-i', os.environ['DISPLAY'], '-t', '6',
+                '-an', '-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast',
+                '-crf', '16', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', '-y', str(film)
+            ])
+            try:
+                time.sleep(0.7)
+                for start, end, expected in [
+                    (318, 635, initial_tabs[1:] + initial_tabs[:1]), (635, 318, initial_tabs)
+                ]:
+                    move(start)
+                    xdo('mousedown', '1')
+                    started = time.monotonic()
+                    try:
+                        for i in range(85):
+                            t = i / 84
+                            time.sleep(max(0., started + t * 1.50 - time.monotonic()))
+                            xdo('mousemove', '--window', wid, round(start + (end - start) * t * t * (3 - 2 * t)), 27)
+                    finally:
+                        xdo('mouseup', '1')
+                    time.sleep(0.62)
+                    assert snapshot() == (initial_tasks, expected), 'recorded pointer drop moved a wrong tab'
+                assert ff.wait(timeout=12) == 0
+            finally:
+                if ff.poll() is None:
+                    ff.terminate()
+                    ff.wait(timeout=5)
+            assert film.stat().st_size > 5000
+            move(1100, 645)
+            print('Verified and recorded native two-way project reordering', film.stat().st_size)
+
+        # The narrow strip fits a single project. Park the pointer at either
+        # edge without wheel input, then cancel or drop in the revealed slot.
+        xdo('windowsize', wid, 640, 720)
+        time.sleep(0.8)
+        capture('drag-narrow')
+        def edge(target, name, cancel=False):
+            move(318)
+            xdo('mousedown', '1')
+            try:
+                move(326 if target > 318 else 310)
+                move(target)
+                time.sleep(1.9)
+                capture(name)
+                if cancel:
+                    xdo('key', 'Escape')
+                    time.sleep(0.5)
+            finally:
+                xdo('mouseup', '1')
+            time.sleep(0.65)
+            move(590, 645)
+
+        edge(394, 'drag-edge-cancel', True)
+        assert snapshot() == (initial_tasks, initial_tabs)
+        edge(394, 'drag-edge-right')
+        assert snapshot() == (initial_tasks, initial_tabs[1:] + initial_tabs[:1]), 'right edge failed'
+        edge(253, 'drag-edge-left')
+        assert snapshot() == (initial_tasks, initial_tabs), 'left edge failed'
+        print('Verified single-visible-tab autoscroll, cancel, right and left edge drop')
+        xdo('windowsize', wid, 1140, 720)
+        time.sleep(0.7)
         click(738)
         capture('menu')
         xdo('type', '--delay', '40', 'Design room')

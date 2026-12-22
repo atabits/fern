@@ -154,3 +154,118 @@ fn project_tabs_drag_sections_between_projects_and_restore_only_local_order(cx: 
     }));
     assert!(store.changes_since(cursor).unwrap().0.is_empty());
 }
+
+fn advance_frame(app: &mut VisualTestContext, ms: u64) {
+    app.executor().advance_clock(std::time::Duration::from_millis(ms));
+    app.update(|window, cx| window.simulate_next_frame(cx));
+    app.run_until_parked();
+}
+
+#[gpui::test]
+fn project_tabs_motion_tracks_pointer_and_interpolates_neighbours_until_release(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let [a, b, c] = ["A", "B", "C"].map(|n| db.create_list(n).unwrap().id);
+    let (view, app) = cx.add_window_view(|win, cx| {
+        let mut v = TodoView::new(db, win, cx);
+        for id in [a, b, c] { v.select_tab_destination(View::List(id), win, cx); }
+        v
+    });
+    app.simulate_resize(size(px(1420.), px(700.)));
+    app.run_until_parked();
+    app.update(|_, cx| cx.set_reduce_motion(false));
+    let tab = |app: &mut VisualTestContext, id| bounds(app, &format!("project-tab-{id}"));
+    let from = tab(app, a);
+    let neighbour = tab(app, b);
+    let grab = point(from.left() + px(20.), from.center().y);
+    let over = point(grab.x + neighbour.size.width - px(18.), grab.y + px(6.));
+    begin(app, grab, over);
+    let lifted = bounds(app, "moving-tab");
+    assert_eq!(lifted.left(), over.x - px(20.));
+    assert_eq!(lifted.top(), from.top());
+    advance_frame(app, 45);
+    let between = tab(app, b).left();
+    assert!(between < neighbour.left() && between > from.left(), "{between:?}");
+    advance_frame(app, 130);
+    assert_eq!(tab(app, b).left(), from.left());
+    release(app, over);
+    advance_frame(app, 160);
+    assert_eq!(tab(app, a), neighbour);
+    assert!(app.debug_bounds("moving-tab").is_none());
+    app.update(|_, cx| assert_eq!(view.read(cx).projects.tabs, [b, a, c]));
+}
+
+#[gpui::test]
+fn project_tabs_reorder_pins_only_within_their_lane_and_reject_a_stale_drop(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let [a, b, c, d] = ["Pin", "B", "C", "D"].map(|n| db.create_list(n).unwrap().id);
+    db.set_setting("project_tabs:smart:v1", "inbox").unwrap();
+    db.set_setting("project_tabs:pins:v1", &a.to_string()).unwrap();
+    let (view, app) = cx.add_window_view(|win, cx| {
+        let mut v = TodoView::new(db.clone(), win, cx);
+        for id in [b, c, d] { v.select_tab_destination(View::List(id), win, cx); }
+        v
+    });
+    app.simulate_resize(size(px(1440.), px(710.)));
+    app.run_until_parked();
+    let tab = |app: &mut VisualTestContext, id| bounds(app, &format!("project-tab-{id}")).center();
+    let inbox = bounds(app, "tab-inbox").center();
+    let pin = tab(app, a);
+    begin(app, inbox, pin);
+    release(app, pin);
+    let ordered = [Route::Project(a), Route::Inbox, Route::Project(b), Route::Project(c), Route::Project(d)];
+    app.update(|_, cx| assert_eq!(view.read(cx).tab_routes(), ordered));
+    let first = tab(app, b);
+    let last = tab(app, d);
+    begin(app, last, pin);
+    release(app, pin);
+    app.update(|_, cx| assert_eq!(view.read(cx).tab_routes(), ordered));
+    let saved = db.setting("project_tabs:open:v1").unwrap();
+    begin(app, last, first);
+    db.set_list_archived(c, true).unwrap();
+    app.update(|_, cx| view.update(cx, |v, cx| v.reload_inner(false, false, cx)));
+    app.run_until_parked();
+    release(app, first);
+    assert_eq!(db.setting("project_tabs:open:v1").unwrap(), saved);
+    db.set_list_archived(c, false).unwrap();
+    app.update(|_, cx| view.update(cx, |v, cx| v.reload_inner(false, false, cx)));
+    app.run_until_parked();
+    app.update(|_, cx| assert_eq!(view.read(cx).tab_routes(), ordered));
+}
+
+#[gpui::test]
+fn project_tabs_edge_scroll_reaches_hidden_items_and_escape_restores_offset(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let ids = (0..9).map(|i| db.create_list(&format!("Project {i}")).unwrap().id).collect::<Vec<_>>();
+    let (view, app) = cx.add_window_view(|win, cx| {
+        let mut v = TodoView::new(db.clone(), win, cx);
+        v.toggle_lists(cx);
+        for id in ids.iter().chain(ids.first()) { v.select_tab_destination(View::List(*id), win, cx); }
+        v
+    });
+    app.simulate_resize(size(px(755.), px(700.)));
+    app.run_until_parked();
+    let handle = app.update(|_, cx| view.read(cx).projects.strip_scroll.clone());
+    let track = handle.bounds();
+    let start = handle.offset();
+    let from = bounds(app, &format!("project-tab-{}", ids[0])).center();
+    let edge = point(track.right() - px(4.), from.y);
+    begin(app, from, edge);
+    for _ in 0..12 { advance_frame(app, 45); }
+    assert!(handle.offset().x < start.x - px(100.));
+    app.simulate_keystrokes("escape");
+    app.run_until_parked();
+    release(app, edge);
+    assert_eq!(handle.offset(), start);
+    app.update(|_, cx| assert_eq!(view.read(cx).projects.tabs, ids));
+    begin(app, from, edge);
+    for _ in 0..65 { advance_frame(app, 45); }
+    release(app, edge);
+    app.update(|_, cx| {
+        let mut expected = ids;
+        expected.rotate_left(1);
+        assert_eq!(view.read(cx).projects.tabs, expected);
+    });
+}

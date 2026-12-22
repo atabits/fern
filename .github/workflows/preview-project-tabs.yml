@@ -40,6 +40,21 @@ jobs:
       - run: cargo build --workspace --bins --locked
       - run: cargo test --workspace --locked
 
+  mac-tab-events:
+    if: "contains(github.event.head_commit.message, '[mac inputs]')"
+    name: Check tab interactions on Apple Silicon (no packaging)
+    runs-on: macos-15
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - run: test "$(uname -m)" = arm64
+      - run: cargo test -p todo_ui -p task_ui --locked project_tabs
+
   protected-mac:
     if: "contains(github.event.head_commit.message, '[protected mac]')"
     name: Verify password-protected Apple Silicon image
@@ -128,7 +143,7 @@ jobs:
           persist-credentials: false
       - run: |
           script/linux-deps
-          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers xdotool imagemagick fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers xdotool imagemagick fonts-dejavu-core ffmpeg
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
@@ -144,6 +159,15 @@ jobs:
           name: Fern-87-Linux-window-${{ github.run_number }}
           path: dist/preview-window/*.jpg
           retention-days: 7
+
+      - name: Keep the synthetic tab interaction for visual review
+        uses: actions/upload-artifact@v4
+        if: success() && hashFiles('dist/preview-window/tab-gesture.mp4') != ''
+        with:
+          name: Fern-87-gesture-${{ github.run_number }}
+          path: dist/preview-window/tab-gesture.mp4
+          retention-days: 7
+          if-no-files-found: error
 
   wasm-check:
     if: "!contains(github.event.head_commit.message, '[compat only]')"

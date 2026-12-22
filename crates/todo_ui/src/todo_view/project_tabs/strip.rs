@@ -58,7 +58,7 @@ impl StripLayout {
     fn new(total: usize, pins: usize, space: f32, active: Option<usize>, preview: bool) -> Self {
         let ordinary = total - pins;
         let room = space - CONTROLS - pins as f32 * PIN;
-        // Reveal a name or Keep caption only if every other title remains readable.
+        // Never resize other tabs to reveal the active pin name or the Keep caption.
         let spare = room - ordinary as f32 * MAX_TAB;
         let expanded = active.filter(|&ix| (ix < pins && spare >= 78.) || (preview && spare >= 36.));
         let extra = if expanded.is_some() { spare.min(96.).floor() } else { 0. };
@@ -218,7 +218,8 @@ impl TodoView {
             .debug_selector(move || format!("tab-{}", route.slug()))
             .role(gpui::Role::Tab).aria_label(hint.clone()).aria_selected(selected)
             .relative().flex_none().w(px(width)).h(px(TAB_HEIGHT))
-            .group(group.clone()).cursor_pointer().justify_center().gap(px(7.))
+            .group(group.clone()).cursor_pointer().gap(px(7.))
+            .when(pinned, |el| el.justify_center())
             .when(!compact_pin, |el| el.px(px(12.)))
             .when(closable, |el| el.pr(px(CLOSE_SPACE)).gap(px(5.)))
             .when(selected, |el| el.track_focus(&self.projects.tab_focus)
@@ -232,7 +233,7 @@ impl TodoView {
                     cx.stop_propagation();
                     this.show_project_menu(menu, window, cx);
                 })))
-            .when(pinned || width >= 94., |el| el.child(
+            .when(pinned || draft || width >= 94., |el| el.child(
                 Icon::new(if draft && !pinned { IconName::Pencil } else { route.icon() }).size(IconSize::Small)
                     .color(if selected || draft { Color::Accent } else { Color::Icon })))
             .when(!compact_pin, |el| el.child(div().min_w_0().flex_shrink(1.)

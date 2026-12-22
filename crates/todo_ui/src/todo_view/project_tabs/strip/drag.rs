@@ -110,7 +110,7 @@ impl Gesture {
         let max = (layout.left(self.routes.len()) - layout.viewport).max(0.);
         let now = cx.background_executor().now();
         let dt = now.saturating_duration_since(self.last.replace(now)).as_secs_f32().min(0.05);
-        if self.from < layout.fixed || max == 0. || !self.in_lane(mouse, bounds, offset) {
+        if self.from < layout.fixed || max == 0. || layout.viewport <= 0. || !self.in_lane(mouse, bounds, offset) {
             return offset;
         }
         let edge = (layout.viewport * 0.24).min(30.);
@@ -131,7 +131,10 @@ impl Interaction {
     pub(super) fn held(&self, routes: &[Route], width: f32, pins: usize) -> Option<(StripLayout, f32)> {
         let hold = self.hold.as_ref()?;
         let frame = hold.frame;
-        (hold.routes == routes && frame.width == width && frame.layout.pins == pins)
+        // Today has one additional 32pt header action. Switching to or from it
+        // can change the budget even when the window itself has not resized.
+        let space = frame.layout.fixed_width + frame.layout.viewport + frame.layout.more + CONTROLS;
+        (hold.routes == routes && (frame.width - width).abs() <= 32. && space <= width && frame.layout.pins == pins)
             .then_some((frame.layout, frame.offset))
     }
 

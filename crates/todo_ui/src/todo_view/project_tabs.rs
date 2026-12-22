@@ -341,8 +341,12 @@ impl TodoView {
         self.close_project_menu(window, cx);
         if !self.is_list_archived(id) && self.lists.iter().any(|list| list.id == id) {
             self.projects.notice = None;
+            self.projects.reveal.set(None);
             if self.view != View::List(id) {
                 self.select_view(View::List(id), window, cx);
+            } else {
+                // Re-selecting the active project in All tabs reveals it after a manual scroll.
+                cx.notify();
             }
         }
     }

@@ -215,6 +215,9 @@ impl TodoView {
     /// The header menu's View: list, kanban or timeline, one at a time.
     pub(super) fn set_layout(&mut self, kanban: bool, timeline: bool, cx: &mut Context<Self>) {
         let was_board = self.uses_board_layout();
+        if self.kanban.enabled && !kanban {
+            self.stash_project_drafts(cx);
+        }
         if self.timeline.enabled != timeline {
             self.clear_multi_selection(cx);
         }
@@ -229,6 +232,9 @@ impl TodoView {
         self.timeline.from = Self::today();
         self.overlays.header_menu_open = false;
         self.sync_kanban_column_state(cx);
+        if kanban {
+            self.restore_project_drafts(cx);
+        }
         if was_board != self.uses_board_layout() {
             self.sync_layout_selection(cx);
         }

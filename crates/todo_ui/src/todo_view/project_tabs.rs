@@ -26,7 +26,6 @@ struct Position {
     id: Id,
     board: gpui::ScrollHandle,
     columns: HashMap<String, gpui::ScrollHandle>,
-    drafts: HashMap<String, (DropTarget, String)>,
     list: Option<gpui::ListOffset>,
 }
 
@@ -44,6 +43,8 @@ pub(super) struct ProjectNav {
     scroll: ListState,
     save_failed: bool,
     positions: Vec<Position>,
+    // The bounded scroll history must not evict text a user is still composing.
+    drafts: HashMap<Id, HashMap<String, (DropTarget, String)>>,
     list_top: Option<gpui::ListOffset>,
 }
 
@@ -92,6 +93,7 @@ impl TodoView {
             scroll: ListState::new(0, gpui::ListAlignment::Top, px(100.)),
             save_failed: false,
             positions: Vec::new(),
+            drafts: HashMap::new(),
             list_top: None,
         }
     }
@@ -104,15 +106,54 @@ impl TodoView {
         self.projects.input.update(cx, |input, cx| input.set_placeholder(strings.find_project, cx));
     }
 
+    pub(super) fn has_project_tabs(&self) -> bool {
+        matches!(self.view, View::List(_)) && !self.projects.pins.is_empty()
+    }
+
+    pub(super) fn stash_project_drafts(&mut self, cx: &App) {
+        let View::List(id) = self.view else { return };
+        if self.kanban.quick_adds.is_empty() || self.is_list_archived(id) {
+            return;
+        }
+        let drafts = self.projects.drafts.entry(id).or_default();
+        for (key, (target, input)) in &self.kanban.quick_adds {
+            let text = input.read(cx).text();
+            if text.is_empty() {
+                drafts.remove(key);
+            } else {
+                drafts.insert(key.clone(), (target.clone(), text.to_owned()));
+            }
+        }
+        if drafts.is_empty() {
+            self.projects.drafts.remove(&id);
+        }
+    }
+
+    pub(super) fn restore_project_drafts(&mut self, cx: &mut Context<Self>) {
+        let View::List(id) = self.view else { return };
+        if self.is_list_archived(id) {
+            return;
+        }
+        let Some(drafts) = self.projects.drafts.get_mut(&id) else { return };
+        for (key, (current, input)) in &self.kanban.quick_adds {
+            if drafts.get(key).is_some_and(|(target, _)| target == current)
+                && input.read(cx).text().is_empty()
+                && let Some((_, text)) = drafts.remove(key)
+            {
+                input.update(cx, |input, cx| input.set_text(text, cx));
+            }
+        }
+        if drafts.is_empty() {
+            self.projects.drafts.remove(&id);
+        }
+    }
+
     pub(super) fn remember_project_position(&mut self, cx: &App) {
         let View::List(id) = self.view else { return };
         if self.loaded_view.as_ref() != Some(&self.view) || self.is_list_archived(id) {
             return;
         }
-        let drafts = self.kanban.quick_adds.iter().filter_map(|(key, (target, input))| {
-            let text = input.read(cx).text();
-            (!text.is_empty()).then(|| (key.clone(), (target.clone(), text.to_owned())))
-        }).collect();
+        self.stash_project_drafts(cx);
         let list = (!self.uses_board_layout()).then(|| self.list_state.logical_scroll_top());
         let positions = &mut self.projects.positions;
         positions.retain(|p| p.id != id);
@@ -120,7 +161,6 @@ impl TodoView {
             id,
             board: std::mem::take(&mut self.kanban.scroll),
             columns: std::mem::take(&mut self.kanban.col_scrolls),
-            drafts,
             list,
         });
         positions.truncate(POSITION_HISTORY);
@@ -130,6 +170,7 @@ impl TodoView {
     pub(super) fn restore_project_position(&mut self, cx: &mut Context<Self>) {
         self.kanban.scroll = gpui::ScrollHandle::new();
         self.projects.list_top = None;
+        self.restore_project_drafts(cx);
         let View::List(id) = self.view else { return };
         let Some(ix) = self.projects.positions.iter().position(|p| p.id == id) else { return };
         let mut position = self.projects.positions.remove(ix);
@@ -141,13 +182,6 @@ impl TodoView {
         for (key, handle) in &mut self.kanban.col_scrolls {
             if let Some(previous) = position.columns.remove(key) {
                 *handle = previous;
-            }
-        }
-        for (key, (target, text)) in position.drafts {
-            if let Some((current, input)) = self.kanban.quick_adds.get(&key)
-                && target == *current && input.read(cx).text().is_empty()
-            {
-                input.update(cx, |input, cx| input.set_text(text, cx));
             }
         }
     }
@@ -525,7 +559,7 @@ impl TodoView {
                 .min_w_0().max_w_full().flex_shrink(1.).gap(px(6.))
                 .cursor_pointer()
                 .when(compact, |el| el
-                    .flex_1().max_w(px(148.)).h(px(36.)).px_2()
+                    .flex_1().max_w(px(124.)).h(px(36.)).px_2()
                     .border_b_2().border_color(colors.accent.opacity(f32::from(selected)))
                     .when(selected, |el| el.bg(colors.accent.opacity(0.065))))
                 .when(!compact, |el| el.rounded(px(5.)).py(px(3.)).pr_1())
@@ -572,8 +606,44 @@ impl TodoView {
                     .when(hidden > 0, |el| el.child(Label::new(format!("+{hidden}")).size(LabelSize::Small).color(Color::Muted))),
             ))
             .when(self.projects.open, |el| el.child(
-                PopoverAttachment::new(Placement::BelowLeft, self.render_project_menu(window, cx)),
+                PopoverAttachment::new(Placement::BelowLeft, div().pt(px(10.)).child(self.render_project_menu(window, cx))),
             ))
+            .into_any_element()
+    }
+
+    /// Use the existing per-project layout and its normal selection/column lifecycle.
+    /// Timeline and other view options remain in the header's existing menu.
+    pub(super) fn project_layout_switch(&self, cx: &mut Context<Self>) -> AnyElement {
+        let strings = i18n::t(cx);
+        let theme = cx.theme().clone();
+        let colors = theme.colors();
+        let board = self.kanban.enabled;
+        let (icon, current, destination) = if board {
+            (IconName::Kanban, strings.layout_kanban, strings.layout_list)
+        } else {
+            (IconName::List, strings.layout_list, strings.layout_kanban)
+        };
+        let hint = format!("{current} → {destination}");
+        h_flex().id("project-layout-switch")
+            .debug_selector(|| "project-layout-switch".to_owned())
+            .role(gpui::Role::Button).aria_label(hint.clone()).tab_index(0)
+            .flex_none().max_w(px(128.)).h(px(28.)).px_2().gap_1().rounded(px(6.))
+            .border_1().border_color(gpui::transparent_black())
+            .focus_visible(|style| style.border_color(colors.accent))
+            .bg(colors.element_selected).cursor_pointer()
+            .hover(|s| s.bg(colors.element_hover))
+            .tooltip(Tooltip::text(hint))
+            .child(Icon::new(icon).size(IconSize::Small).color(Color::Accent))
+            .child(Label::new(current).size(LabelSize::Small).color(Color::Accent).truncate())
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers == gpui::Modifiers::default()
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    cx.stop_propagation();
+                    this.set_layout(!board, false, cx);
+                }
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_layout(!board, false, cx)))
             .into_any_element()
     }
 

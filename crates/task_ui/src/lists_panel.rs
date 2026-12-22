@@ -229,7 +229,7 @@ pub struct Props<'a> {
 /// What the lists column asks of the view, besides selecting a view.
 #[derive(Clone, Debug)]
 pub enum PanelEvent {
-    /// A primary click previews the project, a double-click or platform modifier keeps it.
+    /// Ordinary clicks navigate. Middle-click, a platform modifier or a double click keeps the project.
     OpenProject { id: Id, keep: bool },
     /// The Tags heading: its "+", its "…" menu (at that point) and folding the section.
     AddTag,

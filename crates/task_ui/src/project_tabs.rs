@@ -276,6 +276,38 @@ mod tests {
     }
 
     #[test]
+    fn project_tabs_single_navigation_retains_undo_and_invisible_slots() -> Result<()> {
+        let db = Store::open_in_memory()?;
+        let hidden = db.create_list("Hidden")?.id;
+        let current = db.create_list("Current")?.id;
+        let recent = db.create_list("Closed")?.id;
+        db.set_list_archived(hidden, true)?;
+        let cursor = db.changes_since(0)?.1;
+        let mut tabs = ProjectTabs::load(&db)?;
+        for id in [hidden, current, recent] {
+            tabs.visit(&db, id)?;
+        }
+        assert!(tabs.close(&db, recent)?);
+        tabs.leave_single(&db, current)?;
+        assert_eq!(ProjectTabs::load(&db)?.open, [hidden]);
+        assert_eq!(tabs.closed, [(recent, 2)]);
+        assert_eq!(tabs.last_batch, tabs.closed);
+        tabs.preview(&db, current)?;
+        tabs.leave_single(&db, current)?;
+        assert_eq!(tabs.preview_id(), None);
+        tabs.visit(&db, current)?;
+        // A second view may have pinned the page since this window loaded it.
+        ProjectTabs::load(&db)?.toggle_pin(&db, current)?;
+        tabs.leave_single(&db, current)?;
+        let latest = ProjectTabs::load(&db)?;
+        assert_eq!(latest.open, [hidden, current]);
+        assert_eq!(latest.pins, [current]);
+        assert_eq!(tabs.closed, [(recent, 2)]);
+        assert!(db.changes_since(cursor)?.0.is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn project_tabs_are_local_across_sync_rename_archive_restore_and_deletion() -> Result<()> {
         let a = Store::open_in_memory()?;
         let b = Store::open_in_memory()?;

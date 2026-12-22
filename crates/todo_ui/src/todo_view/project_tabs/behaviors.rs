@@ -609,7 +609,7 @@ fn project_tabs_automatic_navigation_only_opens_a_second_tab_on_request(cx: &mut
     app.simulate_resize(size(px(1220.), px(740.)));
     app.run_until_parked();
     let header = app.debug_bounds("todo-task-header").unwrap();
-    let check = |app: &mut VisualTestContext, current, visible, expected: &[Route]| {
+    let check = |app: &mut VisualTestContext, current: View, visible: bool, expected: &[Route]| {
         assert_eq!(app.debug_bounds("project-tabs").is_some(), visible);
         assert_eq!(app.debug_bounds("project-tabs-more").is_some(), visible);
         assert_eq!(app.debug_bounds("task-single-title").is_some(), !visible);
@@ -724,4 +724,40 @@ fn project_tabs_never_keeps_order_and_pins_across_navigation_and_restart(cx: &mu
     assert!(app.debug_bounds("project-tabs").is_some());
     assert_eq!(db.setting("project_tabs:open:v1").unwrap().unwrap(), format!("{b}\n{c}"));
     assert!(db.changes_since(cursor).unwrap().0.is_empty());
+}
+
+#[gpui::test]
+fn project_tabs_plain_heading_stays_usable_at_small_widths(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let id = db.create_list("Project name that exceeds the available space in a small window").unwrap().id;
+    let (view, app) = cx.add_window_view(|window, cx| {
+        let mut v = TodoView::new(db.clone(), window, cx);
+        v.toggle_lists(cx);
+        v.select_view(View::List(id), window, cx);
+        v
+    });
+    for mode in [TabBarMode::Automatic, TabBarMode::Never, TabBarMode::Always, TabBarMode::Automatic] {
+        db.update_preferences(|p| p.tab_bar = mode).unwrap();
+        app.update(|_, cx| view.update(cx, |v, cx| v.reload(cx)));
+        for width in [402., 640., 1150.] {
+            app.simulate_resize(size(px(width), px(700.)));
+            app.run_until_parked();
+            let visible = mode == TabBarMode::Always;
+            let header = app.debug_bounds("todo-task-header").unwrap();
+            let layout = app.debug_bounds("project-layout-switch").unwrap();
+            let more = app.debug_bounds("todo-header-more").unwrap();
+            let heading = app.debug_bounds(if visible { "project-tabs" } else { "task-single-title" }).unwrap();
+            assert!(heading.size.width >= px(65.) && heading.right() <= layout.left());
+            assert!(layout.right() <= more.left() && more.right() <= px(width));
+            assert_eq!(header.top(), px(0.));
+            assert_eq!(app.debug_bounds("project-tabs-add").is_some(), mode != TabBarMode::Never);
+            assert_eq!(app.debug_bounds("project-tabs-more").is_some(), visible);
+            app.update(|_, cx| assert_eq!(view.read(cx).view, View::List(id)));
+        }
+        click(app, "project-layout-switch");
+        assert!(app.debug_bounds("tab-board").is_some());
+        app.simulate_keystrokes("escape");
+        app.run_until_parked();
+    }
 }

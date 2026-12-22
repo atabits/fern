@@ -133,20 +133,33 @@ def run_clean(stream):
         click(176)
         capture('all-back')
         main_id = wid
-        prior = set(xdo('search', '--onlyvisible', '--name', '.*').splitlines())
-        xdo('key', 'g', 's')
-        time.sleep(1.8)
-        settings = set(xdo('search', '--onlyvisible', '--name', '.*').splitlines()) - prior
-        print('New windows:', [(item, xdo('getwindowname', item)) for item in settings])
-        wid = next(item for item in settings if xdo('getwindowname', item).strip())
-        xdo('windowfocus', wid)
-        xdo('windowsize', wid, 900, 740)
-        xdo('mousemove', '--window', wid, 30, 700)
-        capture('appearance')
-        xdo('key', 'Escape')
-        time.sleep(0.8)
-        wid = main_id
-        xdo('windowfocus', wid)
+        for code, choice in [('never', 358), ('always', 325), ('auto', 291)]:
+            prior = set(xdo('search', '--onlyvisible', '--name', '.*').splitlines())
+            xdo('key', 'g', 's')
+            time.sleep(1.5)
+            settings = set(xdo('search', '--onlyvisible', '--name', '.*').splitlines()) - prior
+            wid = next(item for item in settings if xdo('getwindowname', item).strip())
+            xdo('windowfocus', wid)
+            xdo('windowsize', wid, 900, 740)
+            xdo('mousemove', '--window', wid, 30, 700)
+            if code == 'never':
+                capture('appearance')
+            time.sleep(0.6)
+            click(832, 255)
+            if code == 'never':
+                capture('mode-options')
+            click(775, choice)
+            time.sleep(0.5)
+            with sqlite3.connect(clean_path.as_uri() + '?mode=ro', uri=True) as db:
+                value = db.execute("SELECT value FROM settings WHERE key='appearance.project_tabs'").fetchone()
+                assert value == (code,), (code, value)
+            xdo('key', 'Escape')
+            time.sleep(0.8)
+            wid = main_id
+            xdo('windowfocus', wid)
+            capture('mode-' + code)
+            assert clean_state()[1] == [items['Travel'], items['Studio']]
+        print('Verified native Appearance menu changed all three modes and retained the open projects')
         xdo('key', 'ctrl+q')
         assert proc.wait(timeout=15) == 0
         _, tabs, prefs = clean_state()
@@ -154,6 +167,81 @@ def run_clean(stream):
         assert session['section'] == session['active'] == 'all' and session['sidebar'] is False, session
         assert tabs == [items['Travel'], items['Studio']]
         print('Verified automatic tabs, hidden sidebar, return to All and settings')
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+# A third, disposable snapshot of the built-in demo lets us compare the same
+# board with a plain title, an explicit second tab and a single pin.
+def run_focus(stream):
+    global wid, proc
+    home = out.resolve() / 'focus-only'
+    profile = home / 'Fern Tabs Preview 4' / 'tasks.db'
+    profile.parent.mkdir(parents=True)
+    work = initial_tabs[0]
+    personal = initial_tabs[1]
+    with sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True) as src, sqlite3.connect(profile) as db:
+        src.backup(db)
+        db.execute("DELETE FROM settings WHERE key LIKE 'project_tabs:%'")
+        db.execute("INSERT INTO settings(key, value) VALUES('project_tabs:open:v1', ?)", (work,))
+        state = json.dumps({'sidebar': True, 'active': 'list:' + work})
+        db.execute("INSERT INTO settings(key, value) VALUES('project_tabs:session:v1', ?)", (state,))
+    def inspect(expected):
+        with sqlite3.connect(profile.as_uri() + '?mode=ro', uri=True) as db:
+            assert db.execute('SELECT COUNT(*) FROM tasks').fetchone()[0] == initial_tasks
+            items = dict(db.execute("SELECT key, value FROM settings WHERE key LIKE 'project_tabs:%'"))
+            opened = items.get('project_tabs:open:v1', '').splitlines()
+            assert opened == expected, (opened, expected)
+            return items
+    def launch():
+        global wid, proc
+        proc = sp.Popen([exe], env={**os.environ, 'XDG_DATA_HOME': str(home)}, stdout=stream, stderr=sp.STDOUT)
+        for _ in range(45):
+            time.sleep(0.55)
+            assert proc.poll() is None, 'focus profile launch failed'
+            try:
+                wid = xdo('search', '--onlyvisible', '--name', 'Fern Tabs Preview 4').splitlines()[0]
+                break
+            except (sp.CalledProcessError, IndexError):
+                pass
+        xdo('windowsize', wid, 1140, 720)
+        xdo('windowfocus', wid)
+        xdo('mousemove', '--window', wid, 1100, 670)
+    try:
+        launch()
+        capture('focus-work')
+        inspect([work])
+        click(145, 354)
+        capture('focus-personal')
+        assert inspect([])['project_tabs:recent:v1'].splitlines()[0] == personal
+        click(145, 317, 2)
+        capture('focus-two')
+        inspect([personal, work])
+        click(550, 27, 2)
+        capture('focus-back')
+        inspect([personal])
+        xdo('key', 'ctrl+shift+t')
+        time.sleep(0.7)
+        inspect([personal, work])
+        click(290)
+        time.sleep(0.6)
+        xdo('windowsize', wid, 640, 720)
+        capture('focus-compact')
+        xdo('key', 'ctrl+q')
+        assert proc.wait(timeout=15) == 0
+        saved = json.loads(inspect([personal, work])['project_tabs:session:v1'])
+        assert saved['active'] == 'list:' + work and saved['sidebar'] is False, saved
+        with sqlite3.connect(profile) as db:
+            db.execute("UPDATE settings SET value=? WHERE key='project_tabs:open:v1'", (work,))
+            db.execute("UPDATE settings SET value=? WHERE key='project_tabs:session:v1'", (state,))
+            db.execute("INSERT OR REPLACE INTO settings(key, value) VALUES('project_tabs:pins:v1', ?)", (work,))
+        launch()
+        capture('focus-pin')
+        assert inspect([work])['project_tabs:pins:v1'] == work
+        xdo('key', 'ctrl+q')
+        assert proc.wait(timeout=15) == 0
+        print('Verified real board, single-page replacement, two tabs, collapse, reopen, narrow window and one pin')
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -169,6 +257,16 @@ with (out / 'blank.log').open('w') as stream:
         traceback.print_exc()
         clean_error = error
         print((out / 'blank.log').read_text(errors='replace')[-1800:])
+
+focus_error = None
+with (out / 'focus.log').open('w') as stream:
+    try:
+        run_focus(stream)
+    except Exception as error:
+        import traceback
+        traceback.print_exc()
+        focus_error = error
+        print((out / 'focus.log').read_text(errors='replace')[-1800:])
 
 with log.open('w') as stream:
     proc = sp.Popen([exe], stdout=stream, stderr=sp.STDOUT)
@@ -424,3 +522,5 @@ with log.open('w') as stream:
 
 if clean_error is not None:
     raise clean_error
+if focus_error is not None:
+    raise focus_error

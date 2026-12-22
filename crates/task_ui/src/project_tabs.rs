@@ -7,6 +7,9 @@ use anyhow::Result;
 use fern_core::{Id, List, Store};
 
 const PINS: &str = "project_tabs:pins:v1";
+// Normal tabs also retain a pinned project's previous slot. Changing the pin state only
+// changes the pin list. Older clients can continue to read PINS and RECENT independently.
+const OPEN: &str = "project_tabs:open:v1";
 const RECENT: &str = "project_tabs:recent:v1";
 const HISTORY: usize = 12;
 const RECENT_SHOWN: usize = 5;
@@ -15,11 +18,14 @@ const RECENT_SHOWN: usize = 5;
 pub struct ProjectTabs {
     pins: Vec<Id>,
     recent: Vec<Id>,
+    open: Vec<Id>,
+    // Closing a tab never deletes or archives its project. Undo is window-local.
+    closed: Vec<(Id, usize)>,
 }
 
 impl ProjectTabs {
     pub fn load(store: &Store) -> Result<Self> {
-        let settings = store.settings_batch(&[PINS, RECENT], &[])?;
+        let settings = store.settings_batch(&[PINS, RECENT, OPEN], &[])?;
         let read = |key: &str| {
             let mut seen = HashSet::new();
             settings.get(key).into_iter().flat_map(|s| s.lines())
@@ -29,7 +35,7 @@ impl ProjectTabs {
         };
         let mut recent = read(RECENT);
         recent.truncate(HISTORY);
-        Ok(Self { pins: read(PINS), recent })
+        Ok(Self { pins: read(PINS), recent, open: read(OPEN), closed: Vec::new() })
     }
 
     fn save(store: &Store, key: &str, ids: &[Id]) -> Result<()> {
@@ -37,20 +43,49 @@ impl ProjectTabs {
         store.set_setting(key, &value)
     }
 
+    fn save_open(&mut self, store: &Store, open: Vec<Id>) -> Result<()> {
+        Self::save(store, OPEN, &open)?;
+        self.open = open;
+        Ok(())
+    }
+
+    fn ensure_open(&mut self, store: &Store, id: Id) -> Result<()> {
+        if !self.open.contains(&id) {
+            let mut open = Self::load(store)?.open;
+            if !open.contains(&id) {
+                let slot = self.closed.iter().find(|item| item.0 == id)
+                    .map_or(open.len(), |item| item.1.min(open.len()));
+                open.insert(slot, id);
+                self.save_open(store, open)?;
+            } else {
+                self.open = open;
+            }
+        }
+        self.closed.retain(|item| item.0 != id);
+        Ok(())
+    }
+
     pub fn toggle_pin(&mut self, store: &Store, id: Id) -> Result<()> {
         // Read before writing so an earlier failed load cannot erase existing shortcuts.
         let mut pins = Self::load(store)?.pins;
         if let Some(index) = pins.iter().position(|&pin| pin == id) {
+            // A legacy pin might never have had a normal slot. Save it before removing
+            // the pin, so a failed write cannot make the project disappear from the strip.
+            self.ensure_open(store, id)?;
             pins.remove(index);
         } else {
             pins.push(id);
         }
         Self::save(store, PINS, &pins)?;
         self.pins = pins;
+        self.closed.retain(|item| item.0 != id);
         Ok(())
     }
 
     pub fn visit(&mut self, store: &Store, id: Id) -> Result<()> {
+        if !self.pins.contains(&id) {
+            self.ensure_open(store, id)?;
+        }
         if self.recent.first() == Some(&id) {
             return Ok(());
         }
@@ -61,6 +96,59 @@ impl ProjectTabs {
         Self::save(store, RECENT, &recent)?;
         self.recent = recent;
         Ok(())
+    }
+
+    /// Pinned projects cannot be accidentally closed with the middle button or Delete.
+    pub fn close(&mut self, store: &Store, id: Id) -> Result<bool> {
+        let saved = Self::load(store)?;
+        if saved.pins.contains(&id) {
+            return Ok(false);
+        }
+        let mut open = saved.open;
+        let Some(slot) = open.iter().position(|&item| item == id) else { return Ok(false) };
+        open.remove(slot);
+        self.save_open(store, open)?;
+        self.closed.retain(|item| item.0 != id);
+        self.closed.insert(0, (id, slot));
+        self.closed.truncate(HISTORY);
+        Ok(true)
+    }
+
+    /// Dragging or moving to the adjacent tab never crosses the pinned boundary.
+    /// Hidden projects and pin placeholders retain their slots through a reorder.
+    pub fn move_to(&mut self, store: &Store, id: Id, target: Id, visible: &[Id]) -> Result<()> {
+        let saved = Self::load(store)?;
+        let pinned = saved.pins.contains(&id);
+        if id == target || pinned != saved.pins.contains(&target) {
+            return Ok(());
+        }
+        let mut order = if pinned { saved.pins.clone() } else { saved.open };
+        let slots: Vec<_> = order.iter().enumerate()
+            .filter(|(_, item)| visible.contains(item) && (pinned || !saved.pins.contains(item)))
+            .map(|(ix, _)| ix).collect();
+        let slot = |id| slots.iter().position(|&index| order[index] == id);
+        let (Some(from), Some(to)) = (slot(id), slot(target)) else { return Ok(()) };
+        let mut row: Vec<_> = slots.iter().map(|&index| order[index]).collect();
+        row.remove(from);
+        row.insert(to, id);
+        for (index, item) in slots.into_iter().zip(row) {
+            order[index] = item;
+        }
+        if pinned {
+            Self::save(store, PINS, &order)?;
+            self.pins = order;
+        } else {
+            self.save_open(store, order)?;
+        }
+        Ok(())
+    }
+
+    pub fn strip(&self, lists: &[List], archived: &HashSet<Id>) -> (Vec<Id>, Vec<Id>) {
+        let active: HashSet<_> = lists.iter().map(|l| l.id).filter(|id| !archived.contains(id)).collect();
+        let tabs = self.pins.iter().chain(self.open.iter().filter(|id| !self.pins.contains(id)))
+            .copied().filter(|id| active.contains(id)).collect();
+        let closed = self.closed.iter().map(|item| item.0).filter(|id| active.contains(id)).collect();
+        (tabs, closed)
     }
 
     /// Never prune the saved IDs on refresh. Projects can be absent mid-sync, or unarchived
@@ -143,6 +231,44 @@ mod tests {
         pull(&mut cursor)?;
         assert_eq!(visible(&b), (vec![], vec![]));
         assert_eq!(visible(&a), (vec![other], vec![parent]));
+        Ok(())
+    }
+
+    #[test]
+    fn project_tabs_keep_order_reopen_and_restore_pin_slots_without_syncing() -> Result<()> {
+        let db = Store::open_in_memory()?;
+        let a = db.create_list("A")?.id;
+        let b = db.create_list("B")?.id;
+        let c = db.create_list("C")?.id;
+        let d = db.create_list("D")?.id;
+        let lists = db.lists()?;
+        let row = |tabs: &ProjectTabs| tabs.strip(&lists, &HashSet::new());
+        let cursor = db.changes_since(0)?.1;
+        let mut tabs = ProjectTabs::load(&db)?;
+        for id in [a, b, c, d, a, b] {
+            tabs.visit(&db, id)?;
+        }
+        assert_eq!(row(&tabs), (vec![a, b, c, d], vec![]));
+        tabs.toggle_pin(&db, b)?;
+        tabs.toggle_pin(&db, c)?;
+        assert!(!tabs.close(&db, b)?);
+        tabs.move_to(&db, d, b, &row(&tabs).0)?;
+        assert_eq!(row(&tabs).0, [b, c, a, d]);
+        tabs.move_to(&db, b, c, &row(&tabs).0)?;
+        tabs.move_to(&db, d, a, &row(&tabs).0)?;
+        assert_eq!(row(&tabs).0, [c, b, d, a]);
+        tabs.toggle_pin(&db, b)?;
+        tabs.toggle_pin(&db, c)?;
+        assert_eq!(row(&tabs).0, [d, b, c, a]);
+        assert!(tabs.close(&db, b)?);
+        assert!(tabs.close(&db, d)?);
+        assert_eq!(row(&tabs), (vec![c, a], vec![d, b]));
+        assert_eq!(tabs.strip(&lists, &HashSet::from([b, c])), (vec![a], vec![d]));
+        tabs.visit(&db, d)?;
+        tabs.visit(&db, b)?;
+        assert_eq!(row(&tabs), (vec![d, b, c, a], vec![]));
+        assert_eq!(row(&ProjectTabs::load(&db)?), row(&tabs));
+        assert!(db.changes_since(cursor)?.0.is_empty());
         Ok(())
     }
 

@@ -849,4 +849,73 @@ mod tests {
         assert_eq!(store.lists().unwrap().len(), 3);
         assert!(store.changes_since(cursor).unwrap().0.is_empty());
     }
+
+    #[gpui::test]
+    fn project_tabs_keep_header_and_restore_only_matching_details(cx: &mut gpui::TestAppContext) {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let [board, list, other] = ["Studio", "Inbox zero", "Travel"].map(|name| store.create_list(name).unwrap().id);
+        store.set_setting(&format!("kanban:list:{board}"), "1").unwrap();
+        let task = store.add_task("Keep this detail").unwrap().id;
+        store.set_list(task, Some(board)).unwrap();
+        let row = store.add_task("List item").unwrap().id;
+        store.set_list(row, Some(list)).unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+            cx.set_reduce_motion(true);
+            crate::keymap::load_default(&assets::Assets, cx).unwrap();
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut v = TodoView::new(store.clone(), window, cx);
+            v.toggle_lists(cx);
+            for id in [board, list, other, board] {
+                v.select_view(View::List(id), window, cx);
+            }
+            v
+        });
+        cx.simulate_resize(gpui::size(px(1280.), px(800.)));
+        cx.run_until_parked();
+        let tab = |cx: &mut gpui::VisualTestContext| cx.debug_bounds(format!("project-tab-{list}").leak()).unwrap();
+        let original = tab(cx);
+        cx.update(|_, cx| view.update(cx, |v, cx| v.select(task, cx)));
+        cx.run_until_parked();
+        assert_eq!(original, tab(cx));
+        cx.simulate_click(original.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(original, tab(cx));
+        cx.update(|_, cx| assert_eq!(view.read(cx).selected, Some(row)));
+        cx.simulate_keystrokes("ctrl-shift-tab");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).view, View::List(board));
+            assert_eq!(view.read(cx).selected, Some(task));
+        });
+        cx.simulate_keystrokes("ctrl-tab");
+        cx.run_until_parked();
+        store.set_list(task, Some(other)).unwrap();
+        let target = cx.debug_bounds(format!("project-tab-{board}").leak()).unwrap();
+        cx.simulate_click(target.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let v = view.read(cx);
+            assert_eq!(v.view, View::List(board));
+            assert_eq!(v.selected, None, "never resurrect a task moved out by a different client");
+        });
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-t" } else { "ctrl-t" });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("project-switcher").is_some());
+        cx.simulate_input("studio");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).projects.tabs, [board, list, other]));
+        let close = cx.debug_bounds(format!("project-close-{list}").leak()).unwrap().center();
+        cx.simulate_click(close, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-shift-t" } else { "ctrl-shift-t" });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(view.read(cx).view, View::List(list));
+            assert_eq!(view.read(cx).projects.tabs, [board, list, other]);
+        });
+    }
 }

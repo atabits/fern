@@ -2,9 +2,10 @@
 fn preview_projects(store: &Store) -> Result<fern_core::Id> {
     let today = chrono::Local::now().date_naive();
     store.set_setting("locale", "ru")?;
+    store.set_setting("last_started_version", env!("CARGO_PKG_VERSION"))?;
     store.set_setting("theme", "dark")?;
     store.set_setting("theme.dark", "darkgreen")?;
-    store.set_setting("kanban:column_size", "l")?;
+    store.set_setting("kanban:column_size", "m")?;
     store.set_setting("plugins_safe_mode", "1")?;
     let mut tabs = task_ui::project_tabs::ProjectTabs::load(store)?;
     let mut ids = Vec::new();
@@ -15,7 +16,7 @@ fn preview_projects(store: &Store) -> Result<fern_core::Id> {
     ].into_iter().enumerate() {
         let id = store.create_list(name)?.id;
         store.set_list_color(id, Some(color))?;
-        if index < 5 {
+        if index == 2 {
             tabs.toggle_pin(store, id)?;
         }
         if !matches!(index, 1 | 4 | 7) {
@@ -25,7 +26,7 @@ fn preview_projects(store: &Store) -> Result<fern_core::Id> {
         }
         ids.push(id);
     }
-    for index in [6, 3, 5, 0] {
+    for index in [0, 1, 3, 0] {
         tabs.visit(store, ids[index])?;
     }
     for (name, color) in [

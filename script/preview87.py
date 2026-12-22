@@ -11,8 +11,8 @@ import sys
 import tempfile
 import time
 
-APP = 'Fern Tabs Preview'
-ID = 'io.github.atabits.fern.preview87'
+APP = 'Fern Tabs Preview 2'
+ID = 'io.github.atabits.fern.preview87.v2'
 TARGET = 'aarch64-apple-darwin'
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
@@ -33,12 +33,12 @@ def prepare():
     # Force a new namespace even with an existing portable installation or FERN_DATA_DIR.
     paths = Path('crates/desktop_common/src/paths.rs')
     body = span(paths.read_text(), 'pub fn data_dir()', '/// Where temporary files', '''pub fn data_dir() -> Result<std::path::PathBuf> {
-    Ok(dirs::data_dir().context("cannot determine the user data directory")?.join("Fern Tabs Preview"))
+    Ok(dirs::data_dir().context("cannot determine the user data directory")?.join("Fern Tabs Preview 2"))
 }
 
 ''')
     body = span(body, 'pub fn scratch_dir()', '/// Where attached files', '''pub fn scratch_dir() -> std::io::Result<std::path::PathBuf> {
-    let cache = std::env::temp_dir().join("fern-tabs-preview87");
+    let cache = std::env::temp_dir().join("fern-tabs-preview87-v2");
     std::fs::create_dir_all(&cache)?;
     Ok(cache)
 }
@@ -61,10 +61,14 @@ def prepare():
     if args.iter().any(|a| a == "--check-preview") {
         let lists = store.lists()?;
         let archived = fern_core::ListTree::build(&lists).effectively_archived_ids();
-        let shortcuts = task_ui::project_tabs::ProjectTabs::load(&store)?.visible(&lists, &archived);
-        anyhow::ensure!(lists.len() == 8 && shortcuts.0.len() == 5 && shortcuts.1.len() == 2);
-        anyhow::ensure!(dir.ends_with("Fern Tabs Preview"));
-        println!("Standalone profile verified: 8 projects / 5 pins / 2 recent / sync off");
+        let saved = task_ui::project_tabs::ProjectTabs::load(&store)?;
+        let shortcuts = saved.visible(&lists, &archived);
+        let (row, closed) = saved.strip(&lists, &archived);
+        let names = row.iter().filter_map(|id| lists.iter().find(|l| l.id == *id)).map(|l| l.name.as_str()).collect::<Vec<_>>();
+        anyhow::ensure!(names == ["Fern", "Работа", "Личное", "Лиссабон"] && closed.is_empty());
+        anyhow::ensure!(lists.len() == 8 && shortcuts.0.len() == 1 && shortcuts.1.len() == 3);
+        anyhow::ensure!(dir.ends_with("Fern Tabs Preview 2"));
+        println!("Standalone profile verified: 8 projects / 4 tabs / 1 pinned / sync off");
         return Ok(());
     }
     let store = Rc::new(store);''')
@@ -86,10 +90,10 @@ def prepare():
     ]:
         body = replace(body, line + '\n', '')
     body = replace(body, '                touch::init(window, cx);', '''                touch::init(window, cx);
-                window.set_window_title("Fern Tabs Preview · #87");''')
+                window.set_window_title("Fern Tabs Preview 2 · #87");''')
     body = replace(body, '        cx.activate(true);', '''        println!("preview window mounted");
         cx.activate(true);''')
-    body = replace(body, 'app_id: Some(desktop_common::app_id()),', 'app_id: Some("io.github.atabits.fern.preview87".into()),')
+    body = replace(body, 'app_id: Some(desktop_common::app_id()),', 'app_id: Some("io.github.atabits.fern.preview87.v2".into()),')
     body = replace(body, '    let ipc_rx = instance_guard.take_receiver();', '    let _ipc_rx = instance_guard.take_receiver();')
     body = span(body, '    let safe_mode_setting = store', '    let initial_link = cli.deep_link;', '')
     source.write_text(body)
@@ -99,8 +103,13 @@ def prepare():
     body = source.read_text()
     body = replace(body, '        let todo = cx.new(|cx| TodoView::new(store.clone(), window, cx));', '''        let todo = cx.new(|cx| {
             let mut todo = TodoView::new(store.clone(), window, cx);
-            if let Some(id) = store.setting("demo_start_project").ok().flatten()
-                .and_then(|id| id.parse::<fern_core::Id>().ok())
+            let row = store.lists().ok().and_then(|lists| {
+                let archived = fern_core::ListTree::build(&lists).effectively_archived_ids();
+                Some(task_ui::project_tabs::ProjectTabs::load(&store).ok()?.strip(&lists, &archived).0)
+            }).unwrap_or_default();
+            let recent = store.setting("project_tabs:recent:v1").ok().flatten().unwrap_or_default();
+            if let Some(id) = recent.lines().filter_map(|s| s.parse::<fern_core::Id>().ok())
+                .find(|id| row.contains(id)).or_else(|| row.first().copied())
             {
                 todo.select_view(fern_core::View::List(id), window, cx);
                 todo.toggle_lists(cx);
@@ -117,7 +126,7 @@ def prepare():
     body = span(body, '    fn open_settings_at(', '    /// Opens a task from a ', '''    fn open_settings_at(&mut self, _: Option<Rc<ReleaseNotes>>, _: Option<settings_window::Page>,
         window: &mut Window, cx: &mut Context<Self>) {
         self.account_menu_open = false;
-        let prompt = window.prompt(gpui::PromptLevel::Info, "Fern Tabs Preview · #87",
+        let prompt = window.prompt(gpui::PromptLevel::Info, "Fern Tabs Preview 2 · #87",
             Some("Демо работает на отдельном профиле. Настройки аккаунта и синхронизация отключены."),
             &["OK"], cx);
         cx.spawn(async move |_, _| { let _ = prompt.await; }).detach();
@@ -143,9 +152,10 @@ def check_profile(exe, base):
     profile = Path.home() / 'Library/Application Support' / APP / 'tasks.db'
     assert profile.is_file()
     with sqlite3.connect(f'file:{profile}?mode=ro', uri=True) as db:
-        settings = dict(db.execute("SELECT key, value FROM settings WHERE key IN ('demo_start_project', 'project_tabs:pins:v1', 'locale')"))
+        settings = dict(db.execute("SELECT key, value FROM settings WHERE key IN ('demo_start_project', 'project_tabs:pins:v1', 'project_tabs:open:v1', 'locale')"))
         assert settings['locale'] == 'ru'
-        assert settings['project_tabs:pins:v1'].splitlines()[0] == settings['demo_start_project']
+        assert settings['project_tabs:open:v1'].splitlines()[0] == settings['demo_start_project']
+        assert settings['project_tabs:pins:v1'] != settings['demo_start_project']
     return env
 
 
@@ -254,7 +264,7 @@ def package(target):
         print(f'DMG SHA256 {digest}  {name}')
         (dist / 'SHA256.txt').write_text(f'{digest}  {name}\n')
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-            summary.write(f'### Fern Tabs Preview · Apple Silicon\n\n{version} · arm64 · ad hoc · offline sample profile\n\n')
+            summary.write(f'### Fern Tabs Preview 2 · Apple Silicon\n\n{version} · arm64 · ad hoc · offline sample profile\n\n')
             summary.write(f'Verified DMG SHA-256: {digest}\n\n')
 
 

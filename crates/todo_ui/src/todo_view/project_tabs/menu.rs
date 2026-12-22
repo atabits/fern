@@ -1,0 +1,185 @@
+//! Keyboard and pointer share the same commands. Actions refer to project IDs so a
+//! refresh between opening a menu and choosing an item cannot retarget the click.
+use super::*;
+
+#[derive(Clone, Copy)]
+enum Action {
+    TogglePin(Id),
+    Move(Id, Id),
+    Close(Id),
+    Reopen(Id),
+    Layout(bool, bool),
+    Workflow,
+}
+
+struct Command {
+    id: &'static str,
+    label: &'static str,
+    icon: IconName,
+    checked: bool,
+    action: Action,
+}
+
+impl TodoView {
+    fn project_commands(&self, menu: Menu, strings: &'static Strings) -> Vec<Command> {
+        let mut commands = Vec::new();
+        let mut add = |id, label, icon, checked, action| {
+            commands.push(Command { id, label, icon, checked, action });
+        };
+        match menu {
+            Menu::Actions(id) => {
+                let pinned = self.projects.pins.contains(&id);
+                add("tab-pin", if pinned { strings.unpin } else { strings.pin },
+                    IconName::Pin, false, Action::TogglePin(id));
+                if let Some(left) = self.adjacent_project(id, -1) {
+                    add("tab-left", strings.project_tabs_left, IconName::ChevronLeft, false, Action::Move(id, left));
+                }
+                if let Some(right) = self.adjacent_project(id, 1) {
+                    add("tab-right", strings.project_tabs_right, IconName::ChevronRight, false, Action::Move(id, right));
+                }
+                if !pinned {
+                    add("tab-close", strings.project_tabs_close, IconName::X, false, Action::Close(id));
+                }
+                if let Some(&last) = self.projects.closed.first() {
+                    add("tab-reopen", strings.project_tabs_reopen, IconName::RotateCcw, false, Action::Reopen(last));
+                }
+            }
+            Menu::Layout => {
+                let board = self.kanban.enabled;
+                let timeline = self.uses_timeline_layout();
+                add("tab-list", strings.layout_list, IconName::List, !board && !timeline, Action::Layout(false, false));
+                add("tab-board", strings.layout_kanban, IconName::Kanban, board, Action::Layout(true, false));
+                add("tab-timeline", strings.layout_timeline, IconName::ChartGantt, timeline, Action::Layout(false, true));
+                if board {
+                    add("tab-workflow", strings.kanban_workflow, IconName::ListChecks, self.kanban.workflow, Action::Workflow);
+                }
+            }
+            _ => {}
+        }
+        commands
+    }
+
+    fn run_project_command(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_project_menu(window, cx);
+        match action {
+            Action::TogglePin(id) => self.toggle_project_pin(id, window, cx),
+            Action::Move(id, target) => self.move_project_tab(id, target, cx),
+            Action::Close(id) => self.close_project_tab(id, window, cx),
+            Action::Reopen(id) => self.open_project_tab(id, window, cx),
+            Action::Layout(board, timeline) => {
+                if (self.kanban.enabled, self.uses_timeline_layout()) != (board, timeline) {
+                    self.set_layout(board, timeline, cx);
+                }
+            }
+            Action::Workflow => self.toggle_kanban_workflow(cx),
+        }
+    }
+
+    fn command_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.projects.menu else { return };
+        let commands = self.project_commands(menu, i18n::t(cx));
+        if commands.is_empty() {
+            return;
+        }
+        let len = commands.len();
+        let index = self.projects.selected.min(len - 1);
+        match event.keystroke.key.as_str() {
+            "up" => self.projects.selected = (index + len - 1) % len,
+            "down" => self.projects.selected = (index + 1) % len,
+            "enter" | "space" => self.run_project_command(commands[index].action, window, cx),
+            "escape" => { self.close_project_menu(window, cx); }
+            _ => return,
+        }
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    pub(super) fn render_project_commands(&self, menu: Menu, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let colors = theme.colors();
+        let commands = self.project_commands(menu, i18n::t(cx));
+        let title = match menu {
+            Menu::Actions(id) => self.projects.paths.get(&id).cloned(),
+            _ => None,
+        };
+        popover(cx)
+            .id("project-commands")
+            .debug_selector(|| "project-commands".to_owned())
+            .track_focus(&self.projects.menu_focus)
+            .w(px(if title.is_some() { 282. } else { 232. }))
+            .when_some(title, |el, name| el.child(
+                div().px_2().py_1().min_w_0()
+                    .child(Label::new(name).truncate().color(Color::Muted).size(LabelSize::Small)),
+            ).child(div().my_1().child(Divider::horizontal())))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                if event.button != MouseButton::Left {
+                    this.close_project_menu(window, cx);
+                }
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(move |_, _, window, cx| {
+                cx.defer_in(window, move |this, window, cx| {
+                    if this.projects.menu == Some(menu) {
+                        this.close_project_menu(window, cx);
+                    }
+                });
+            }))
+            .capture_key_down(cx.listener(Self::command_keys))
+            .children(commands.into_iter().enumerate().map(|(i, item)| {
+                let action = item.action;
+                let id = item.id;
+                v_flex().w_full()
+                    .when(matches!(action, Action::Workflow | Action::Close(_)), |el| {
+                        el.child(div().my_1().child(Divider::horizontal()))
+                    })
+                    .child(
+                        h_flex().id(id).debug_selector(move || id.to_owned())
+                            .role(gpui::Role::Button).aria_label(item.label)
+                            .gap_2().w_full().min_w_0().h(px(34.)).px_2().rounded(px(5.)).cursor_pointer()
+                            .when(self.projects.selected == i, |el| el.bg(colors.ghost_element_selected))
+                            .hover(|s| s.bg(colors.ghost_element_hover))
+                            .on_click(cx.listener(move |this, _, window, cx| this.run_project_command(action, window, cx)))
+                            .child(Icon::new(item.icon).size(IconSize::Small).color(Color::Muted))
+                            .child(div().flex_1().min_w_0().child(Label::new(item.label).truncate_with_tooltip(id)))
+                            .when(item.checked, |el| el.child(Icon::new(IconName::Check).color(Color::Accent))),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    pub(in crate::todo_view) fn render_tab_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (id, _) = self.projects.notice.as_ref()?;
+        let id = *id;
+        if id.is_some_and(|id| !self.projects.closed.contains(&id)) {
+            return None;
+        }
+        let strings = i18n::t(cx);
+        let theme = cx.theme().clone();
+        // The existing task undo toast and batch bar have priority on small screens.
+        if self.undo.is_some() || self.is_multi_selecting() {
+            return None;
+        }
+        let message = if id.is_some() { strings.project_tabs_dismissed } else { strings.project_tabs_save_failed };
+        Some(div().absolute().bottom(px(22.)).left_0().right_0().flex().justify_center()
+            .child(h_flex().occlude().rounded(px(10.)).px_3().h(px(42.)).gap_3().shadow_lg()
+                .bg(theme.colors().elevated_surface_background)
+                .border_1().border_color(theme.colors().border)
+                .child(Label::new(message).size(LabelSize::Small))
+                .when_some(id, |el, id| el.child(
+                    h_flex().id("tab-undo").debug_selector(|| "tab-undo".to_owned())
+                        .role(gpui::Role::Button).aria_label(strings.project_tabs_reopen)
+                        .cursor_pointer().rounded(px(5.)).px_2().h(px(28.))
+                        .hover(|s| s.bg(theme.colors().ghost_element_hover))
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_project_tab(id, window, cx)))
+                        .child(Label::new(strings.restore).color(Color::Accent).weight(FontWeight::SEMIBOLD)),
+                ))
+                .child(IconButton::new("tab-notice-dismiss", IconName::X).aria_label(strings.close)
+                    .icon_size(IconSize::Small).on_click(cx.listener(|this, _, _, cx| {
+                        this.projects.notice = None;
+                        cx.notify();
+                    }))))
+            .into_any_element())
+    }
+}

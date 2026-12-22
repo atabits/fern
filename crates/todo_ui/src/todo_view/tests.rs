@@ -6243,8 +6243,10 @@ fn project_tabs_open_pin_search_and_switch_without_reopening_sidebar(cx: &mut Te
         assert!(v.kanban.enabled && !v.show_lists);
     });
     click(cx, "project-layout-switch".into());
+    click(cx, "tab-list".into());
     cx.update(|_, cx| assert!(!view.read(cx).kanban.enabled));
     click(cx, "project-layout-switch".into());
+    click(cx, "tab-board".into());
     cx.update(|_, cx| assert!(view.read(cx).kanban.enabled));
     click(cx, format!("project-tab-{home}"));
     cx.update(|_, cx| {
@@ -6253,6 +6255,8 @@ fn project_tabs_open_pin_search_and_switch_without_reopening_sidebar(cx: &mut Te
         assert!(!v.kanban.enabled && !v.show_lists);
     });
     click(cx, format!("project-tab-{home}"));
+    assert!(cx.debug_bounds("project-switcher").is_none(), "the active tab is not a menu trigger");
+    click(cx, "project-tabs-add".into());
     cx.simulate_input("home / plan");
     cx.run_until_parked();
     assert!(cx.debug_bounds(format!("project-choice-{nested}").leak()).is_some());

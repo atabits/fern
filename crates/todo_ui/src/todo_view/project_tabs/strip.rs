@@ -1,0 +1,252 @@
+//! The browser row uses one actual horizontal scroll surface. Only the tabs scroll,
+//! so project search, the overflow list and the layout chooser stay reachable.
+use super::*;
+
+const PIN: f32 = 50.;
+const MIN_TAB: f32 = 116.;
+const MAX_TAB: f32 = 158.;
+const CONTROLS: f32 = 68.;
+
+#[derive(Clone)]
+struct DraggedTab {
+    id: Id,
+    label: String,
+    color: Hsla,
+    pinned: bool,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors();
+        h_flex().h(px(36.)).px_3().gap_2().max_w(px(184.)).rounded(px(9.))
+            .bg(colors.elevated_surface_background).text_color(colors.text)
+            .border_1().border_color(colors.border).shadow_md()
+            .child(dot(self.color))
+            .child(Label::new(self.label.clone()).truncate())
+    }
+}
+
+fn dot(color: Hsla) -> Div {
+    div().size(px(9.)).rounded(px(5.)).flex_none().bg(color)
+}
+
+fn tab_sizes(total: usize, pins: usize, available: f32) -> (f32, f32) {
+    let regular = total.saturating_sub(pins);
+    let space = (available - CONTROLS).max(0.);
+    let width = ((space - PIN * pins as f32) / regular.max(1) as f32)
+        .clamp(MIN_TAB.min(space.max(70.)), MAX_TAB).floor();
+    (width, (width * regular as f32 + PIN * pins as f32).min(space))
+}
+
+impl TodoView {
+    fn render_browser_tab(&self, project: &List, width: f32, divider: bool, cx: &mut Context<Self>) -> AnyElement {
+        let id = project.id;
+        let nav = &self.projects;
+        let selected = self.view == View::List(id);
+        let pinned = nav.pins.contains(&id);
+        let editable = !self.is_list_archived(id);
+        let full_name = nav.paths.get(&id).unwrap_or(&project.name).clone();
+        let strings = i18n::t(cx);
+        let theme = cx.theme().clone();
+        let colors = theme.colors();
+        let color = lists_panel::parse_color(project.color.as_deref()).unwrap_or(colors.accent);
+        let accent = colors.accent;
+        let actions = Menu::Actions(id);
+        let hint = if pinned { format!("{full_name} · {}", strings.group_pinned) } else { full_name };
+        let close = format!("{} · {}", strings.project_tabs_close, project.name);
+        let mut tab = h_flex()
+            .id(SharedString::from(format!("project-tab-{id}")))
+            .debug_selector(move || format!("project-tab-{id}"))
+            .role(gpui::Role::Button).aria_label(hint.clone()).aria_selected(selected)
+            .relative().flex_none().w(px(if pinned { PIN } else { width })).h(px(43.))
+            .rounded_t(px(10.)).cursor_pointer()
+            .when(selected, |el| el.bg(colors.background)
+                .track_focus(&nav.tab_focus)
+                .focus_visible(|s| s.bg(colors.element_selected))
+                .on_key_down(cx.listener(Self::project_tab_keys)))
+            .when(!selected, |el| el.hover(|s| s.bg(colors.background.opacity(0.68))))
+            .when(divider, |el| el.child(div().absolute().left_0().top(px(12.))
+                .w(px(1.)).h(px(17.)).bg(colors.text_muted.opacity(0.26))))
+            .when(nav.menu.is_none(), |el| el.tooltip(Tooltip::text(hint)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_project_tab(id, window, cx);
+            }))
+            .when(editable, |el| el
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.show_project_menu(actions, window, cx);
+                }))
+                .on_drag(DraggedTab { id, label: project.name.clone(), color, pinned },
+                    |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                .drag_over::<DraggedTab>(move |s, dragged, _, _| {
+                    if dragged.id == id || dragged.pinned != pinned {
+                        s
+                    } else {
+                        s.bg(accent.opacity(0.18)).border_b_2().border_color(accent)
+                    }
+                })
+                .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                    if dragged.id != id && dragged.pinned == pinned {
+                        this.move_project_tab(dragged.id, id, cx);
+                    }
+                })));
+        if pinned {
+            let initial = project.name.trim().chars().next().unwrap_or('•').to_uppercase().to_string();
+            let badge = h_flex().justify_center().size(px(24.)).rounded(px(7.))
+                .bg(color.opacity(if theme.is_dark() { 0.23 } else { 0.18 }))
+                .font_weight(FontWeight::SEMIBOLD).text_size(px(13.)).text_color(colors.text)
+                .when(theme.is_dark() && color.l > 0.5, |el| el.text_color(color))
+                .child(project.icon.clone().filter(|icon| !icon.is_empty()).unwrap_or(initial));
+            tab = tab.justify_center()
+                .child(badge)
+                .child(div().absolute().right(px(4.)).bottom(px(5.)).rounded(px(4.))
+                    .bg(colors.background).p(px(1.))
+                    .child(Icon::new(IconName::Pin).size(IconSize::XSmall).color(Color::Muted)));
+        } else {
+            tab = tab.pl(px(if width < 102. { 7. } else { 13. })).pr(px(6.)).gap(px(7.))
+                .when(width >= 94., |el| el.child(dot(color)))
+                .child(div().min_w_0().flex_1().child(Label::new(project.name.clone())
+                    .when(selected, |label| label.weight(FontWeight::SEMIBOLD))
+                    .when(!selected, |label| label.color(Color::Muted))
+                    .truncate()))
+                .when(editable, |el| el
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_project_tab(id, window, cx);
+                    }))
+                    .child(
+                        h_flex().id(SharedString::from(format!("project-close-{id}")))
+                            .debug_selector(move || format!("project-close-{id}"))
+                            .role(gpui::Role::Button).aria_label(close.clone())
+                            .flex_none().size(px(23.)).justify_center().rounded(px(6.)).cursor_pointer()
+                            .hover(|s| s.bg(colors.text_muted.opacity(0.18)))
+                            .tooltip(Tooltip::text(close))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_project_tab(id, window, cx);
+                            }))
+                            .child(Icon::new(IconName::X).size(IconSize::XSmall).color(Color::Muted)),
+                    ));
+        }
+        tab.when(nav.menu == Some(actions), |el| el.child(
+            PopoverAttachment::new(Placement::BelowLeft,
+                div().pt(px(14.)).child(self.render_project_commands(actions, cx))),
+        )).into_any_element()
+    }
+
+    fn project_menu_button(&self, menu: Menu, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let strings = i18n::t(cx);
+        let theme = cx.theme().clone();
+        let colors = theme.colors();
+        let (id, icon, hint, placement) = if menu == Menu::Tabs {
+            ("project-tabs-more", IconName::ChevronDown, strings.project_tabs_all, Placement::BelowRight)
+        } else {
+            ("project-tabs-add", IconName::Plus, strings.project_tabs_new, Placement::BelowLeft)
+        };
+        let open = self.projects.menu == Some(menu);
+        h_flex().id(id).debug_selector(move || id.to_owned())
+            .role(gpui::Role::Button).aria_label(hint).aria_expanded(open).tab_index(0)
+            .relative().size(px(32.)).flex_none().justify_center().rounded(px(8.)).cursor_pointer()
+            .when(open, |el| el.bg(colors.element_selected))
+            .when(self.projects.menu.is_none(), |el| el.tooltip(Tooltip::text(hint)))
+            .hover(|s| s.bg(colors.ghost_element_hover))
+            .focus_visible(|s| s.bg(colors.element_selected))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| this.show_project_menu(menu, window, cx)))
+            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
+                    this.show_project_menu(menu, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(Icon::new(icon).size(IconSize::Small).color(Color::Icon))
+            .when(open, |el| el.child(PopoverAttachment::new(placement,
+                div().pt(px(8.)).child(self.render_project_menu(window, cx)))))
+            .into_any_element()
+    }
+
+    pub(in crate::todo_view) fn render_project_tabs(
+        &self,
+        current: Id,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let nav = &self.projects;
+        let (tab_width, viewport) = tab_sizes(nav.tabs.len(), nav.pins.len(), width);
+        let projects: HashMap<_, _> = self.lists.iter().map(|item| (item.id, item)).collect();
+        let mut row = h_flex().id("project-tabs").debug_selector(|| "project-tabs".to_owned())
+            .flex_shrink(1.).min_w_0().w(px(viewport)).h(px(43.))
+            .overflow_x_scroll().track_scroll(&nav.strip_scroll);
+        for (ix, &id) in nav.tabs.iter().enumerate() {
+            let Some(project) = projects.get(&id) else { continue };
+            let divider = ix > 0 && id != current && nav.tabs[ix - 1] != current;
+            row = row.child(self.render_browser_tab(project, tab_width, divider, cx));
+        }
+        if let Some(ix) = nav.tabs.iter().position(|&id| id == current) {
+            let key = (current, ix, nav.tabs.len(), viewport as i32);
+            if nav.reveal.replace(Some(key)) != Some(key) {
+                nav.strip_scroll.scroll_to_item(ix);
+            }
+        }
+        h_flex().flex_1().min_w_0().h(px(43.))
+            .child(row)
+            .child(h_flex().flex_none().ml(px(4.)).pb(px(4.)).gap(px(0.))
+                .child(self.project_menu_button(Menu::Open, window, cx))
+                .child(self.project_menu_button(Menu::Tabs, window, cx)))
+            .into_any_element()
+    }
+
+    pub(in crate::todo_view) fn project_layout_switch(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        let strings = i18n::t(cx);
+        let theme = cx.theme().clone();
+        let colors = theme.colors();
+        let (icon, current) = if self.uses_timeline_layout() {
+            (IconName::ChartGantt, strings.layout_timeline)
+        } else if self.kanban.enabled {
+            (IconName::Kanban, strings.layout_kanban)
+        } else {
+            (IconName::List, strings.layout_list)
+        };
+        let open = self.projects.menu == Some(Menu::Layout);
+        let hint = format!("{} · {current}", strings.view_options);
+        h_flex().id("project-layout-switch").debug_selector(|| "project-layout-switch".to_owned())
+            .relative().role(gpui::Role::Button).aria_label(hint.clone()).aria_expanded(open).tab_index(0)
+            .flex_none().w(px(if compact { 32. } else { 112. })).justify_center()
+            .h(px(30.)).px(px(6.)).gap_1().rounded(px(8.)).cursor_pointer()
+            .bg(colors.background).border_1().border_color(colors.border_variant)
+            .focus_visible(|s| s.border_color(colors.accent))
+            .hover(|s| s.bg(colors.element_hover))
+            .when(self.projects.menu.is_none(), |el| el.tooltip(Tooltip::text(hint)))
+            .child(Icon::new(icon).size(IconSize::Small).color(Color::Icon))
+            .when(!compact, |el| el.child(div().min_w_0().flex_shrink(1.)
+                .child(Label::new(current).size(LabelSize::Small).truncate()))
+                .child(Icon::new(IconName::ChevronDown).size(IconSize::XSmall).color(Color::Muted)))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
+                    this.show_project_menu(Menu::Layout, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .on_click(cx.listener(|this, _, window, cx| this.show_project_menu(Menu::Layout, window, cx)))
+            .when(open, |el| el.child(PopoverAttachment::new(Placement::BelowRight,
+                div().pt(px(8.)).child(self.render_project_commands(Menu::Layout, cx)))))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_tabs_fit_without_shrinking_hit_targets_into_each_other() {
+        assert_eq!(tab_sizes(4, 1, 800.), (158., 524.));
+        assert_eq!(tab_sizes(4, 1, 508.), (130., 440.));
+        assert_eq!(tab_sizes(12, 3, 382.), (116., 314.));
+        assert_eq!(tab_sizes(5, 5, 180.).1, 112.);
+        assert_eq!(tab_sizes(7, 6, 150.), (82., 82.));
+    }
+}

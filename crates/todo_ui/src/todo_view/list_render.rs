@@ -1516,10 +1516,275 @@ impl TodoView {
             .into_any_element()
     }
 
+    pub(super) fn render_task_header(
+        &self,
+        width: f32,
+        kanban_only: bool,
+        closed_header: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let theme = cx.theme().clone();
+        let strings = i18n::t(cx);
+        let browser = matches!(self.view, View::List(_));
+        let compact = width < 564.;
+        let mut band = theme.colors().background;
+        band.l = (band.l - if theme.is_dark() { 0.045 } else { 0.052 }).max(0.);
+        h_flex()
+            .flex_none()
+            .mt(crate::title_bar::header_inset(window, cx))
+            .when(browser, |el| el.bg(band).pt(px(7.)).gap(px(6.)).px(px(12.)))
+            .when(!browser, |el| el.min_h(px(60.)).py(px(6.)).gap_2().px(px(HEADER_INSET)))
+            .child(
+                div()
+                    .flex_none()
+                    .when(cfg!(test), |el| el.debug_selector(|| "todo-header-toggle-sidebar".to_owned()))
+                    .child(
+                        IconButton::new("toggle-sidebar", IconName::PanelLeft)
+                            .tooltip(Tooltip::text(strings.toggle_sidebar))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_lists(cx))),
+                    ),
+            )
+            .when(!self.show_lists && !self.lists.is_empty()
+                && !matches!(self.view, View::List(_) | View::Search(_) | View::Trash | View::Completed | View::WontDo), |el| {
+                    el.child(self.project_switch_button(window, cx))
+                })
+            .child(if matches!(self.view, View::Search(_)) {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::NORMAL)
+                            .child(Icon::new(IconName::Search).size(IconSize::Large))
+                            .child(self.search_input.clone()),
+                    )
+                    .into_any_element()
+            } else if let View::List(list_id) = self.view {
+                // Account for fixed toolbar controls only. Task details never resize this row.
+                let tab_width = width - 128. - if compact { 32. } else { 112. };
+                desktop_common::window_chrome::macos_window_drag_area(
+                    h_flex().id("todo-header-drag").flex_1().min_w_0().h(px(43.))
+                        .child(self.render_project_tabs(list_id, tab_width, window, cx)),
+                ).into_any_element()
+            } else {
+                desktop_common::window_chrome::macos_window_drag_area(
+                    div()
+                        .id("todo-header-drag")
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .text_size(px(20.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
+                                .child(self.view_title(strings, cx)),
+                        ),
+                )
+                .into_any_element()
+            })
+            .when(self.view == View::Trash, |el| {
+                el.child(
+                    div().debug_selector(|| "empty-trash-button".to_owned()).child(
+                        IconButton::new("empty-trash-button", IconName::BrushCleaning)
+                            .tooltip(Tooltip::text(strings.empty_trash))
+                            .on_click(cx.listener(|this, _, _, cx| this.request_empty_trash(cx))),
+                    ),
+                )
+            })
+            // The original's light bulb in Today: Suggested Tasks.
+            .when(self.view == View::Today, |el| {
+                el.child(
+                    IconButton::new("suggestions", IconName::Lightbulb)
+                        .toggle_state(self.suggestions_open.is_some())
+                        .tooltip(Tooltip::text(strings.suggested_tasks))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.suggestions_open.is_some() {
+                                this.suggestions_open = None;
+                            } else {
+                                this.refresh_suggestions();
+                                this.suggestions_open = Some(false);
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
+            // The Completed and Won't Do views have only Print, as the original's.
+            .when(closed_header, |el| el.child(IconButton::new("print-closed", IconName::Printer).tooltip(Tooltip::text(strings.print)).on_click(cx.listener(|this, _, _, cx| this.print_list(cx)))))
+            .when(browser, |el| el.child(self.project_layout_switch(compact, cx)))
+            .when(kanban_only && !browser, |el| {
+                let workflow_on = self.kanban.workflow;
+                el.child(
+                    h_flex()
+                        .id("kanban-workflow-toggle")
+                        .h(px(26.))
+                        .px_2()
+                        .gap_1()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(workflow_on, |el| el.bg(theme.colors().element_selected))
+                        .hover(|s| s.bg(theme.colors().ghost_element_hover))
+                        .child(Icon::new(IconName::Kanban).size(IconSize::XSmall)
+                            .color(if workflow_on { Color::Accent } else { Color::Muted }))
+                        .role(gpui::Role::Button).aria_label(strings.kanban_workflow)
+                        .child(Label::new(strings.kanban_workflow).size(LabelSize::Small)
+                            .color(if workflow_on { Color::Accent } else { Color::Muted }))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_kanban_workflow(cx))),
+                )
+            })
+            .when(self.view != View::Trash && !closed_header, |el| {
+                el.child(
+                    div()
+                        .relative()
+                        .debug_selector(|| "task-sort-menu-trigger".to_owned())
+                        .child(
+                            IconButton::new("sort", IconName::ArrowDownUp)
+                                .when(self.overlays.sort_menu.is_none(), |b| {
+                                    b.tip(strings.group_and_sort, ui::TipSide::Below)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| this.open_sort_menu(window, cx))),
+                        )
+                        .when_some(self.overlays.sort_menu, |el, expanded| {
+                            el.child(PopoverAttachment::new(Placement::BelowRight, self.render_sort_menu(expanded, strings, cx)))
+                        }),
+                )
+            })
+            .when(self.view != View::Trash && !closed_header, |el| el.child(
+                div()
+                    .relative()
+                    .when(cfg!(test), |el| el.debug_selector(|| "todo-header-more".to_owned()))
+                    .child(
+                        IconButton::new("more", IconName::Ellipsis)
+                            .when(!self.overlays.header_menu_open, |b| {
+                                b.tip(strings.more, ui::TipSide::Below)
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.overlays.header_menu_open = true;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.overlays.header_menu_open, |el| {
+                        el.child(PopoverAttachment::new(
+                            Placement::BelowRight,
+                            self.render_header_menu(strings, cx),
+                        ))
+                    }),
+            ))
+    }
+
+    /// Keep the project path and due date available without moving the tab strip.
+    fn render_project_metadata(&self, strings: &'static Strings, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let View::List(list_id) = self.view else { return None };
+        let segments = project_breadcrumb_segments(&self.lists, list_id);
+        let list = self.lists.iter().find(|l| l.id == list_id);
+        let completed = list.is_some_and(|l| l.completed_at.is_some());
+        let deadline = list.and_then(|l| l.deadline);
+        if segments.is_empty() && deadline.is_none() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let today = Self::today();
+        Some(h_flex().mx(px(HEADER_INSET)).min_w_0().flex_none().gap_2().h(px(28.))
+            .when(!segments.is_empty(), |el| {
+                let count = segments.len();
+                el.child(
+                    h_flex()
+                        .id("project-breadcrumbs")
+                        .debug_selector(|| "project-breadcrumbs".to_owned())
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .gap_1()
+                        .items_center()
+                        .children(segments.into_iter().enumerate().map(|(i, seg)| {
+                            let is_ellipsis = matches!(seg, BreadcrumbSegment::Ellipsis { .. });
+                            h_flex()
+                                .gap_1()
+                                .items_center()
+                                .when(is_ellipsis, |row| row.flex_none())
+                                .when(!is_ellipsis, |row| row.min_w_0().flex_shrink(1.))
+                                .child(match seg {
+                                    BreadcrumbSegment::Project(anc_id, anc_name) => div()
+                                        .id(SharedString::from(format!("breadcrumb-{anc_id}")))
+                                        .debug_selector(move || format!("breadcrumb-{anc_id}"))
+                                        .min_w_0()
+                                        .max_w(px(160.))
+                                        .overflow_hidden()
+                                        .cursor_pointer()
+                                        .rounded(px(4.))
+                                        .px(px(3.))
+                                        .hover(|s| s.bg(theme.colors().ghost_element_hover))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_view(View::List(anc_id), cx);
+                                        }))
+                                        .child(
+                                            Label::new(anc_name)
+                                                .size(LabelSize::XSmall)
+                                                .color(Color::Muted)
+                                                .truncate_with_tooltip("ancestor"),
+                                        )
+                                        .into_any_element(),
+                                    BreadcrumbSegment::Ellipsis { full_path } => div()
+                                        .id("breadcrumb-ellipsis")
+                                        .debug_selector(|| "breadcrumb-ellipsis".to_owned())
+                                        .flex_none()
+                                        .rounded(px(4.))
+                                        .px(px(3.))
+                                        .tooltip(Tooltip::text(full_path))
+                                        .child(
+                                            Label::new("…")
+                                                .size(LabelSize::XSmall)
+                                                .color(Color::Muted),
+                                        )
+                                        .into_any_element(),
+                                })
+                                .when(i + 1 < count, |row| {
+                                    row.child(
+                                        div().flex_none().child(
+                                            Label::new("/")
+                                                .size(LabelSize::XSmall)
+                                                .color(Color::Placeholder),
+                                        ),
+                                    )
+                                })
+                        })),
+                )
+            })
+            .when_some(deadline, |row, dl| {
+                let (dl_label, overdue) = task_rows::due_label(dl, None, today, strings, cx);
+                let tone = if overdue && !completed {
+                    Color::Error
+                } else {
+                    Color::Muted
+                };
+                row.child(
+                    h_flex()
+                        .flex_none()
+                        .gap_1()
+                        .px_1p5()
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(theme.colors().surface_background)
+                        .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(tone))
+                        .child(Label::new(dl_label).size(LabelSize::XSmall).color(tone)),
+                )
+            })
+            .into_any_element())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_list_pane(
         &self,
-        pane_width: f32,
         board: Option<AnyElement>,
         kanban_view: bool,
         kanban_only: bool,
@@ -1532,8 +1797,6 @@ impl TodoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let layout_switch = self.has_project_tabs() && !self.uses_timeline_layout() && pane_width >= 660.;
-        let compact_workflow = matches!(self.view, View::List(_)) && (pane_width < 660. || layout_switch);
         let focused = ui::motion::value("quick-add-focused", f32::from(add_focused), ui::motion::FAST, window, cx);
         let detailed = ui::motion::value("quick-add-style", f32::from(self.preferences.detailed_input), ui::motion::NORMAL, window, cx);
         v_flex()
@@ -1541,273 +1804,11 @@ impl TodoView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(
-                h_flex()
-                    .mt(crate::title_bar::header_inset(window, cx))
-                    .min_h(px(60.))
-                    // The title sits 4 px above the row's middle, as the original's.
-                    .py(px(6.))
-                    .flex_none()
-                    .gap_2()
-                    .px(px(HEADER_INSET))
-                    .child(
-                        div()
-                            .flex_none()
-                            .when(cfg!(test), |el| el.debug_selector(|| "todo-header-toggle-sidebar".to_owned()))
-                            .child(
-                                IconButton::new("toggle-sidebar", IconName::PanelLeft)
-                                    .tooltip(Tooltip::text(strings.toggle_sidebar))
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_lists(cx))),
-                            ),
-                    )
-                    .when(!self.show_lists && !self.lists.is_empty()
-                        && !matches!(self.view, View::List(_) | View::Search(_) | View::Trash | View::Completed | View::WontDo), |el| {
-                            el.child(self.project_switch_button(window, cx))
-                        })
-                    .child(if matches!(self.view, View::Search(_)) {
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(20.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .text_size(px(16.))
-                                    .font_weight(FontWeight::NORMAL)
-                                    .child(Icon::new(IconName::Search).size(IconSize::Large))
-                                    .child(self.search_input.clone()),
-                            )
-                            .into_any_element()
-                    } else if let View::List(list_id) = self.view {
-                        let segments = project_breadcrumb_segments(&self.lists, list_id);
-                        let list = self.lists.iter().find(|l| l.id == list_id);
-                        let completed = list.is_some_and(|l| l.completed_at.is_some());
-                        let deadline = list.and_then(|l| l.deadline);
-                        // Reserve the sidebar, sort and action buttons, and any trailing badges.
-                        let workflow_width = if !kanban_only { 0. } else if compact_workflow { 40. } else { 158. };
-                        let tab_width = pane_width - 146. - workflow_width
-                            - if layout_switch { 112. } else { 0. }
-                            - if deadline.is_some() { 112. } else { 0. };
-                        let today = Self::today();
-                        desktop_common::window_chrome::macos_window_drag_area(
-                            v_flex()
-                                .id("todo-header-drag")
-                                .flex_1()
-                                .min_w_0()
-                                .justify_center()
-                                .gap(px(2.))
-                                .when(!segments.is_empty(), |el| {
-                                    let count = segments.len();
-                                    el.child(
-                                        h_flex()
-                                            .id("project-breadcrumbs")
-                                            .debug_selector(|| "project-breadcrumbs".to_owned())
-                                            .w_full()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .gap_1()
-                                            .items_center()
-                                            .children(segments.into_iter().enumerate().map(|(i, seg)| {
-                                                let is_ellipsis = matches!(seg, BreadcrumbSegment::Ellipsis { .. });
-                                                h_flex()
-                                                    .gap_1()
-                                                    .items_center()
-                                                    .when(is_ellipsis, |row| row.flex_none())
-                                                    .when(!is_ellipsis, |row| row.min_w_0().flex_shrink(1.))
-                                                    .child(match seg {
-                                                        BreadcrumbSegment::Project(anc_id, anc_name) => div()
-                                                            .id(SharedString::from(format!("breadcrumb-{anc_id}")))
-                                                            .debug_selector(move || format!("breadcrumb-{anc_id}"))
-                                                            .min_w_0()
-                                                            .max_w(px(160.))
-                                                            .overflow_hidden()
-                                                            .cursor_pointer()
-                                                            .rounded(px(4.))
-                                                            .px(px(3.))
-                                                            .hover(|s| s.bg(theme.colors().ghost_element_hover))
-                                                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                this.set_view(View::List(anc_id), cx);
-                                                            }))
-                                                            .child(
-                                                                Label::new(anc_name)
-                                                                    .size(LabelSize::XSmall)
-                                                                    .color(Color::Muted)
-                                                                    .truncate_with_tooltip("ancestor"),
-                                                            )
-                                                            .into_any_element(),
-                                                        BreadcrumbSegment::Ellipsis { full_path } => div()
-                                                            .id("breadcrumb-ellipsis")
-                                                            .debug_selector(|| "breadcrumb-ellipsis".to_owned())
-                                                            .flex_none()
-                                                            .rounded(px(4.))
-                                                            .px(px(3.))
-                                                            .tooltip(Tooltip::text(full_path))
-                                                            .child(
-                                                                Label::new("…")
-                                                                    .size(LabelSize::XSmall)
-                                                                    .color(Color::Muted),
-                                                            )
-                                                            .into_any_element(),
-                                                    })
-                                                    .when(i + 1 < count, |row| {
-                                                        row.child(
-                                                            div().flex_none().child(
-                                                                Label::new("/")
-                                                                    .size(LabelSize::XSmall)
-                                                                    .color(Color::Placeholder),
-                                                            ),
-                                                        )
-                                                    })
-                                            })),
-                                    )
-                                })
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(self.render_project_tabs(list_id, tab_width, window, cx))
-                                        .when_some(deadline, |row, dl| {
-                                            let (dl_label, overdue) = task_rows::due_label(dl, None, today, strings, cx);
-                                            let tone = if overdue && !completed {
-                                                Color::Error
-                                            } else {
-                                                Color::Muted
-                                            };
-                                            row.child(
-                                                h_flex()
-                                                    .flex_none()
-                                                    .gap_1()
-                                                    .px_1p5()
-                                                    .py(px(1.))
-                                                    .rounded(px(4.))
-                                                    .bg(theme.colors().surface_background)
-                                                    .child(Icon::new(IconName::Target).size(IconSize::XSmall).color(tone))
-                                                    .child(Label::new(dl_label).size(LabelSize::XSmall).color(tone)),
-                                            )
-                                        }),
-                                ),
-                        )
-                        .into_any_element()
-                    } else {
-                        desktop_common::window_chrome::macos_window_drag_area(
-                            div()
-                                .id("todo-header-drag")
-                                .flex_1()
-                                .min_w_0()
-                                .h_full()
-                                .flex()
-                                .items_center()
-                                .text_size(px(20.))
-                                .font_weight(FontWeight::BOLD)
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(self.view_title(strings, cx)),
-                                ),
-                        )
-                        .into_any_element()
-                    })
-                    .when(self.view == View::Trash, |el| {
-                        el.child(
-                            div().debug_selector(|| "empty-trash-button".to_owned()).child(
-                                IconButton::new("empty-trash-button", IconName::BrushCleaning)
-                                    .tooltip(Tooltip::text(strings.empty_trash))
-                                    .on_click(cx.listener(|this, _, _, cx| this.request_empty_trash(cx))),
-                            ),
-                        )
-                    })
-                    // The original's light bulb in Today: Suggested Tasks.
-                    .when(self.view == View::Today, |el| {
-                        el.child(
-                            IconButton::new("suggestions", IconName::Lightbulb)
-                                .toggle_state(self.suggestions_open.is_some())
-                                .tooltip(Tooltip::text(strings.suggested_tasks))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.suggestions_open.is_some() {
-                                        this.suggestions_open = None;
-                                    } else {
-                                        this.refresh_suggestions();
-                                        this.suggestions_open = Some(false);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    // The Completed and Won't Do views have only Print, as the original's.
-                    .when(closed_header, |el| el.child(IconButton::new("print-closed", IconName::Printer).tooltip(Tooltip::text(strings.print)).on_click(cx.listener(|this, _, _, cx| this.print_list(cx)))))
-                    .when(layout_switch, |el| el.child(self.project_layout_switch(cx)))
-                    .when(kanban_only, |el| {
-                        let workflow_on = self.kanban.workflow;
-                        el.child(
-                            h_flex()
-                                .id("kanban-workflow-toggle")
-                                .h(px(26.))
-                                .px_2()
-                                .gap_1()
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .when(workflow_on && !layout_switch, |el| el.bg(theme.colors().element_selected))
-                                .hover(|s| s.bg(theme.colors().ghost_element_hover))
-                                .child(
-                                    Icon::new(if layout_switch { IconName::ListChecks } else { IconName::Kanban })
-                                        .size(if layout_switch { IconSize::Small } else { IconSize::XSmall })
-                                        .color(if workflow_on { Color::Accent } else { Color::Muted }),
-                                )
-                                .role(gpui::Role::Button).aria_label(strings.kanban_workflow)
-                                .when(compact_workflow, |el| el.tooltip(Tooltip::text(strings.kanban_workflow)))
-                                .when(!compact_workflow, |el| el.child(
-                                    Label::new(strings.kanban_workflow)
-                                        .size(LabelSize::Small)
-                                        .color(if workflow_on { Color::Accent } else { Color::Muted }),
-                                ))
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_kanban_workflow(cx))),
-                        )
-                    })
-                    .when(self.view != View::Trash && !closed_header, |el| {
-                        el.child(
-                            div()
-                                .relative()
-                                .debug_selector(|| "task-sort-menu-trigger".to_owned())
-                                .child(
-                                    IconButton::new("sort", IconName::ArrowDownUp)
-                                        .when(self.overlays.sort_menu.is_none(), |b| {
-                                            b.tip(strings.group_and_sort, ui::TipSide::Below)
-                                        })
-                                        .on_click(cx.listener(|this, _, window, cx| this.open_sort_menu(window, cx))),
-                                )
-                                .when_some(self.overlays.sort_menu, |el, expanded| {
-                                    el.child(PopoverAttachment::new(Placement::BelowRight, self.render_sort_menu(expanded, strings, cx)))
-                                }),
-                        )
-                    })
-                    .when(self.view != View::Trash && !closed_header, |el| el.child(
-                        div()
-                            .relative()
-                            .when(cfg!(test), |el| el.debug_selector(|| "todo-header-more".to_owned()))
-                            .child(
-                                IconButton::new("more", IconName::Ellipsis)
-                                    .when(!self.overlays.header_menu_open, |b| {
-                                        b.tip(strings.more, ui::TipSide::Below)
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.overlays.header_menu_open = true;
-                                        cx.notify();
-                                    })),
-                            )
-                            .when(self.overlays.header_menu_open, |el| {
-                                el.child(PopoverAttachment::new(
-                                    Placement::BelowRight,
-                                    self.render_header_menu(strings, cx),
-                                ))
-                            }),
-                    )),
-            )
+            .when(!matches!(self.view, View::List(_)), |el| {
+                el.child(self.render_task_header(0., kanban_only, closed_header, window, cx))
+            })
+            .children(self.render_project_metadata(strings, cx))
+            .when(matches!(self.view, View::List(_)), |el| el.pt(px(6.)))
             .when(matches!(self.view, View::Completed | View::WontDo), |el| {
                 el.child(self.render_closed_filters(strings, cx))
             })

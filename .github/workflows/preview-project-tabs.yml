@@ -57,6 +57,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: preview87-${{ matrix.target }}
+          cache-on-failure: true
       - name: Prepare a standalone app with a separate sample profile
         run: python3 script/preview87.py prepare
       - name: Compile
@@ -95,6 +96,8 @@ jobs:
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: python3 script/preview87.py prepare
       - run: cargo build --locked -p fern_desktop
       - run: xvfb-run -a -s "-screen 0 1366x900x24" python3 script/window87.py

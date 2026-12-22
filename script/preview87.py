@@ -87,7 +87,11 @@ def prepare():
         body = replace(body, line + '\n', '')
     body = replace(body, '                touch::init(window, cx);', '''                touch::init(window, cx);
                 window.set_window_title("Fern Tabs Preview · #87");''')
-    body = replace(body, '        cx.activate(true);', '        println!("preview window mounted");\\n        cx.activate(true);'.replace('\\n', '\n'))
+    body = replace(body, '        cx.activate(true);', '''        println!("preview window mounted");
+        cx.activate(true);''')
+    body = replace(body, 'app_id: Some(desktop_common::app_id()),', 'app_id: Some("io.github.atabits.fern.preview87".into()),')
+    body = replace(body, '    let ipc_rx = instance_guard.take_receiver();', '    let _ipc_rx = instance_guard.take_receiver();')
+    body = span(body, '    let safe_mode_setting = store', '    let initial_link = cli.deep_link;', '')
     source.write_text(body)
     # Keep the real shell, task pane, keymap, search and persistence. Settings/account
     # screens cannot be used to connect this review-only profile to a live account.
@@ -116,7 +120,7 @@ def prepare():
         let prompt = window.prompt(gpui::PromptLevel::Info, "Fern Tabs Preview · #87",
             Some("Демо работает на отдельном профиле. Настройки аккаунта и синхронизация отключены."),
             &["OK"], cx);
-        cx.spawn(async move |_| { let _ = prompt.await; }).detach();
+        cx.spawn(async move |_, _| { let _ = prompt.await; }).detach();
         cx.notify();
     }
 

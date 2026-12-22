@@ -85,6 +85,15 @@ fn preview_projects(store: &Store) -> Result<fern_core::Id> {
             }
         }
     }
+    // A pair of same-name subprojects makes the short labels testable.
+    for parent in [ids[4], ids[7]] {
+        let child = store.create_list("Идеи")?.id;
+        store.set_list_parent(child, Some(parent))?;
+    }
+    // After the initial seed use the real product restore and quit paths unchanged.
+    store.set_setting("project_tabs:smart:v1", "inbox\ntoday")?;
+    let session = serde_json::json!({"active":format!("list:{}", ids[0]),"sidebar":false});
+    store.set_setting("project_tabs:session:v1", &session.to_string())?;
     store.set_setting("demo_start_project", &ids[0].to_string())?;
     Ok(ids[0])
 }

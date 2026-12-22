@@ -22,7 +22,15 @@ fn main() -> Result<()> {
             ensure!(visible(&tabs)? == (vec![], vec![]));
             let cursor = db.changes_since(0)?.1;
             tabs.toggle_pin(&db, second)?;
+            tabs.preview(&db, first)?;
+            ensure!(tabs.preview_id() == Some(first));
             tabs.visit(&db, first)?;
+            ensure!(tabs.preview_id().is_none());
+            db.set_setting("project_tabs:smart:v1", "inbox\ntoday")?;
+            let session = serde_json::json!({"active":format!("list:{first}"),"sidebar":false});
+            db.set_setting("project_tabs:session:v1", &session.to_string())?;
+            ensure!(tabs.close_many(&db, &[first, second])? == 1);
+            tabs.undo_close_many(&db, &std::collections::HashSet::from([first, second]))?;
             ensure!(!tabs.close(&db, second)?);
             ensure!(tabs.close(&db, first)?);
             ensure!(strip(&tabs)? == (vec![second], vec![first]));
@@ -52,6 +60,8 @@ fn main() -> Result<()> {
             ensure!(strip(&tabs)? == (vec![second, first], vec![]));
             ensure!(db.lists()?.iter().any(|l| l.id == second && l.name == "After rollback"));
             ensure!(db.setting("locale")?.as_deref() == Some("ru"));
+            ensure!(db.setting("project_tabs:smart:v1")?.as_deref() == Some("inbox\ntoday"));
+            ensure!(db.setting("project_tabs:session:v1")?.unwrap().contains(&first.to_string()));
         }
         _ => unreachable!(),
     }

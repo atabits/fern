@@ -18,6 +18,8 @@ fn main() -> Result<()> {
             ensure!(db.setting("project_tabs:pins:v1")?.is_none());
             ensure!(db.setting("project_tabs:recent:v1")?.is_none());
             ensure!(db.setting("project_tabs:open:v1")?.is_none());
+            ensure!(db.setting("project_tabs:session:v1")?.is_none());
+            ensure!(db.setting("project_tabs:smart:v1")?.is_none());
             let lists = db.lists()?;
             ensure!(lists.iter().any(|l| l.id == second && l.parent_id == Some(first) && l.name == "From preview"));
             if mode == "receive" {
@@ -38,6 +40,8 @@ fn main() -> Result<()> {
             ensure!(db.setting("project_tabs:recent:v1")? == Some(first.to_string()));
             ensure!(db.setting("project_tabs:open:v1")? == Some(first.to_string()));
             ensure!(db.setting("locale")?.as_deref() == Some("de"));
+            ensure!(db.setting("project_tabs:smart:v1")?.as_deref() == Some("inbox\ntoday"));
+            ensure!(db.setting("project_tabs:session:v1")?.unwrap().contains(&first.to_string()));
             ensure!(db.setting(&format!("kanban:list:{first}"))?.as_deref() == Some("1"));
             db.rename_list(second, "After rollback")?;
             db.set_setting("locale", "ru")?;

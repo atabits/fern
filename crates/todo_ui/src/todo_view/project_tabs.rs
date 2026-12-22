@@ -682,7 +682,7 @@ impl TodoView {
                     .child(
                         h_flex()
                             .id(SharedString::from(choice.clone()))
-                            .debug_selector(move || choice.clone())
+                            .debug_selector(move || choice)
                             .role(gpui::Role::Button).aria_label(entry.label.clone()).aria_selected(current)
                             .flex_1().min_w_0().h_full().pl_2().gap_2().cursor_pointer()
                             .tooltip(Tooltip::text(entry.label.clone()))
@@ -705,7 +705,7 @@ impl TodoView {
                     )
                     .child(
                         div().flex_none()
-                            .debug_selector(move || pin.clone())
+                            .debug_selector(move || pin)
                             .child(
                                 IconButton::new(SharedString::from(format!("project-pin-{id}")), IconName::Pin)
                                     .aria_label(format!("{label} {}", entry.label))

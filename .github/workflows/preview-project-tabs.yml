@@ -1,0 +1,75 @@
+name: Project tabs · isolated preview
+
+on:
+  push:
+    branches: [preview/87-project-tabs-build]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fern-preview-87
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 script/check-architecture
+      - run: script/linux-deps
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --bins --locked
+      - if: hashFiles('script/preview87.py') != ''
+        run: cargo test -p todo_ui -p task_ui --locked project_tabs
+      - if: hashFiles('script/preview87.py') != ''
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - if: hashFiles('script/preview87.py') != ''
+        run: cargo test --workspace --locked
+
+  mac:
+    name: macOS preview / ${{ matrix.target }}
+    runs-on: macos-15
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: preview87-${{ matrix.target }}
+      - name: Prepare a standalone app with a separate sample profile
+        if: hashFiles('script/preview87.py') != ''
+        run: python3 script/preview87.py prepare
+      - name: Compile
+        run: cargo build --profile release-fast --target ${{ matrix.target }} -p fern_desktop -p fern_server --locked
+      - name: Check and package the macOS preview
+        if: hashFiles('script/preview87.py') != ''
+        run: python3 script/preview87.py package ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('script/preview87.py') != ''
+        with:
+          name: Fern-87-${{ matrix.target }}-${{ github.run_number }}
+          path: dist/preview-87/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

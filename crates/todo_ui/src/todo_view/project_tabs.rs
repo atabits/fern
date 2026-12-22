@@ -4,7 +4,7 @@ use super::*;
 use task_ui::project_picker::{active_project_options, filter_project_options};
 use task_ui::project_tabs::ProjectTabs;
 
-const RACK_SIZE: usize = 8;
+const POSITION_HISTORY: usize = 8;
 const ROW: f32 = 36.;
 const HEADING: f32 = 24.;
 
@@ -34,6 +34,7 @@ pub(super) struct ProjectNav {
     saved: ProjectTabs,
     pins: Vec<Id>,
     recent: Vec<Id>,
+    paths: HashMap<Id, String>,
     input: Entity<TextInput>,
     open: bool,
     return_focus: Option<FocusHandle>,
@@ -80,6 +81,7 @@ impl TodoView {
             saved: ProjectTabs::load(store).unwrap_or_default(),
             pins: Vec::new(),
             recent: Vec::new(),
+            paths: HashMap::new(),
             input,
             open: false,
             return_focus: None,
@@ -119,7 +121,7 @@ impl TodoView {
             drafts,
             list,
         });
-        positions.truncate(RACK_SIZE);
+        positions.truncate(POSITION_HISTORY);
     }
 
     // Called after the destination's own layout, columns and input targets are loaded.
@@ -159,6 +161,13 @@ impl TodoView {
         let selected = self.projects.selected_id();
         let nav = &mut self.projects;
         (nav.pins, nav.recent) = nav.saved.visible(&self.lists, &self.archived_list_ids);
+        nav.paths.clear();
+        if let View::List(current) = self.view {
+            let tree = fern_core::ListTree::build(&self.lists);
+            for &id in nav.pins.iter().chain(std::iter::once(&current)) {
+                nav.paths.insert(id, tree.path_label(id, " / "));
+            }
+        }
         if nav.open {
             self.rebuild_project_menu(selected, cx);
         }
@@ -244,9 +253,11 @@ impl TodoView {
         }
         let nav = &mut self.projects;
         nav.save_failed = nav.saved.toggle_pin(&self.store, id).is_err();
-        (nav.pins, nav.recent) = nav.saved.visible(&self.lists, &self.archived_list_ids);
         window.focus(&nav.input.focus_handle(cx), cx);
-        self.rebuild_project_menu(Some(id), cx);
+        if let Some(ix) = nav.entries.iter().position(|entry| entry.id == id) {
+            nav.selected = ix;
+        }
+        self.refresh_project_shortcuts(cx);
         cx.notify();
     }
 
@@ -361,7 +372,7 @@ impl TodoView {
         let available = PopoverAttachment::available_size(window);
         let width = available.width.min(px(336.));
         let height = nav.entries.iter().map(|e| ROW + if e.heading { HEADING } else { 0. }).sum::<f32>();
-        let height = px(height.max(48.).min(392.)).min((available.height - px(122.)).max(px(36.)));
+        let height = px(height.clamp(48., 392.)).min((available.height - px(122.)).max(px(36.)));
         let pin_key = if cfg!(target_os = "macos") { "⌥↵" } else { "Alt+↵" };
         let pin_label = if nav.entries.get(nav.selected).is_some_and(|e| e.group == Group::Pinned) {
             strings.unpin
@@ -445,12 +456,11 @@ impl TodoView {
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
         let colors = theme.colors();
-        let tree = fern_core::ListTree::build(&self.lists);
         let mut strip = h_flex().relative().flex_1().min_w_0().max_w_full().gap(px(2.));
         for id in ids {
             let Some(project) = self.lists.iter().find(|l| l.id == id) else { continue };
             let selected = id == current;
-            let full_name = tree.path_label(id, " / ");
+            let full_name = self.projects.paths.get(&id).unwrap_or(&project.name).clone();
             let hint = if selected {
                 format!("{full_name} · {}", strings.all_lists)
             } else {

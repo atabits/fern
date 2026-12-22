@@ -55,6 +55,32 @@ jobs:
       - run: test "$(uname -m)" = arm64
       - run: cargo test -p todo_ui -p task_ui --locked project_tabs
 
+  mac-full:
+    if: "contains(github.event.head_commit.message, '[mac full]') && contains(github.event.head_commit.message, '[checks only]')"
+    name: Verify desktop and workspace on macOS 26 arm64
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: f6c53cead917e929fe453539bc4be9757fbc2f12
+          persist-credentials: false
+      - name: Confirm exact main revision and runner architecture
+        run: |
+          test "$(git rev-parse HEAD)" = "f6c53cead917e929fe453539bc4be9757fbc2f12"
+          test "$(uname -m)" = arm64
+          sw_vers
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          components: clippy
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build binaries
+        run: cargo build --workspace --bins --locked
+      - name: Test
+        run: cargo test --workspace --locked
+
   protected-mac:
     if: "contains(github.event.head_commit.message, '[protected mac]')"
     name: Verify password-protected Apple Silicon image

@@ -368,6 +368,11 @@ impl TodoView {
         .detach();
         let timeline_tz_input = cx.new(|cx| TextInput::new(Mode::SingleLine, "", cx).without_cancel());
         cx.subscribe(&timeline_tz_input, |_, _, _: &Changed, cx| cx.notify()).detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.cancel_tab_drag(window, cx);
+            }
+        }).detach();
         cx.observe_window_bounds(window, |this, window, cx| this.sync_viewport(window, cx))
             .detach();
 
@@ -393,7 +398,7 @@ impl TodoView {
 
         cx.observe_keystrokes(|this, event, window, cx| {
             if event.keystroke.key == "escape" {
-                let cancelled = this.cancel_panel_drag(window, cx) || this.cancel_task_drag(window, cx);
+                let cancelled = this.cancel_tab_drag(window, cx) || this.cancel_panel_drag(window, cx) || this.cancel_task_drag(window, cx);
                 if cancelled {
                     cx.notify();
                 }
@@ -945,6 +950,7 @@ impl Focusable for TodoView {
 impl Render for TodoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
+            self.cancel_tab_drag(window, cx);
             if self.panel_dnd.panel_drag.is_some() {
                 self.restore_panel_drag_snapshot();
             }
@@ -1050,6 +1056,12 @@ impl Render for TodoView {
             .relative()
             .size_full()
             .key_context("Tasks")
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.cancel_tab_drag(window, cx) {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_down(cx.listener(Self::project_shortcuts))
             .items_start()
             .on_action(cx.listener(|this, _: &DismissTransient, window, cx| {

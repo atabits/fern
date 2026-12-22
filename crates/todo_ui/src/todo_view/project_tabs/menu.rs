@@ -5,10 +5,10 @@ use super::*;
 #[derive(Clone, Copy)]
 enum Action {
     TogglePin(Id),
-    Smart(Route, Option<isize>),
+    Smart(Route),
     Keep(Id),
     CloseGroup(Id, bool),
-    Move(Id, Id),
+    Move(Route, Route),
     Close(Route),
     Reopen(Id),
     Layout(bool, bool),
@@ -31,16 +31,14 @@ impl TodoView {
         };
         match menu {
             Menu::Smart(route) => {
-                let index = self.projects.smart.iter().position(|r| *r == route);
-                add("tab-smart-pin", if index.is_some() { strings.unpin } else { strings.pin },
-                    IconName::Pin, false, Action::Smart(route, None));
-                if let Some(i) = index {
-                    if i > 0 {
-                        add("tab-left", strings.project_tabs_left, IconName::ChevronLeft, false, Action::Smart(route, Some(-1)));
-                    }
-                    if i + 1 < self.projects.smart.len() {
-                        add("tab-right", strings.project_tabs_right, IconName::ChevronRight, false, Action::Smart(route, Some(1)));
-                    }
+                let pinned = self.route_pinned(route);
+                add("tab-smart-pin", if pinned { strings.unpin } else { strings.pin },
+                    IconName::Pin, false, Action::Smart(route));
+                if let Some(left) = self.adjacent_tab(route, -1) {
+                    add("tab-left", strings.project_tabs_left, IconName::ChevronLeft, false, Action::Move(route, left));
+                }
+                if let Some(right) = self.adjacent_tab(route, 1) {
+                    add("tab-right", strings.project_tabs_right, IconName::ChevronRight, false, Action::Move(route, right));
                 }
                 if self.can_close_section(route) {
                     add("tab-close", strings.project_tabs_close, IconName::X, false, Action::Close(route));
@@ -53,11 +51,12 @@ impl TodoView {
                 let pinned = self.projects.pins.contains(&id);
                 add("tab-pin", if pinned { strings.unpin } else { strings.pin },
                     IconName::Pin, false, Action::TogglePin(id));
-                if let Some(left) = self.adjacent_project(id, -1) {
-                    add("tab-left", strings.project_tabs_left, IconName::ChevronLeft, false, Action::Move(id, left));
+                let route = Route::Project(id);
+                if let Some(left) = self.adjacent_tab(route, -1) {
+                    add("tab-left", strings.project_tabs_left, IconName::ChevronLeft, false, Action::Move(route, left));
                 }
-                if let Some(right) = self.adjacent_project(id, 1) {
-                    add("tab-right", strings.project_tabs_right, IconName::ChevronRight, false, Action::Move(id, right));
+                if let Some(right) = self.adjacent_tab(route, 1) {
+                    add("tab-right", strings.project_tabs_right, IconName::ChevronRight, false, Action::Move(route, right));
                 }
                 if !pinned {
                     add("tab-close", strings.project_tabs_close, IconName::X, false, Action::Close(Route::Project(id)));
@@ -91,10 +90,10 @@ impl TodoView {
         self.close_project_menu(window, cx);
         match action {
             Action::TogglePin(id) => self.toggle_project_pin(id, window, cx),
-            Action::Smart(route, shift) => self.change_smart_pin(route, shift, cx),
+            Action::Smart(route) => self.change_smart_pin(route, None, cx),
             Action::Keep(id) => { self.keep_tab(id, cx); }
             Action::CloseGroup(anchor, right) => self.close_tab_group(anchor, right, window, cx),
-            Action::Move(id, target) => self.move_project_tab(id, target, cx),
+            Action::Move(route, target) => { self.reorder_tab(route, target, cx); }
             Action::Close(route) => self.close_route(route, window, cx),
             Action::Reopen(id) => self.open_project_tab(id, window, cx),
             Action::Layout(board, timeline) => {

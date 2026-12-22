@@ -3,8 +3,11 @@
 #[cfg(test)]
 mod behaviors;
 mod drafts;
+#[cfg(test)]
+mod gestures;
 mod menu;
 mod navigation;
+mod order;
 mod session;
 mod strip;
 use navigation::Route;
@@ -82,6 +85,8 @@ pub(super) struct ProjectNav {
     preview_next: Option<Id>,
     opening_tab: bool,
     notice: Option<(Notice, gpui::Task<()>)>,
+    order: order::TabOrder,
+    strip: strip::Interaction,
     strip_scroll: gpui::ScrollHandle,
     fixed_width: std::cell::Cell<Pixels>,
     overflow_extra: std::cell::Cell<Pixels>,
@@ -157,6 +162,8 @@ impl TodoView {
             preview_next: None,
             opening_tab: false,
             notice: None,
+            order: order::TabOrder::default(),
+            strip: strip::Interaction::default(),
             strip_scroll: gpui::ScrollHandle::new(),
             fixed_width: std::cell::Cell::new(px(0.)),
             overflow_extra: std::cell::Cell::new(px(0.)),
@@ -344,6 +351,9 @@ impl TodoView {
     }
 
     fn rebuild_project_menu(&mut self, selected: Option<Route>, cx: &App) {
+        let ordered = (self.projects.menu == Some(Menu::Tabs)
+            && (!self.projects.order.pinned.is_empty() || !self.projects.order.ordinary.is_empty()))
+            .then(|| self.tab_routes().into_iter().enumerate().map(|(i, r)| (r, i)).collect::<HashMap<_, _>>());
         let nav = &mut self.projects;
         let options = active_project_options(&self.lists, None);
         let query = nav.input.read(cx).text().trim();
@@ -392,6 +402,15 @@ impl TodoView {
             0
         };
         nav.entries.splice(0..0, rows);
+        if let Some(ranks) = ordered {
+            nav.entries.sort_by_key(|e| ranks.get(&e.route).copied().unwrap_or(usize::MAX));
+            for (i, entry) in nav.entries.iter_mut().enumerate() {
+                if entry.group != Group::Closed {
+                    entry.group = Group::Open;
+                    entry.heading = query.is_empty() && i == 0;
+                }
+            }
+        }
         let selected = selected.or_else(|| (all_tabs && query.is_empty()).then(|| Route::current(&self.view)));
         nav.selected = nav.entries.iter().position(|item| Some(item.route) == selected)
             .or_else(|| nav.entries.iter().position(|e| !needle.is_empty() && e.label.to_lowercase() == needle))
@@ -470,21 +489,22 @@ impl TodoView {
         cx.notify();
     }
 
-    fn move_project_tab(&mut self, id: Id, target: Id, cx: &mut Context<Self>) {
+    fn move_project_tab(&mut self, id: Id, target: Id, cx: &mut Context<Self>) -> bool {
         if !self.keep_tab(id, cx) || !self.keep_tab(target, cx) {
-            return;
+            return false;
         }
         if self.projects.saved.move_to(&self.store, id, target, &self.projects.tabs).is_err() {
             self.tab_notice(Notice::Error, cx);
+            return false;
         }
-        self.projects.reveal.set(None);
         self.refresh_project_shortcuts(cx);
-        cx.notify();
+        true
     }
 
     fn close_project_tab(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         self.close_project_menu(window, cx);
-        let Some(slot) = self.projects.tabs.iter().position(|&item| item == id) else { return };
+        let row = self.tab_routes();
+        let Some(slot) = row.iter().position(|&r| r == Route::Project(id)) else { return };
         if self.projects.pins.contains(&id) || self.is_list_archived(id) {
             return;
         }
@@ -497,12 +517,8 @@ impl TodoView {
             Ok(true) => {}
         }
         if self.view == View::List(id) {
-            let row = &self.projects.tabs;
-            let next = row.get(slot + 1).or_else(|| slot.checked_sub(1).and_then(|prev| row.get(prev)));
-            let target = next.copied().map(View::List)
-                .or_else(|| self.projects.section.and_then(Route::view))
-                .or_else(|| self.projects.smart.first().and_then(|route| route.view()))
-                .unwrap_or(View::Inbox);
+            let target = row[slot + 1..].iter().chain(row[..slot].iter().rev())
+                .find_map(|route| route.view()).unwrap_or(View::Inbox);
             self.select_view(target, window, cx);
         }
         self.refresh_project_shortcuts(cx);
@@ -523,13 +539,6 @@ impl TodoView {
         });
         self.projects.notice = Some((id, timer));
         cx.notify();
-    }
-
-    fn adjacent_project(&self, id: Id, direction: isize) -> Option<Id> {
-        let row = &self.projects.tabs;
-        let index = row.iter().position(|&item| item == id)?;
-        let next = *row.get(index.checked_add_signed(direction)?)?;
-        (self.projects.pins.contains(&id) == self.projects.pins.contains(&next)).then_some(next)
     }
 
     /// These commands are local to the task surface. Never steal editor keystrokes,
@@ -583,12 +592,8 @@ impl TodoView {
             }
         } else if matches!(key, "left" | "right") && mods.alt {
             let direction = if key == "left" { -1 } else { 1 };
-            if let Route::Project(id) = current {
-                if let Some(target) = self.adjacent_project(id, direction) {
-                    self.move_project_tab(id, target, cx);
-                }
-            } else if self.projects.smart.contains(&current) {
-                self.change_smart_pin(current, Some(direction), cx);
+            if let Some(target) = self.adjacent_tab(current, direction) {
+                self.reorder_tab(current, target, cx);
             }
         } else if mods == gpui::Modifiers::default() {
             match key {

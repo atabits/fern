@@ -8,25 +8,12 @@ const MAX_TAB: f32 = 158.;
 const COMPACT_TAB: f32 = 146.;
 const CONTROLS: f32 = 68.;
 
-#[derive(Clone)]
-struct DraggedTab {
-    route: Route,
-    index: usize,
-    label: String,
-    color: Hsla,
-    pinned: bool,
-}
+mod drag;
+pub(super) use drag::Interaction;
 
-impl Render for DraggedTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors();
-        h_flex().h(px(36.)).px_3().gap_2().max_w(px(184.)).rounded(px(9.))
-            .bg(colors.elevated_surface_background).text_color(colors.text)
-            .border_1().border_color(colors.border).shadow_md()
-            .child(dot(self.color))
-            .child(Label::new(self.label.clone()).truncate())
-    }
-}
+const CLOSE_SIZE: f32 = 24.;
+const CLOSE_INSET: f32 = 8.;
+const CLOSE_SPACE: f32 = CLOSE_INSET + CLOSE_SIZE + 4.;
 
 fn draft_marker() -> Div {
     div().absolute().right(px(5.)).bottom(px(4.))
@@ -55,6 +42,7 @@ fn tab_sizes(total: usize, pins: usize, available: f32) -> (usize, f32, f32) {
     (fixed, width, (width * count).min(room))
 }
 
+#[derive(Clone, Copy, PartialEq)]
 struct StripLayout {
     pins: usize,
     fixed: usize,
@@ -70,9 +58,9 @@ impl StripLayout {
     fn new(total: usize, pins: usize, space: f32, active: Option<usize>, preview: bool) -> Self {
         let ordinary = total - pins;
         let room = space - CONTROLS - pins as f32 * PIN;
-        // Reveal a name or Keep caption only if every other title remains readable.
-        let spare = room - ordinary as f32 * 122.;
-        let expanded = active.filter(|&ix| (ix < pins || preview) && spare >= 78.);
+        // Never resize other tabs to reveal the active pin name or the Keep caption.
+        let spare = room - ordinary as f32 * MAX_TAB;
+        let expanded = active.filter(|&ix| (ix < pins && spare >= 78.) || (preview && spare >= 36.));
         let extra = if expanded.is_some() { spare.min(96.).floor() } else { 0. };
         let available = space - extra;
         let (fixed, regular, viewport) = tab_sizes(total, pins, available);
@@ -197,13 +185,14 @@ impl TodoView {
         h_flex().id(SharedString::from(name.clone())).debug_selector(move || name)
             .role(gpui::Role::Button).aria_label(label.clone())
             .when(!selected && !crate::touch::active(), |el| el.opacity(0.).group_hover(group, |s| s.opacity(1.)))
-            .flex_none().size(px(23.)).justify_center().rounded(px(6.)).cursor_pointer()
+            .absolute().right(px(CLOSE_INSET)).top(px((TAB_HEIGHT - CLOSE_SIZE) / 2.))
+            .flex_none().size(px(CLOSE_SIZE)).justify_center().rounded(px(6.)).cursor_pointer()
             .hover(move |s| s.bg(hover))
             .tooltip(Tooltip::text(label))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.close_route(route, window, cx);
+                this.pointer_close(route, window, cx);
             }))
             .child(Icon::new(IconName::X).size(IconSize::XSmall).color(Color::Muted))
             .into_any_element()
@@ -222,8 +211,6 @@ impl TodoView {
         if pinned { hint.push_str(&format!(" · {}", strings.group_pinned)); }
         if draft { hint.push_str(&format!(" · {}", strings.project_tabs_draft)); }
         let menu = Menu::Smart(route);
-        let accent = colors.accent;
-        let position = self.projects.smart.iter().position(|item| *item == route);
         let group = SharedString::from(format!("tab-hover-{}", route.slug()));
         let closable = self.can_close_section(route);
         let close = format!("{} · {title}", strings.project_tabs_close);
@@ -231,52 +218,34 @@ impl TodoView {
             .debug_selector(move || format!("tab-{}", route.slug()))
             .role(gpui::Role::Tab).aria_label(hint.clone()).aria_selected(selected)
             .relative().flex_none().w(px(width)).h(px(TAB_HEIGHT))
-            .group(group.clone()).cursor_pointer().justify_center().gap(px(7.))
+            .group(group.clone()).cursor_pointer().gap(px(7.))
+            .when(pinned, |el| el.justify_center())
             .when(!compact_pin, |el| el.px(px(12.)))
-            .when(closable, |el| el.pr(px(6.)).gap(px(5.)))
+            .when(closable, |el| el.pr(px(CLOSE_SPACE)).gap(px(5.)))
             .when(selected, |el| el.track_focus(&self.projects.tab_focus)
                 .on_key_down(cx.listener(Self::project_tab_keys)))
             .child(self.tab_surface(selected, group.clone(), cx))
             .when(self.projects.menu.is_none(), |el| el.tooltip(Tooltip::text(hint)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .map(|el| self.draggable_tab(el, route, cx))
             .on_click(cx.listener(move |this, _, window, cx| this.select_route(route, window, cx)))
             .when(route != Route::Current, |el| el.on_mouse_down(MouseButton::Right,
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.show_project_menu(menu, window, cx);
                 })))
-            .when_some(position, |el, index| el
-                .on_drag(DraggedTab { route, index, label: title.clone(), color: accent, pinned },
-                    |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-                .drag_over::<DraggedTab>(move |s, dragged, _, _| {
-                    if dragged.route == route || matches!(dragged.route, Route::Project(_)) {
-                        s
-                    } else if dragged.index < index {
-                        s.border_r_2().border_color(accent)
-                    } else {
-                        s.border_l_2().border_color(accent)
-                    }
-                })
-                .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
-                    if dragged.route != route
-                        && let Some(old) = this.projects.smart.iter().position(|item| *item == dragged.route)
-                        && let Some(new) = this.projects.smart.iter().position(|item| *item == route)
-                    {
-                        this.change_smart_pin(dragged.route, Some(new as isize - old as isize), cx);
-                    }
-                })))
-            .when(pinned || width >= 94., |el| el.child(
-                Icon::new(route.icon()).size(IconSize::Small).color(if selected { Color::Accent } else { Color::Icon })))
+            .when(pinned || draft || width >= 94., |el| el.child(
+                Icon::new(if draft && !pinned { IconName::Pencil } else { route.icon() }).size(IconSize::Small)
+                    .color(if selected || draft { Color::Accent } else { Color::Icon })))
             .when(!compact_pin, |el| el.child(div().min_w_0().flex_shrink(1.)
                 .child(Label::new(title)
                     .when(selected, |label| label.weight(FontWeight::SEMIBOLD))
                     .when(!selected, |label| label.color(Color::Custom(colors.background.blend(colors.text.opacity(0.73)))))
                     .when(width < COMPACT_TAB, |label| label.size(LabelSize::Small)).truncate())))
-            .when(draft, |el| el.child(draft_marker()))
+            .when(draft && pinned, |el| el.child(draft_marker()))
             .when(closable, |el| el
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.close_route(route, window, cx);
+                    this.pointer_close(route, window, cx);
                 }))
                 .child(self.tab_close_button(route, selected, group, close, cx)))
             .when(self.projects.menu == Some(menu), |el| el.child(PopoverAttachment::new(Placement::BelowLeft,
@@ -284,7 +253,7 @@ impl TodoView {
             .into_any_element()
     }
 
-    fn render_browser_tab(&self, project: &List, index: usize, width: f32, divider: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_browser_tab(&self, project: &List, width: f32, divider: bool, cx: &mut Context<Self>) -> AnyElement {
         let id = project.id;
         let nav = &self.projects;
         let selected = self.view == View::List(id);
@@ -299,7 +268,6 @@ impl TodoView {
         let theme = cx.theme().clone();
         let colors = theme.colors();
         let color = lists_panel::parse_color(project.color.as_deref()).unwrap_or(colors.accent);
-        let accent = colors.accent;
         let actions = Menu::Actions(id);
         let mut hint = full_name;
         if pinned { hint.push_str(&format!(" · {}", strings.group_pinned)); }
@@ -319,7 +287,11 @@ impl TodoView {
             .when(divider && !pinned, |el| el.child(div().absolute().left_0().top(px(13.))
                 .w(px(1.)).h(px(16.)).bg(colors.text_muted.opacity(0.22))))
             .when(nav.menu.is_none(), |el| el.tooltip(Tooltip::text(hint)))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .map(|el| if editable {
+                self.draggable_tab(el, Route::Project(id), cx)
+            } else {
+                el.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            })
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 if event.click_count() >= 2 || event.modifiers().secondary() {
                     this.keep_tab(id, cx);
@@ -330,24 +302,6 @@ impl TodoView {
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.show_project_menu(actions, window, cx);
-                }))
-                .on_drag(DraggedTab { route: Route::Project(id), index, label: label.clone(), color, pinned },
-                    |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-                .drag_over::<DraggedTab>(move |s, dragged, _, _| {
-                    if !matches!(dragged.route, Route::Project(source) if source != id) || dragged.pinned != pinned {
-                        s
-                    } else if dragged.index < index {
-                        s.border_r_2().border_color(accent)
-                    } else {
-                        s.border_l_2().border_color(accent)
-                    }
-                })
-                .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
-                    if let Route::Project(source) = dragged.route
-                        && source != id && dragged.pinned == pinned
-                    {
-                        this.move_project_tab(source, id, cx);
-                    }
                 })));
         if pinned {
             let initial = label.trim().chars().next().unwrap_or('•').to_uppercase().to_string();
@@ -363,14 +317,8 @@ impl TodoView {
                 .when(drafted, |el| el.child(draft_marker()));
         } else {
             let compact = width < COMPACT_TAB;
-            let (leading, trailing, gap) = if width < MIN_TAB {
-                (9., 6., 3.)
-            } else if compact {
-                (13., 8., 5.)
-            } else {
-                (16., 9., 7.)
-            };
-            tab = tab.pl(px(leading)).pr(px(trailing)).gap(px(gap))
+            let (leading, gap) = if width < MIN_TAB { (9., 3.) } else if compact { (13., 5.) } else { (16., 7.) };
+            tab = tab.pl(px(leading)).pr(px(if editable { CLOSE_SPACE } else { CLOSE_INSET })).gap(px(gap))
                 .when(drafted || (preview && width >= 215.), |el| el.child(div().flex_none()
                     .debug_selector(move || format!("tab-status-{id}"))
                     .child(Icon::new(if drafted { IconName::Pencil } else { IconName::Eye })
@@ -411,7 +359,7 @@ impl TodoView {
                 .when(editable, |el| el
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.close_project_tab(id, window, cx);
+                        this.pointer_close(Route::Project(id), window, cx);
                     }))
                     .child(self.tab_close_button(Route::Project(id), selected, group, close, cx)));
         }
@@ -502,38 +450,28 @@ impl TodoView {
         let pins = nav.smart.len() + nav.pins.len();
         let active = routes.iter().position(|&route| route == current);
         let preview = matches!(current, Route::Project(id) if nav.saved.preview_id() == Some(id));
-        let layout = StripLayout::new(routes.len(), pins, width, active, preview);
+        // Today adds a 32pt toolbar action. Budget for it while it is among the
+        // closable tabs, otherwise closing its left neighbour moves every cross
+        // at the very moment Today takes focus.
+        let width = if current != Route::Today && routes[pins..].contains(&Route::Today) {
+            (width - 32.).max(width.min(CONTROLS + MIN_TAB))
+        } else {
+            width
+        };
+        let hold = nav.strip.held(&routes, width, pins);
+        let layout = hold.map(|(layout, _)| layout)
+            .unwrap_or_else(|| StripLayout::new(routes.len(), pins, width, active, preview));
         let StripLayout { fixed, fixed_width, viewport, regular: tab_width, .. } = layout;
         nav.fixed_width.set(px(fixed_width));
         nav.overflow_extra.set(px(layout.more));
-        let projects: HashMap<_, _> = self.lists.iter().map(|item| (item.id, item)).collect();
-        let mut strip = h_flex().id("project-tabs").debug_selector(|| "project-tabs".to_owned())
-            .role(gpui::Role::TabList).aria_label(i18n::t(cx).project_tabs_active)
-            .aria_orientation(gpui::Orientation::Horizontal)
-            .flex_shrink(1.).min_w_0().w(px(fixed_width + viewport)).h(px(TAB_HEIGHT));
-        let mut row = h_flex().id("project-tab-scroll")
-            .flex_shrink(1.).min_w_0().w(px(viewport)).h(px(TAB_HEIGHT))
-            .overflow_x_scroll().track_scroll(&nav.strip_scroll);
-        for (ix, &route) in routes.iter().enumerate() {
-            let item_width = layout.width(ix);
-            let divider = ix > 0 && route != current && routes[ix - 1] != current;
-            let tab = if let Route::Project(id) = route {
-                let Some(project) = projects.get(&id) else { continue };
-                self.render_browser_tab(project, ix, item_width, divider, cx)
-            } else {
-                self.render_smart_tab(route, item_width, cx)
-            };
-            if ix < fixed {
-                strip = strip.child(tab);
-            } else {
-                row = row.child(tab);
-            }
-        }
         // Use this frame's geometry. GPUI's scroll bounds still refer to the
         // previous frame when expanding a pin, keeping a preview or resizing.
         let max_offset = (layout.left(routes.len()) - viewport).max(0.);
         let mut offset = (-f32::from(nav.strip_scroll.offset().x)).clamp(0., max_offset);
-        if let Some(ix) = active {
+        if let Some((_, held)) = hold {
+            offset = held;
+            nav.reveal.set(None);
+        } else if let Some(ix) = active {
             let key = (current, ix, routes.len(), width as i32, pins, preview);
             if nav.reveal.replace(Some(key)) != Some(key) {
                 if fixed == pins && tab_width > 0. {
@@ -544,12 +482,61 @@ impl TodoView {
                     let start = (left + layout.width(ix) - viewport).max(0.).min(left);
                     offset = offset.clamp(start, left);
                 }
-                nav.strip_scroll.set_offset(gpui::point(px(-offset.min(max_offset)), px(0.)));
+                offset = offset.min(max_offset);
+                nav.strip_scroll.set_offset(gpui::point(px(-offset), px(0.)));
             }
+        }
+        offset = nav.strip.scrolling(&routes, layout, &nav.strip_scroll, offset, window, cx);
+        let placement = nav.strip.place(&routes, layout, width, offset, window, cx);
+        let projects: HashMap<_, _> = self.lists.iter().map(|item| (item.id, item)).collect();
+        let mut strip = h_flex().id("project-tabs").debug_selector(|| "project-tabs".to_owned())
+            .role(gpui::Role::TabList).aria_label(i18n::t(cx).project_tabs_active)
+            .aria_orientation(gpui::Orientation::Horizontal)
+            .relative().flex_shrink(1.).min_w_0().w(px(fixed_width + viewport)).h(px(TAB_HEIGHT));
+        let mut row = h_flex().id("project-tab-scroll")
+            .relative().flex_shrink(1.).min_w_0().w(px(viewport)).h(px(TAB_HEIGHT))
+            .overflow_x_scroll().track_scroll(&nav.strip_scroll);
+        let mut lifted = None;
+        for (ix, &route) in routes.iter().enumerate() {
+            let item_width = layout.width(ix);
+            let divider = placement.lifted.is_none() && ix > 0 && route != current && routes[ix - 1] != current;
+            let tab = if let Route::Project(id) = route {
+                let Some(project) = projects.get(&id) else { continue };
+                self.render_browser_tab(project, item_width, divider, cx)
+            } else {
+                self.render_smart_tab(route, item_width, cx)
+            };
+            let x = placement.positions[ix];
+            let cell = if placement.lifted == Some(ix) {
+                // Paint last, in the same clipping region, with the same icon,
+                // title, close button and width. Leave the flow slot intact.
+                let colors = cx.theme().colors();
+                lifted = Some((ix, div().absolute().top_0().left(px(x)).w(px(item_width)).h(px(TAB_HEIGHT))
+                    .debug_selector(|| "moving-tab".to_owned())
+                    .child(div().absolute().left(px(4.)).right(px(4.)).top(px(2.)).bottom(px(1.)).rounded(px(10.))
+                        .bg(colors.background).border_1().border_color(colors.border).shadow_md())
+                    .child(tab)));
+                div().flex_none().w(px(item_width)).h(px(TAB_HEIGHT)).into_any_element()
+            } else if x != layout.x(ix) {
+                ui::motion::offset(tab, x - layout.x(ix), 0.).into_any_element()
+            } else {
+                tab
+            };
+            if ix < fixed {
+                strip = strip.child(cell);
+            } else {
+                row = row.child(cell);
+            }
+        }
+        if hold.is_some() && offset > max_offset {
+            row = row.child(div().flex_none().w(px(offset - max_offset + (viewport - layout.left(routes.len())).max(0.))));
+        }
+        if let Some((ix, tab)) = lifted {
+            if ix < fixed { strip = strip.child(tab); } else { row = row.child(tab); }
         }
         let hidden = layout.hidden(routes.len(), offset);
         h_flex().flex_1().min_w_0().h(px(TAB_HEIGHT))
-            .child(strip.child(row))
+            .child(self.watch_strip(strip.child(row), cx))
             .child(h_flex().flex_none().ml(px(4.))
                 .child(self.project_menu_button(Menu::Open, 0, 0., window, cx))
                 .child(self.project_menu_button(Menu::Tabs, hidden, layout.more, window, cx)))

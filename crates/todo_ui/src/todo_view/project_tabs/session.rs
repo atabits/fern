@@ -16,6 +16,23 @@ fn key(view: &View) -> Option<String> {
     }
 }
 
+// Optional hints only. Ignore unknown, duplicate and non-destination entries.
+// These IDs never open a tab and never make a missing filter available.
+fn encode_row(row: &[Route]) -> Vec<String> {
+    row.iter().filter_map(|r| key(&r.view()?)).collect()
+}
+
+fn read_row(value: &Value) -> Vec<Route> {
+    let mut seen = HashSet::new();
+    value.as_array().into_iter().flatten().take(4096)
+        .filter_map(Value::as_str)
+        .filter_map(|s| Route::section(s).or_else(|| {
+            Some(Route::Project(s.strip_prefix("list:")?.parse().ok()?))
+        }))
+        .filter(|r| seen.insert(*r))
+        .collect()
+}
+
 fn offset(handle: &gpui::ScrollHandle) -> [f32; 2] {
     let p = handle.offset();
     [p.x.into(), p.y.into()]
@@ -98,6 +115,10 @@ impl TodoView {
             "kept_sections": self.projects.kept_sections.iter().map(|r| r.slug()).collect::<Vec<_>>(),
             "preview": self.projects.saved.preview_id().map(|id| id.to_string()),
             "positions": positions,
+            "layout": {
+                "pinned": encode_row(&self.projects.order.pinned),
+                "ordinary": encode_row(&self.projects.order.ordinary),
+            },
         });
         if let Err(err) = self.store.set_setting(SESSION, &data.to_string()) {
             desktop_common::logging::log_warn("project_tabs", format!("cannot save session: {err:#}"));
@@ -133,6 +154,8 @@ impl TodoView {
             .filter(|s| s.len() <= 1_048_576)
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .filter(|v| v.is_object()) else { return };
+        self.projects.order.pinned = read_row(&data["layout"]["pinned"]);
+        self.projects.order.ordinary = read_row(&data["layout"]["ordinary"]);
         if let Some(show) = data["sidebar"].as_bool() {
             self.show_lists = show;
         }

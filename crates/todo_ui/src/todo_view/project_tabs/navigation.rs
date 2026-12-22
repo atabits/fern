@@ -5,7 +5,7 @@ use super::*;
 
 const SMART_PINS: &str = "project_tabs:smart:v1";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Route {
     Project(Id),
     Inbox,
@@ -277,6 +277,7 @@ impl TodoView {
             tabs.push(current);
         }
         tabs.extend(nav.tabs.iter().skip(pin_count).copied().map(Route::Project));
+        nav.order.arrange(&mut tabs, nav.smart.len() + pin_count);
         tabs
     }
 

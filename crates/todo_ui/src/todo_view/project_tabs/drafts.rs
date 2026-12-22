@@ -18,6 +18,7 @@ struct ColumnAdd {
 #[derive(Default)]
 pub(super) struct Drafts {
     owner: Option<View>,
+    exit_prompt: bool,
     pub(super) inline: Option<Id>,
     lists: HashMap<View, PendingAdd>,
     columns: HashMap<View, ColumnAdd>,
@@ -78,15 +79,115 @@ impl TodoView {
 
     pub(super) fn has_tab_draft(&self, view: &View, cx: &App) -> bool {
         let pending = &self.projects.pending;
-        let typed = |input: &Entity<TextInput>| !input.read(cx).text().is_empty();
+        let typed = |input: &Entity<TextInput>| !input.read(cx).text().trim().is_empty();
         let live = self.view == *view && (
             typed(&self.quick_add.input) || self.quick_add.draft != AddDraft::default()
             || self.kanban.column_add.as_ref().is_some_and(|(_, _, input)| typed(input))
             || self.kanban.quick_adds.values().any(|(_, input)| typed(input))
         );
-        live || pending.lists.contains_key(view)
+        live || pending.lists.get(view).is_some_and(|p| !p.text.trim().is_empty() || p.draft != AddDraft::default())
             || pending.columns.get(view).is_some_and(|column| typed(&column.input))
-            || self.projects.drafts.contains_key(view)
+            || self.projects.drafts.get(view).is_some_and(|items| items.values().any(|(_, text)| !text.trim().is_empty()))
+    }
+
+    /// Only unfinished task inputs count. Pinned tabs, restored scroll positions
+    /// and already submitted tasks must never delay a normal exit.
+    fn unsent_task_target(&self, cx: &App) -> Option<View> {
+        let pending = &self.projects.pending;
+        // Prefer what's on screen, then the last visited tab. Closed tabs and
+        // drafts beyond the bounded scroll history still need protection.
+        std::iter::once(&self.view)
+            .chain(self.projects.positions.iter().map(|p| &p.view))
+            .chain(pending.lists.keys()).chain(pending.columns.keys()).chain(self.projects.drafts.keys())
+            .find(|v| self.has_tab_draft(v, cx)).cloned()
+    }
+
+    /// A deleted filter or a removed column can no longer own an editor.
+    /// Offer its text for explicit copying, never auto-save it into Inbox.
+    pub fn unavailable_task_text(&self, cx: &App) -> String {
+        let Some(view) = self.unsent_task_target(cx) else { return String::new() };
+        let pending = &self.projects.pending;
+        let mut lines = Vec::new();
+        if self.view == view {
+            lines.push(self.quick_add.input.read(cx).text());
+            if let Some((_, _, field)) = &self.kanban.column_add {
+                lines.push(field.read(cx).text());
+            }
+            lines.extend(self.kanban.quick_adds.values().map(|(_, field)| field.read(cx).text()));
+        }
+        if let Some(draft) = pending.lists.get(&view) {
+            lines.push(&draft.text);
+        }
+        if let Some(draft) = pending.columns.get(&view) {
+            lines.push(draft.input.read(cx).text());
+        }
+        if let Some(drafts) = self.projects.drafts.get(&view) {
+            lines.extend(drafts.values().map(|(_, text)| text.as_str()));
+        }
+        lines.retain(|s| !s.trim().is_empty());
+        lines.join("\n")
+    }
+
+    pub fn begin_draft_exit(&mut self, cx: &mut Context<Self>) -> bool {
+        self.projects.pending.exit_prompt = self.unsent_task_target(cx).is_some();
+        self.projects.pending.exit_prompt
+    }
+
+    pub fn cancel_draft_exit(&mut self) {
+        self.projects.pending.exit_prompt = false;
+    }
+
+    pub(in crate::todo_view) fn draft_exit_open(&self) -> bool {
+        self.projects.pending.exit_prompt
+    }
+
+    /// Return to the originating field. Never synthesize a task, assign a
+    /// different project or use the first column as a substitute.
+    pub fn resume_task_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(target) = self.unsent_task_target(cx) else { return true };
+        if matches!(target, View::List(id) if self.is_list_archived(id) || !self.lists.iter().any(|l| l.id == id))
+            || matches!(target, View::Filter(id) if !self.filters.iter().any(|(f, _)| f.id == id))
+        {
+            return false;
+        }
+        self.close_project_menu(window, cx);
+        self.select_view(target, window, cx);
+        if self.load_error.is_some() || self.is_read_only_view() {
+            return false;
+        }
+        self.close_card(cx);
+        let list_draft = !self.quick_add.input.read(cx).text().trim().is_empty() || self.quick_add.draft != AddDraft::default();
+        let board_draft = self.projects.pending.columns.contains_key(&self.view)
+            || self.projects.drafts.contains_key(&self.view);
+        // A layout switch can hide an editor without switching tabs. Restore
+        // its normal layout only when the user explicitly asks to resume it.
+        if !list_draft && board_draft && !self.kanban.enabled {
+            self.set_layout(true, false, cx);
+        }
+        if self.kanban.enabled && !self.timeline.enabled {
+            let columns = self.board_columns(i18n::t(cx), cx);
+            for (index, col) in columns.iter().enumerate() {
+                let input = self.kanban.column_add.as_ref().filter(|(key, _, _)| *key == col.key)
+                    .map(|(_, _, input)| input)
+                    .or_else(|| self.kanban.quick_adds.get(&col.key).map(|(_, input)| input));
+                if let Some(input) = input.filter(|input| !input.read(cx).text().trim().is_empty()) {
+                    let stride = self.kanban_column_width() + if self.kanban.column_color { 12. } else { 0. };
+                    self.kanban.scroll.set_offset(gpui::point(px(-stride * index as f32), px(0.)));
+                    window.focus(&input.focus_handle(cx), cx);
+                    cx.notify();
+                    return true;
+                }
+            }
+        }
+        if list_draft {
+            if self.uses_board_layout() {
+                self.set_layout(false, false, cx);
+            }
+            window.focus(&self.quick_add.input.focus_handle(cx), cx);
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     pub(super) fn stash_column_input(&mut self, cx: &App) {
@@ -114,6 +215,55 @@ impl TodoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn project_tabs_exit_finds_closed_layout_and_orphaned_drafts(cx: &mut gpui::TestAppContext) {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let a = store.create_list("Origin").unwrap().id;
+        let b = store.create_list("Next").unwrap().id;
+        cx.update(|cx| {
+            theme::init(cx);
+            cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+            cx.set_reduce_motion(true);
+            crate::keymap::load_default(&assets::Assets, cx).unwrap();
+        });
+        let (view, app) = cx.add_window_view(|win, cx| TodoView::new(store.clone(), win, cx));
+        app.simulate_resize(gpui::size(px(1280.), px(720.)));
+        app.update(|win, cx| view.update(cx, |v, cx| {
+            assert!(!v.begin_draft_exit(cx));
+            v.select_view(View::List(a), win, cx);
+            v.quick_add.input.update(cx, |input, cx| input.set_text("  ", cx));
+            assert!(!v.has_tab_draft(&v.view, cx));
+            assert!(!v.begin_draft_exit(cx));
+            v.quick_add.input.update(cx, |input, cx| input.set_text("Retain only in memory", cx));
+            v.set_layout(true, false, cx);
+            v.select_view(View::List(b), win, cx);
+            v.close_project_tab(a, win, cx);
+            v.projects.positions.clear();
+            assert!(!v.projects.tabs.contains(&a));
+            assert!(v.begin_draft_exit(cx));
+            assert!(v.resume_task_draft(win, cx));
+            v.cancel_draft_exit();
+            assert_eq!(v.view, View::List(a));
+            assert!(!v.kanban.enabled);
+            assert!(v.quick_add.input.focus_handle(cx).is_focused(win));
+            assert_eq!(v.quick_add.input.read(cx).text(), "Retain only in memory");
+            v.select_view(View::List(b), win, cx);
+            store.delete_list(a).unwrap();
+            v.reload(cx);
+            let cursor = store.changes_since(0).unwrap().1;
+            assert!(v.begin_draft_exit(cx));
+            assert!(!v.resume_task_draft(win, cx));
+            assert_eq!(v.view, View::List(b));
+            assert!(v.quick_add.input.read(cx).text().is_empty());
+            assert_eq!(v.unavailable_task_text(cx), "Retain only in memory");
+            v.cancel_draft_exit();
+            v.save_tab_session();
+            assert!(!store.setting("project_tabs:session:v1").unwrap().unwrap().contains("Retain only"));
+            assert!(store.changes_since(cursor).unwrap().0.is_empty());
+            assert!(store.tasks().unwrap().is_empty());
+        }));
+    }
 
     #[gpui::test]
     fn project_tabs_park_drafts_without_creating_tasks_or_leaking_input(cx: &mut gpui::TestAppContext) {

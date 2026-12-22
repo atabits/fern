@@ -58,12 +58,19 @@ impl Global for GlobalUpdater {}
 
 /// Optional hook registered by the main window to flush drafts and close child windows before
 /// restarting for an update.
-struct BeforeRestartHook(Rc<dyn Fn(&mut App)>);
+struct BeforeRestartHook {
+    prepare: Rc<dyn Fn(&mut App)>,
+    allow: Rc<dyn Fn(&mut App) -> bool>,
+}
 
 impl Global for BeforeRestartHook {}
 
-pub fn set_before_restart_hook(hook: impl Fn(&mut App) + 'static, cx: &mut App) {
-    cx.set_global(BeforeRestartHook(Rc::new(hook)));
+pub fn set_before_restart_hook(
+    prepare: impl Fn(&mut App) + 'static,
+    allow: impl Fn(&mut App) -> bool + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(BeforeRestartHook { prepare: Rc::new(prepare), allow: Rc::new(allow) });
 }
 
 /// Starts the checks, unless this is a development build.
@@ -190,6 +197,24 @@ impl Updater {
     /// "Restart to Update": puts the downloaded version in place, starts it and quits; "Update
     /// to …" without a download opens the release's page.
     pub fn restart_to_update(&mut self, cx: &mut Context<Self>) {
+        if self.restarting { return; }
+        if matches!(self.status, Status::Ready(_))
+            && let Some(allow) = cx.try_global::<BeforeRestartHook>().map(|h| h.allow.clone())
+        {
+            // The initiating action can own the main window. Ask after dispatch
+            // and before touching the installed files or caching release notes.
+            let updater = cx.weak_entity();
+            App::defer(cx, move |cx| {
+                if allow(cx) {
+                    let _ = updater.update(cx, |this, cx| this.restart_confirmed(cx));
+                }
+            });
+            return;
+        }
+        self.restart_confirmed(cx);
+    }
+
+    pub(crate) fn restart_confirmed(&mut self, cx: &mut Context<Self>) {
         if self.restarting {
             return;
         }
@@ -218,7 +243,7 @@ impl Updater {
                 .await;
             this.update(cx, |this, cx| match staged_result {
                 Ok(()) => {
-                    if let Some(hook) = cx.try_global::<BeforeRestartHook>().map(|h| h.0.clone()) {
+                    if let Some(hook) = cx.try_global::<BeforeRestartHook>().map(|h| h.prepare.clone()) {
                         hook(cx);
                     }
                     // Release global hotkeys, tray icon, and single-instance mutex/socket BEFORE
@@ -751,6 +776,59 @@ mod tests {
         let release: Release = serde_json::from_str(json).unwrap();
         assert_eq!(release.assets[0].digest.as_deref(), Some("sha256:ab"));
         assert_eq!(release.body, None);
+    }
+
+    #[gpui::test]
+    fn project_tabs_restart_checks_drafts_before_caching_or_staging(cx: &mut gpui::TestAppContext) {
+        use crate::app_view::AppView;
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        store.set_setting("kanban:inbox", "1").unwrap();
+        store.set_setting("kanban_workflow:inbox", "1").unwrap();
+        store.set_setting("kanban:quick_add", "0").unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+            let updater = cx.new(|_| Updater {
+                store: store.clone(),
+                install: None,
+                status: Status::Ready(Rc::new(ReleaseNotes::new("99.0.0", "https://example.com", "- Test update."))),
+                staged: None,
+                restarting: false,
+                automatic: false,
+            });
+            cx.set_global(GlobalUpdater(updater));
+        });
+        let (app, cx) = cx.add_window_view(|win, cx| AppView::new(store.clone(), false, win, cx));
+        cx.update(|win, cx| {
+            let main = win.window_handle().downcast::<AppView>().unwrap();
+            set_before_restart_hook(
+                |_| panic!("no installer in this test"),
+                move |cx| main.update(cx, |view, win, cx| view.prepare_update_exit(win, cx)).unwrap_or(false),
+                cx,
+            );
+            app.update(cx, |view, cx| view.quick_add(win, cx));
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("kanban-column-0").is_some());
+        cx.simulate_input("Check update later");
+        cx.run_until_parked();
+        for cancel in [true, false] {
+            let restart = cx.debug_bounds("title-bar-restart-update").unwrap().center();
+            cx.simulate_click(restart, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("draft-exit-body").is_some());
+            assert!(store.setting("release_notes:99.0.0").unwrap().is_none());
+            if cancel {
+                cx.simulate_keystrokes("escape");
+            } else {
+                let leave = cx.debug_bounds("draft-leave").unwrap().center();
+                cx.simulate_click(leave, gpui::Modifiers::default());
+            }
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("draft-exit-body").is_none());
+            assert_eq!(store.setting("release_notes:99.0.0").unwrap().is_none(), cancel);
+            assert!(store.tasks().unwrap().is_empty());
+        }
     }
 
     #[gpui::test]

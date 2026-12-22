@@ -145,12 +145,18 @@ impl TodoView {
         } else {
             ("project-tabs-add", IconName::Plus, strings.project_tabs_new, Placement::BelowLeft)
         };
+        let tooltip = if menu == Menu::Open {
+            let shortcut = if cfg!(target_os = "macos") { "⌘T" } else { "Ctrl+T" };
+            format!("{hint}   {shortcut}")
+        } else {
+            hint.to_owned()
+        };
         let open = self.projects.menu == Some(menu);
         h_flex().id(id).debug_selector(move || id.to_owned())
             .role(gpui::Role::Button).aria_label(hint).aria_expanded(open).tab_index(0)
             .relative().size(px(32.)).flex_none().justify_center().rounded(px(8.)).cursor_pointer()
             .when(open, |el| el.bg(colors.element_selected))
-            .when(self.projects.menu.is_none(), |el| el.tooltip(Tooltip::text(hint)))
+            .when(self.projects.menu.is_none(), |el| el.tooltip(Tooltip::text(tooltip)))
             .hover(|s| s.bg(colors.ghost_element_hover))
             .focus_visible(|s| s.bg(colors.element_selected))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

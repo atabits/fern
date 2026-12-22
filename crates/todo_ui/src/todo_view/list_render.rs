@@ -1530,7 +1530,7 @@ impl TodoView {
         let compact = width < 564.;
         let mut band = theme.colors().background;
         band.l = (band.l - if theme.is_dark() { 0.045 } else { 0.052 }).max(0.);
-        h_flex()
+        div().flex().flex_row().items_center()
             .flex_none()
             .mt(crate::title_bar::header_inset(window, cx))
             .when(browser, |el| el.bg(band).pt(px(7.)).gap(px(6.)).px(px(12.)))
@@ -1568,7 +1568,7 @@ impl TodoView {
                 // Account for fixed toolbar controls only. Task details never resize this row.
                 let tab_width = width - 128. - if compact { 32. } else { 112. };
                 desktop_common::window_chrome::macos_window_drag_area(
-                    h_flex().id("todo-header-drag").flex_1().min_w_0().h(px(43.))
+                    div().id("todo-header-drag").flex().flex_row().items_center().flex_1().min_w_0().h(px(43.))
                         .child(self.render_project_tabs(list_id, tab_width, window, cx)),
                 ).into_any_element()
             } else {

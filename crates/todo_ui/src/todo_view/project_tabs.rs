@@ -409,6 +409,41 @@ impl TodoView {
         (self.projects.pins.contains(&id) == self.projects.pins.contains(&next)).then_some(next)
     }
 
+    /// These commands are local to the task surface. Never steal editor keystrokes,
+    /// the window close command, or Fern's numbered smart-list shortcuts.
+    pub(super) fn project_shortcuts(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.projects.menu.is_some()
+            || !(self.list_focus.is_focused(window) || self.projects.tab_focus.is_focused(window))
+            || self.is_multi_selecting()
+        {
+            return;
+        }
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        if mods.alt {
+            return;
+        }
+        if key.key == "t" && mods.secondary() {
+            if mods.shift {
+                let Some(&id) = self.projects.closed.first() else { return };
+                self.open_project_tab(id, window, cx);
+            } else if matches!(self.view, View::List(_)) {
+                self.show_project_menu(Menu::Open, window, cx);
+            } else {
+                return;
+            }
+        } else if key.key == "tab" && mods.control && !mods.platform {
+            let View::List(current) = self.view else { return };
+            let row = &self.projects.tabs;
+            let Some(index) = row.iter().position(|&id| id == current) else { return };
+            let step = if mods.shift { row.len() - 1 } else { 1 };
+            self.open_project_tab(row[(index + step) % row.len()], window, cx);
+        } else {
+            return;
+        }
+        cx.stop_propagation();
+    }
+
     /// One tab stop for the row. Editors and ordinary list navigation keep their own keys.
     fn project_tab_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let View::List(current) = self.view else { return };

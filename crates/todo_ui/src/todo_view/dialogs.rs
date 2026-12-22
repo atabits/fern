@@ -384,6 +384,9 @@ impl TodoView {
     }
 
     pub fn dismiss_transient(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.close_project_menu(window, cx) {
+            return true;
+        }
         if self.cancel_panel_drag(window, cx) || self.cancel_task_drag(window, cx) {
             return true;
         }

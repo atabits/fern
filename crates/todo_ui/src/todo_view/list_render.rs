@@ -242,6 +242,7 @@ impl TodoView {
             entries.push(ListEntry::Countdowns);
             self.track_list_changes(&entries, cx);
             self.sync_list(entries, rows);
+            self.restore_list_top();
             self.synced_list_key = Some(list_key);
         }
         rows_empty
@@ -1518,6 +1519,7 @@ impl TodoView {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_list_pane(
         &self,
+        pane_width: f32,
         board: Option<AnyElement>,
         kanban_view: bool,
         kanban_only: bool,
@@ -1530,6 +1532,7 @@ impl TodoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
+        let compact_workflow = matches!(self.view, View::List(_)) && pane_width < 650.;
         let focused = ui::motion::value("quick-add-focused", f32::from(add_focused), ui::motion::FAST, window, cx);
         let detailed = ui::motion::value("quick-add-style", f32::from(self.preferences.detailed_input), ui::motion::NORMAL, window, cx);
         v_flex()
@@ -1556,6 +1559,10 @@ impl TodoView {
                                     .on_click(cx.listener(|this, _, _, cx| this.toggle_lists(cx))),
                             ),
                     )
+                    .when(!self.show_lists && !self.lists.is_empty()
+                        && !matches!(self.view, View::List(_) | View::Search(_) | View::Trash | View::Completed | View::WontDo), |el| {
+                            el.child(self.project_switch_button(window, cx))
+                        })
                     .child(if matches!(self.view, View::Search(_)) {
                         div()
                             .flex_1()
@@ -1574,22 +1581,11 @@ impl TodoView {
                     } else if let View::List(list_id) = self.view {
                         let segments = project_breadcrumb_segments(&self.lists, list_id);
                         let list = self.lists.iter().find(|l| l.id == list_id);
-                        let progress = self
-                            .project_progress
-                            .get(&list_id)
-                            .copied()
-                            .unwrap_or(fern_core::things::ProjectProgress {
-                                list_id,
-                                completed: 0,
-                                total: 0,
-                            });
-                        let ring_color = list
-                            .and_then(|l| lists_panel::parse_color(l.color.as_deref()))
-                            .unwrap_or(theme.colors().accent);
-                        let icon = list.and_then(|l| l.icon.clone());
                         let completed = list.is_some_and(|l| l.completed_at.is_some());
                         let deadline = list.and_then(|l| l.deadline);
-                        let title = self.view_title(strings, cx);
+                        // Reserve the sidebar, sort and action buttons, and any trailing badges.
+                        let workflow_width = if !kanban_only { 0. } else if compact_workflow { 40. } else { 158. };
+                        let tab_width = pane_width - 146. - workflow_width - if deadline.is_some() { 112. } else { 0. };
                         let today = Self::today();
                         desktop_common::window_chrome::macos_window_drag_area(
                             v_flex()
@@ -1670,23 +1666,7 @@ impl TodoView {
                                         .min_w_0()
                                         .gap_2()
                                         .items_center()
-                                        .child(
-                                            ui::ProjectRing::new(ring_color)
-                                                .progress(progress.completed, progress.total)
-                                                .icon(icon)
-                                                .completed(completed)
-                                                .size(px(20.)),
-                                        )
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .line_height(px(23.))
-                                                .line_clamp(2)
-                                                .text_ellipsis()
-                                                .text_size(px(20.))
-                                                .font_weight(FontWeight::BOLD)
-                                                .child(ui::text_with_overflow_tooltip("project-header-title", title)),
-                                        )
+                                        .child(self.render_project_tabs(list_id, tab_width, window, cx))
                                         .when_some(deadline, |row, dl| {
                                             let (dl_label, overdue) = task_rows::due_label(dl, None, today, strings, cx);
                                             let tone = if overdue && !completed {
@@ -1775,11 +1755,13 @@ impl TodoView {
                                         .size(IconSize::XSmall)
                                         .color(if workflow_on { Color::Accent } else { Color::Muted }),
                                 )
-                                .child(
+                                .role(gpui::Role::Button).aria_label(strings.kanban_workflow)
+                                .when(compact_workflow, |el| el.tooltip(Tooltip::text(strings.kanban_workflow)))
+                                .when(!compact_workflow, |el| el.child(
                                     Label::new(strings.kanban_workflow)
                                         .size(LabelSize::Small)
                                         .color(if workflow_on { Color::Accent } else { Color::Muted }),
-                                )
+                                ))
                                 .on_click(cx.listener(|this, _, _, cx| this.toggle_kanban_workflow(cx))),
                         )
                     })

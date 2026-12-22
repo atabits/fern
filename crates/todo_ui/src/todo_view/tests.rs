@@ -6200,3 +6200,148 @@ fn priorities_keep_their_shape_in_the_list_and_board(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn project_tabs_open_pin_search_and_switch_without_reopening_sidebar(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let work = store.create_list("Work").unwrap().id;
+    let home = store.create_list("Home").unwrap().id;
+    let nested = store.create_list("Planning").unwrap().id;
+    store.set_list_parent(nested, Some(home)).unwrap();
+    let archived = store.create_list("Archive").unwrap().id;
+    store.set_list_archived(archived, true).unwrap();
+    store.set_setting(&format!("kanban:list:{work}"), "1").unwrap();
+    let (_, cursor) = store.changes_since(0).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        cx.set_reduce_motion(true);
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = TodoView::new(store.clone(), window, cx);
+        view.toggle_lists(cx);
+        view
+    });
+    cx.simulate_resize(gpui::size(px(1240.), px(780.)));
+    cx.run_until_parked();
+    let click = |cx: &mut gpui::VisualTestContext, selector: String| {
+        let center = cx.debug_bounds(selector.clone().leak()).unwrap_or_else(|| panic!("missing {selector}")).center();
+        cx.simulate_click(center, Modifiers::default());
+        cx.run_until_parked();
+    };
+    click(cx, "project-switch-button".into());
+    assert!(cx.debug_bounds("project-switcher").is_some());
+    assert!(cx.debug_bounds(format!("project-choice-{archived}").leak()).is_none());
+    click(cx, format!("project-pin-{work}"));
+    click(cx, format!("project-pin-{home}"));
+    cx.update(|_, cx| assert_eq!(view.read(cx).view, View::Inbox, "pinning must not navigate"));
+    click(cx, format!("project-choice-{work}"));
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.view, View::List(work));
+        assert!(v.kanban.enabled && !v.show_lists);
+    });
+    click(cx, format!("project-tab-{home}"));
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.view, View::List(home));
+        assert!(!v.kanban.enabled && !v.show_lists);
+    });
+    click(cx, format!("project-tab-{home}"));
+    cx.simulate_input("home / plan");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(format!("project-choice-{nested}").leak()).is_some());
+    assert!(cx.debug_bounds(format!("project-choice-{work}").leak()).is_none());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(view.read(cx).view, View::List(nested)));
+    click(cx, "project-tabs-more".into());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("project-switcher").is_none());
+    cx.update(|window, cx| assert!(view.read(cx).list_focus.is_focused(window)));
+    click(cx, format!("project-tab-{work}"));
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(v.kanban.enabled && !v.show_lists);
+        assert_eq!(v.view, View::List(work));
+    });
+    let (changes, after) = store.changes_since(cursor).unwrap();
+    assert!(changes.is_empty());
+    assert_eq!(after, cursor);
+}
+
+#[gpui::test]
+fn project_tabs_keep_board_scroll_and_quick_add_drafts_with_their_project(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let a = store.create_list("Board A").unwrap().id;
+    let b = store.create_list("Board B").unwrap().id;
+    let section = store.add_list_section(Some(a), "Doing").unwrap();
+    for id in [a, b] {
+        store.set_setting(&format!("kanban:list:{id}"), "1").unwrap();
+    }
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store, window, cx));
+    cx.update(|window, cx| view.update(cx, |v, cx| {
+        v.select_view(View::List(a), window, cx);
+        if !v.kanban.quick_add {
+            v.toggle_kanban_quick_add(cx);
+        }
+        let key = format!("sec:{}", section.id);
+        v.kanban.scroll.set_offset(point(px(-123.), px(0.)));
+        v.kanban.col_scrolls[&key].set_offset(point(px(0.), px(-47.)));
+        v.kanban.quick_adds[&key].1.update(cx, |input, cx| input.set_text("A draft", cx));
+        v.select_view(View::List(b), window, cx);
+        assert_eq!(v.kanban.scroll.offset().x, px(0.));
+        assert!(v.kanban.quick_adds.values().all(|(_, input)| input.read(cx).text().is_empty()));
+        v.select_view(View::List(a), window, cx);
+        assert_eq!(v.kanban.scroll.offset().x, px(-123.));
+        assert_eq!(v.kanban.col_scrolls[&key].offset().y, px(-47.));
+        assert_eq!(v.kanban.quick_adds[&key].1.read(cx).text(), "A draft");
+    }));
+}
+
+#[gpui::test]
+fn project_tabs_narrow_pane_preserves_current_tab_and_header_actions(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let mut tabs = task_ui::project_tabs::ProjectTabs::load(&store).unwrap();
+    for name in ["Work", "Personal", "Books", "Studio", "Home", "Meetings"] {
+        tabs.toggle_pin(&store, store.create_list(name).unwrap().id).unwrap();
+    }
+    let current = store.create_list("Projekt mit einem besonders langen Namen für den Test").unwrap().id;
+    store.set_setting(&format!("kanban:list:{current}"), "1").unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_reduce_motion(true);
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut v = TodoView::new(store, window, cx);
+        v.toggle_lists(cx);
+        v.set_view(View::List(current), cx);
+        v
+    });
+    for code in ["en", "ru", "de"] {
+        cx.update(|_, cx| cx.set_global(i18n::CurrentLocale(i18n::Locale::from_code(code).unwrap())));
+        cx.simulate_resize(gpui::size(px(402.), px(660.)));
+        cx.run_until_parked();
+        let tab = cx.debug_bounds(format!("project-tab-{current}").leak()).unwrap();
+        let more = cx.debug_bounds("project-tabs-more").unwrap();
+        let sort = cx.debug_bounds("task-sort-menu-trigger").unwrap();
+        let actions = cx.debug_bounds("todo-header-more").unwrap();
+        assert!(tab.size.width >= px(70.) && tab.right() <= more.left(), "{code}: {tab:?}, {more:?}");
+        assert!(more.right() <= sort.left() && sort.right() <= actions.left() && actions.right() <= px(402.));
+        cx.simulate_click(more.center(), Modifiers::default());
+        cx.run_until_parked();
+        let menu = cx.debug_bounds("project-switcher").unwrap();
+        assert!(menu.left() >= px(0.) && menu.right() <= px(402.) && menu.bottom() <= px(660.));
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(view.read(cx).view, View::List(current)));
+    }
+}

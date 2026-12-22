@@ -1,0 +1,550 @@
+//! A compact project switcher in the existing title row. Only the IDs of shortcuts
+//! live in settings. Scroll positions and unsubmitted column drafts are window-local.
+use super::*;
+use task_ui::project_picker::{active_project_options, filter_project_options};
+use task_ui::project_tabs::ProjectTabs;
+
+const RACK_SIZE: usize = 8;
+const ROW: f32 = 36.;
+const HEADING: f32 = 24.;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Group {
+    Pinned,
+    Recent,
+    Other,
+}
+
+struct Entry {
+    id: Id,
+    label: String,
+    group: Group,
+    heading: bool,
+}
+
+struct Position {
+    id: Id,
+    board: gpui::ScrollHandle,
+    columns: HashMap<String, gpui::ScrollHandle>,
+    drafts: HashMap<String, (DropTarget, String)>,
+    list: Option<gpui::ListOffset>,
+}
+
+pub(super) struct ProjectNav {
+    saved: ProjectTabs,
+    pins: Vec<Id>,
+    recent: Vec<Id>,
+    input: Entity<TextInput>,
+    open: bool,
+    return_focus: Option<FocusHandle>,
+    entries: Vec<Entry>,
+    selected: usize,
+    scroll: ListState,
+    save_failed: bool,
+    positions: Vec<Position>,
+    list_top: Option<gpui::ListOffset>,
+}
+
+impl ProjectNav {
+    fn selected_id(&self) -> Option<Id> {
+        self.entries.get(self.selected).map(|entry| entry.id)
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.open = false;
+        self.return_focus = None;
+        self.entries.clear();
+        self.save_failed = false;
+    }
+}
+
+impl TodoView {
+    pub(super) fn new_project_nav(store: &Store, window: &mut Window, cx: &mut Context<Self>) -> ProjectNav {
+        let strings = i18n::t(cx);
+        let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.find_project, cx));
+        cx.subscribe(&input, |this, _, _: &Changed, cx| {
+            if this.projects.open {
+                this.rebuild_project_menu(None, cx);
+                cx.notify();
+            }
+        }).detach();
+        cx.subscribe_in(&input, window, |this, _, _: &Submitted, window, cx| {
+            if this.projects.open && let Some(id) = this.projects.selected_id() {
+                this.open_project_tab(id, window, cx);
+            }
+        }).detach();
+        cx.subscribe_in(&input, window, |this, _, _: &Cancelled, window, cx| {
+            this.close_project_menu(window, cx);
+        }).detach();
+        ProjectNav {
+            saved: ProjectTabs::load(store).unwrap_or_default(),
+            pins: Vec::new(),
+            recent: Vec::new(),
+            input,
+            open: false,
+            return_focus: None,
+            entries: Vec::new(),
+            selected: 0,
+            scroll: ListState::new(0, gpui::ListAlignment::Top, px(100.)),
+            save_failed: false,
+            positions: Vec::new(),
+            list_top: None,
+        }
+    }
+
+    pub(super) fn project_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.projects.open && self.projects.input.focus_handle(cx).is_focused(window)
+    }
+
+    pub(super) fn project_locale_changed(&self, strings: &Strings, cx: &mut Context<Self>) {
+        self.projects.input.update(cx, |input, cx| input.set_placeholder(strings.find_project, cx));
+    }
+
+    pub(super) fn remember_project_position(&mut self, cx: &App) {
+        let View::List(id) = self.view else { return };
+        if self.loaded_view.as_ref() != Some(&self.view) || self.is_list_archived(id) {
+            return;
+        }
+        let drafts = self.kanban.quick_adds.iter().filter_map(|(key, (target, input))| {
+            let text = input.read(cx).text();
+            (!text.is_empty()).then(|| (key.clone(), (target.clone(), text.to_owned())))
+        }).collect();
+        let list = (!self.uses_board_layout()).then(|| self.list_state.logical_scroll_top());
+        let positions = &mut self.projects.positions;
+        positions.retain(|p| p.id != id);
+        positions.insert(0, Position {
+            id,
+            board: std::mem::take(&mut self.kanban.scroll),
+            columns: std::mem::take(&mut self.kanban.col_scrolls),
+            drafts,
+            list,
+        });
+        positions.truncate(RACK_SIZE);
+    }
+
+    // Called after the destination's own layout, columns and input targets are loaded.
+    pub(super) fn restore_project_position(&mut self, cx: &mut Context<Self>) {
+        self.kanban.scroll = gpui::ScrollHandle::new();
+        self.projects.list_top = None;
+        let View::List(id) = self.view else { return };
+        let Some(ix) = self.projects.positions.iter().position(|p| p.id == id) else { return };
+        let mut position = self.projects.positions.remove(ix);
+        if self.is_list_archived(id) {
+            return;
+        }
+        self.projects.list_top = position.list;
+        self.kanban.scroll = position.board;
+        for (key, handle) in &mut self.kanban.col_scrolls {
+            if let Some(previous) = position.columns.remove(key) {
+                *handle = previous;
+            }
+        }
+        for (key, (target, text)) in position.drafts {
+            if let Some((current, input)) = self.kanban.quick_adds.get(&key)
+                && target == *current && input.read(cx).text().is_empty()
+            {
+                input.update(cx, |input, cx| input.set_text(text, cx));
+            }
+        }
+    }
+
+    pub(super) fn restore_list_top(&mut self) {
+        if let Some(mut top) = self.projects.list_top.take() && !self.list_entries.is_empty() {
+            top.item_ix = top.item_ix.min(self.list_entries.len() - 1);
+            self.list_state.scroll_to(top);
+        }
+    }
+
+    pub(super) fn refresh_project_shortcuts(&mut self, cx: &App) {
+        let selected = self.projects.selected_id();
+        let nav = &mut self.projects;
+        (nav.pins, nav.recent) = nav.saved.visible(&self.lists, &self.archived_list_ids);
+        if nav.open {
+            self.rebuild_project_menu(selected, cx);
+        }
+    }
+
+    pub(super) fn note_project_visit(&mut self, cx: &App) {
+        if let View::List(id) = self.view
+            && self.loaded_view.as_ref() == Some(&self.view)
+            && self.load_error.is_none()
+            && !self.is_list_archived(id)
+        {
+            if let Err(err) = self.projects.saved.visit(&self.store, id) {
+                desktop_common::logging::log_warn("project_tabs", format!("cannot save recent projects: {err:#}"));
+            }
+            self.refresh_project_shortcuts(cx);
+        }
+    }
+
+    fn rebuild_project_menu(&mut self, selected: Option<Id>, cx: &App) {
+        let nav = &mut self.projects;
+        let options = active_project_options(&self.lists, None);
+        let query = nav.input.read(cx).text().trim();
+        let filtered = filter_project_options(&options, query);
+        let shortcuts: HashMap<_, _> = nav.pins.iter().enumerate()
+            .map(|(rank, id)| (*id, (0, rank)))
+            .chain(nav.recent.iter().enumerate().map(|(rank, id)| (*id, (1, rank))))
+            .collect();
+        let mut sorted = filtered;
+        sorted.sort_by_key(|entry| shortcuts.get(&entry.id).copied().unwrap_or((2, 0)));
+        let mut previous = None;
+        nav.entries = sorted.into_iter().map(|option| {
+            let group = match shortcuts.get(&option.id) {
+                Some((0, _)) => Group::Pinned,
+                Some(_) => Group::Recent,
+                None => Group::Other,
+            };
+            let heading = query.is_empty() && previous != Some(group);
+            previous = Some(group);
+            Entry { id: option.id, label: option.path.clone(), group, heading }
+        }).collect();
+        nav.selected = nav.entries.iter().position(|item| Some(item.id) == selected).unwrap_or(0);
+        nav.scroll.reset(nav.entries.len());
+        if !nav.entries.is_empty() {
+            nav.scroll.scroll_to_reveal_item(nav.selected);
+        }
+    }
+
+    fn show_project_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.projects.open {
+            self.close_project_menu(window, cx);
+            return;
+        }
+        self.projects.return_focus = window.focused(cx);
+        self.projects.open = true;
+        self.projects.input.update(cx, |input, cx| input.set_text("", cx));
+        self.rebuild_project_menu(None, cx);
+        window.focus(&self.projects.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_project_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.projects.open {
+            return false;
+        }
+        if self.project_input_focused(window, cx) {
+            window.focus(self.projects.return_focus.as_ref().unwrap_or(&self.list_focus), cx);
+        }
+        self.projects.reset();
+        cx.notify();
+        true
+    }
+
+    fn open_project_tab(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_project_menu(window, cx);
+        if !self.is_list_archived(id) && self.lists.iter().any(|list| list.id == id) {
+            self.select_view(View::List(id), window, cx);
+        }
+    }
+
+    fn toggle_project_pin(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_list_archived(id) || !self.lists.iter().any(|list| list.id == id) {
+            return;
+        }
+        let nav = &mut self.projects;
+        nav.save_failed = nav.saved.toggle_pin(&self.store, id).is_err();
+        (nav.pins, nav.recent) = nav.saved.visible(&self.lists, &self.archived_list_ids);
+        window.focus(&nav.input.focus_handle(cx), cx);
+        self.rebuild_project_menu(Some(id), cx);
+        cx.notify();
+    }
+
+    fn project_menu_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.projects.entries.len();
+        if count == 0 {
+            return;
+        }
+        let nav = &mut self.projects;
+        match event.keystroke.key.as_str() {
+            "up" => nav.selected = (nav.selected + count - 1) % count,
+            "down" => nav.selected = (nav.selected + 1) % count,
+            "enter" if event.keystroke.modifiers.alt => {
+                let id = nav.entries[nav.selected].id;
+                self.toggle_project_pin(id, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            _ => return,
+        }
+        nav.scroll.scroll_to_reveal_item(nav.selected);
+        cx.stop_propagation();
+        cx.notify();
+    }
+}
+
+impl TodoView {
+    fn project_ring(&self, project: &List, size: f32, cx: &App) -> ui::ProjectRing {
+        let progress = self.project_progress.get(&project.id).copied().unwrap_or_default();
+        let color = lists_panel::parse_color(project.color.as_deref()).unwrap_or(cx.theme().colors().accent);
+        ui::ProjectRing::new(color)
+            .progress(progress.completed, progress.total)
+            .icon(project.icon.clone())
+            .completed(project.completed_at.is_some())
+            .size(px(size))
+    }
+
+    fn render_project_choice(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(entry) = self.projects.entries.get(ix) else { return div().into_any_element() };
+        let id = entry.id;
+        let Some(project) = self.lists.iter().find(|l| l.id == id) else { return div().into_any_element() };
+        let current = self.view == View::List(id);
+        let strings = i18n::t(cx);
+        let pinned = entry.group == Group::Pinned;
+        let label = if pinned { strings.unpin } else { strings.pin };
+        let theme = cx.theme().clone();
+        let colors = theme.colors();
+        let group = match entry.group {
+            Group::Pinned => strings.group_pinned,
+            Group::Recent => strings.recent_projects,
+            Group::Other => strings.other_projects,
+        };
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .when(entry.heading, |el| el.child(
+                h_flex().h(px(HEADING)).px_2()
+                    .child(Label::new(group).size(LabelSize::XSmall).color(Color::Muted)),
+            ))
+            .child(
+                h_flex()
+                    .id(SharedString::from(format!("project-choice-row-{id}")))
+                    .w_full().min_w_0().h(px(ROW)).rounded(px(5.)).pr_1().gap_2()
+                    .when(self.projects.selected == ix, |el| el.bg(colors.element_selected))
+                    .hover(|s| s.bg(colors.ghost_element_hover))
+                    .child(
+                        h_flex()
+                            .id(SharedString::from(format!("project-choice-{id}")))
+                            .debug_selector(move || format!("project-choice-{id}"))
+                            .role(gpui::Role::Button).aria_label(entry.label.clone())
+                            .flex_1().min_w_0().h_full().pl_2().gap_2().cursor_pointer()
+                            .tooltip(Tooltip::text(entry.label.clone()))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_project_tab(id, window, cx)))
+                            .child(div().flex_none().child(self.project_ring(project, 16., cx)))
+                            .child(
+                                div().min_w_0().flex_shrink(1.).child(
+                                    Label::new(entry.label.clone())
+                                        .when(current, |label| label.weight(FontWeight::SEMIBOLD))
+                                        .truncate(),
+                                ),
+                            )
+                            .when(current, |el| el.child(
+                                Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Accent),
+                            ))
+                            .child(div().flex_1())
+                            .child(div().flex_none().child(
+                                Label::new(project.open_count.to_string()).size(LabelSize::Small).color(Color::Muted),
+                            )),
+                    )
+                    .child(
+                        div().flex_none()
+                            .debug_selector(move || format!("project-pin-{id}"))
+                            .child(
+                                IconButton::new(SharedString::from(format!("project-pin-{id}")), IconName::Pin)
+                                    .aria_label(format!("{label} {}", entry.label))
+                                    .icon_size(IconSize::Small)
+                                    .icon_color(if pinned { Color::Accent } else { Color::Muted })
+                                    .tooltip(Tooltip::text(format!("{label} · {}", strings.project_tabs_local)))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.toggle_project_pin(id, window, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_project_menu(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let strings = i18n::t(cx);
+        let nav = &self.projects;
+        let theme = cx.theme().clone();
+        let available = PopoverAttachment::available_size(window);
+        let width = available.width.min(px(336.));
+        let height = nav.entries.iter().map(|e| ROW + if e.heading { HEADING } else { 0. }).sum::<f32>();
+        let height = px(height.max(48.).min(392.)).min((available.height - px(122.)).max(px(36.)));
+        let pin_key = if cfg!(target_os = "macos") { "⌥↵" } else { "Alt+↵" };
+        let pin_label = if nav.entries.get(nav.selected).is_some_and(|e| e.group == Group::Pinned) {
+            strings.unpin
+        } else {
+            strings.pin
+        };
+        let hint = format!("↑↓ {}   ↵ {}   {pin_key} {pin_label}", strings.project_tabs_choose, strings.project_tabs_open);
+        popover(cx)
+            .id("project-switcher")
+            .debug_selector(|| "project-switcher".to_owned())
+            .w(width)
+            .min_w_0()
+            .p_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                this.close_project_menu(window, cx);
+            }))
+            .capture_key_down(cx.listener(Self::project_menu_keys))
+            .child(
+                h_flex().px_3().gap_2().h(px(44.)).border_b_1().border_color(theme.colors().border)
+                    .child(Icon::new(IconName::Search).color(Color::Muted))
+                    .child(div().flex_1().min_w_0().text_size(px(14.)).child(nav.input.clone()))
+                    .child(
+                        div().id("project-switcher-dismiss")
+                            .role(gpui::Role::Button).aria_label(strings.close)
+                            .cursor_pointer().rounded(px(4.)).border_1().border_color(theme.colors().border)
+                            .hover(|s| s.bg(theme.colors().ghost_element_hover))
+                            .px_1().on_click(cx.listener(|this, _, window, cx| {
+                                this.close_project_menu(window, cx);
+                            }))
+                            .child(Label::new("Esc").color(Color::Muted).size(LabelSize::XSmall)),
+                    ),
+            )
+            .child(
+                div().relative().mx_1p5().my_1().h(height)
+                    .when(nav.entries.is_empty(), |el| el.flex().items_center().justify_center()
+                        .child(Label::new(strings.nothing_found).color(Color::Muted)))
+                    .when(!nav.entries.is_empty(), |el| el
+                        .child(gpui::list(nav.scroll.clone(), cx.processor(|this, ix, _, cx| {
+                            this.render_project_choice(ix, cx)
+                        })).size_full())
+                        .child(ui::VerticalScrollbar::for_list("project-choice-scroll", nav.scroll.clone()))),
+            )
+            .child(
+                h_flex().h(px(32.)).min_w_0().px_3().border_t_1().border_color(theme.colors().border)
+                    .child(Label::new(if nav.save_failed { strings.project_tabs_save_failed.to_owned() } else { hint })
+                        .size(LabelSize::XSmall)
+                        .color(if nav.save_failed { Color::Error } else { Color::Muted })
+                        .truncate_with_tooltip("project-shortcuts-hint")),
+            )
+            .into_any_element()
+    }
+}
+
+// Keep pin order stable across switches. A temporary project uses the last visible
+// slot and never evicts a pin from settings, even when the pane is reduced to one slot.
+fn visible_tabs(pins: &[Id], current: Id, width: f32) -> (Vec<Id>, usize) {
+    let capacity = (((width - 38.) / 108.).floor() as usize).max(1);
+    let total = pins.len() + usize::from(!pins.contains(&current));
+    let mut ids: Vec<_> = pins.iter().take(capacity).copied().collect();
+    if !ids.contains(&current) {
+        ids.truncate(capacity - 1);
+        ids.push(current);
+    }
+    let hidden = total - ids.len();
+    (ids, hidden)
+}
+
+impl TodoView {
+    pub(super) fn render_project_tabs(
+        &self,
+        current: Id,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (ids, hidden) = visible_tabs(&self.projects.pins, current, width);
+        let compact = !self.projects.pins.is_empty();
+        let strings = i18n::t(cx);
+        let theme = cx.theme().clone();
+        let colors = theme.colors();
+        let tree = fern_core::ListTree::build(&self.lists);
+        let mut strip = h_flex().relative().flex_1().min_w_0().max_w_full().gap(px(2.));
+        for id in ids {
+            let Some(project) = self.lists.iter().find(|l| l.id == id) else { continue };
+            let selected = id == current;
+            let full_name = tree.path_label(id, " / ");
+            let hint = if selected {
+                format!("{full_name} · {}", strings.all_lists)
+            } else {
+                full_name
+            };
+            let tab = h_flex()
+                .id(SharedString::from(format!("project-tab-{id}")))
+                .debug_selector(move || format!("project-tab-{id}"))
+                .role(gpui::Role::Button).aria_label(hint.clone())
+                .min_w_0().max_w_full().flex_shrink(1.).gap(px(6.))
+                .cursor_pointer()
+                .when(compact, |el| el
+                    .flex_1().max_w(px(148.)).h(px(36.)).px_2()
+                    .border_b_2().border_color(colors.accent.opacity(f32::from(selected)))
+                    .when(selected, |el| el.bg(colors.accent.opacity(0.065))))
+                .when(!compact, |el| el.rounded(px(5.)).py(px(3.)).pr_1())
+                .hover(|s| s.bg(colors.ghost_element_hover))
+                .when(!self.projects.open, |el| el.tooltip(Tooltip::text(hint)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if selected {
+                        this.show_project_menu(window, cx);
+                    } else {
+                        this.open_project_tab(id, window, cx);
+                    }
+                }))
+                .child(div().flex_none().child(self.project_ring(project, if compact { 16. } else { 20. }, cx)))
+                .child(
+                    div().min_w_0().max_w_full().flex_shrink(1.)
+                        .when(!compact, |el| el.line_height(px(23.)).line_clamp(2).text_ellipsis()
+                            .text_size(px(20.)).font_weight(FontWeight::BOLD).child(project.name.clone()))
+                        .when(compact, |el| el.child(
+                            Label::new(project.name.clone())
+                                .when(selected, |label| label.weight(FontWeight::SEMIBOLD))
+                                .when(!selected, |label| label.color(Color::Muted))
+                                .truncate(),
+                        )),
+                )
+                .when(selected, |el| el.child(
+                    div().flex_none().child(Icon::new(IconName::ChevronDown)
+                        .size(IconSize::XSmall).color(if compact { Color::Accent } else { Color::Muted })),
+                ));
+            strip = strip.child(tab);
+        }
+        strip
+            .when(compact, |el| el.child(
+                h_flex().id("project-tabs-more")
+                    .debug_selector(|| "project-tabs-more".to_owned())
+                    .role(gpui::Role::Button).aria_label(strings.all_lists)
+                    .flex_none().min_w(px(28.)).h(px(28.)).px_1().justify_center()
+                    .rounded(px(5.)).cursor_pointer()
+                    .hover(|s| s.bg(colors.ghost_element_hover))
+                    .when(!self.projects.open, |el| el.tooltip(Tooltip::text(strings.all_lists)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| this.show_project_menu(window, cx)))
+                    .when(hidden == 0, |el| el.child(Icon::new(IconName::Ellipsis).color(Color::Muted)))
+                    .when(hidden > 0, |el| el.child(Label::new(format!("+{hidden}")).size(LabelSize::Small).color(Color::Muted))),
+            ))
+            .when(self.projects.open, |el| el.child(
+                PopoverAttachment::new(Placement::BelowLeft, self.render_project_menu(window, cx)),
+            ))
+            .into_any_element()
+    }
+
+    /// Keep the switcher discoverable even if the user hides the sidebar in Inbox.
+    pub(super) fn project_switch_button(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let strings = i18n::t(cx);
+        div()
+            .relative().flex_none().debug_selector(|| "project-switch-button".to_owned())
+            .child(
+                IconButton::new("project-switch-button", IconName::ListTree)
+                    .aria_label(strings.all_lists)
+                    .when(!self.projects.open, |b| b.tip(strings.all_lists, ui::TipSide::Below))
+                    .on_click(cx.listener(|this, _, window, cx| this.show_project_menu(window, cx))),
+            )
+            .when(self.projects.open, |el| el.child(
+                PopoverAttachment::new(Placement::BelowLeft, self.render_project_menu(window, cx)),
+            ))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_tabs_overflow_keeps_current_visible_and_order_stable() {
+        let pins = [Id::new_v4(), Id::new_v4(), Id::new_v4(), Id::new_v4()];
+        let other = Id::new_v4();
+        assert_eq!(visible_tabs(&pins, pins[1], 600.), (pins.to_vec(), 0));
+        assert_eq!(visible_tabs(&pins, pins[3], 280.), (vec![pins[0], pins[3]], 2));
+        assert_eq!(visible_tabs(&pins, other, 280.), (vec![pins[0], other], 3));
+        assert_eq!(visible_tabs(&pins, other, 72.), (vec![other], 4));
+        assert_eq!(visible_tabs(&[], other, 72.), (vec![other], 0));
+    }
+}

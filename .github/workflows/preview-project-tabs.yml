@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: fern-preview-87
+  group: fern-preview-87-${{ contains(github.event.head_commit.message, '[checks only]') }}
   cancel-in-progress: true
 
 env:
@@ -31,21 +31,20 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --bins --locked
-      - if: hashFiles('script/preview87.py') != ''
-        run: cargo test -p todo_ui -p task_ui --locked project_tabs
-      - if: hashFiles('script/preview87.py') != ''
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - if: hashFiles('script/preview87.py') != ''
-        run: cargo test --workspace --locked
+      - run: cargo test -p todo_ui -p task_ui --locked project_tabs
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo build --workspace --bins --locked
+      - run: cargo test --workspace --locked
 
   mac:
+    if: "!contains(github.event.head_commit.message, '[checks only]')"
     name: macOS preview / ${{ matrix.target }}
     runs-on: macos-15
     timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+        target: [aarch64-apple-darwin]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,3 +72,30 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+  wasm-check:
+    name: WASM shared crates check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm32-check
+
+      - name: Check shared crates for wasm32
+        run: >-
+          cargo check --target wasm32-unknown-unknown --locked
+          -p fern_core -p assets -p calendar_ui -p countdown_ui
+          -p desktop_common -p desktop_sync -p fern_i18n -p focus_ui
+          -p habit_ui -p horizons_ui -p icons -p life_clock_ui
+          -p matrix_ui -p sticky_ui -p summary_ui -p task_ui
+          -p theme -p things_ui -p todo_ui -p ui

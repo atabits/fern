@@ -1082,6 +1082,7 @@ pub static EN: Strings = Strings {
     project_tabs_smart: "Views",
     project_tabs_keep_short: "Keep",
     project_tabs_more: "{n} more",
+    draft_exit_unavailable: "The original view is no longer available. You can copy your draft without creating a task.",
     draft_exit_title: "Unsent tasks",
     draft_exit_detail: "Quitting Fern will discard all unsaved task drafts, including those in other tabs.",
     draft_exit_return: "Return to draft",

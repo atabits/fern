@@ -1082,6 +1082,7 @@ pub const DE: Strings = Strings {
     project_tabs_smart: "Ansichten",
     project_tabs_keep_short: "Behalten",
     project_tabs_more: "{n} weitere",
+    draft_exit_unavailable: "Die ursprüngliche Ansicht ist nicht verfügbar. Du kannst den Entwurf kopieren, ohne eine Aufgabe zu erstellen.",
     draft_exit_title: "Nicht gespeicherte Aufgaben",
     draft_exit_detail: "Beim Beenden von Fern gehen alle Aufgabenentwürfe verloren, auch die in anderen Tabs.",
     draft_exit_return: "Zum Entwurf",

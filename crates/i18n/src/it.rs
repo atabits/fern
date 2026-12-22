@@ -1082,6 +1082,7 @@ pub const IT: Strings = Strings {
     project_tabs_smart: "Viste",
     project_tabs_keep_short: "Mantieni",
     project_tabs_more: "Altre {n}",
+    draft_exit_unavailable: "La vista originale non è disponibile. Puoi copiare la bozza senza creare un’attività.",
     draft_exit_title: "Bozze di attività",
     draft_exit_detail: "Se esci da Fern perderai tutte le bozze delle attività, incluse quelle nelle altre schede.",
     draft_exit_return: "Torna alla bozza",

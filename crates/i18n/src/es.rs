@@ -1082,6 +1082,7 @@ pub const ES: Strings = Strings {
     project_tabs_smart: "Vistas",
     project_tabs_keep_short: "Mantener",
     project_tabs_more: "{n} más",
+    draft_exit_unavailable: "La vista original ya no está disponible. Puedes copiar el borrador sin crear una tarea.",
     draft_exit_title: "Borradores de tareas",
     draft_exit_detail: "Al salir de Fern se perderán todos los borradores de tareas, incluidos los de otras pestañas.",
     draft_exit_return: "Volver al borrador",

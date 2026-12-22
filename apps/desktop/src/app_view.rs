@@ -11,6 +11,8 @@ use ui::prelude::*;
 use ui::{Placement, PopoverAttachment};
 
 mod alerts;
+mod draft_exit;
+use draft_exit::ExitIntent;
 mod chrome;
 mod plugins;
 mod sync_loop;
@@ -104,6 +106,7 @@ pub struct AppView {
     title_bar: gpui::Entity<TitleBar>,
     pub(crate) search: Option<gpui::Entity<SearchModal>>,
     search_return_focus: Option<gpui::FocusHandle>,
+    draft_exit: Option<draft_exit::DraftExit>,
     pub(crate) account_menu_open: bool,
     notices: Notices,
     notices_open: bool,
@@ -147,7 +150,7 @@ impl AppView {
     pub fn try_quit(main_window: gpui::WindowHandle<Self>, cx: &mut App) -> bool {
         let can_quit = main_window
             .update(cx, |view, window, cx| {
-                let ok = view.prepare_to_leave_calendar(window, cx);
+                let ok = view.prepare_exit(ExitIntent::Quit, window, cx);
                 if !ok {
                     crate::tray::restore_main_window();
                     window.activate_window();
@@ -177,7 +180,7 @@ impl AppView {
                         if crate::tray::hide_to_tray() {
                             return;
                         }
-                        if view.prepare_to_leave_calendar(window, cx) {
+                        if view.prepare_exit(ExitIntent::Close, window, cx) {
                             view.shutdown_for_main_window_close(cx);
                             window.remove_window();
                         }
@@ -220,7 +223,7 @@ impl AppView {
                 return false;
             }
             app_view.update(cx, |view, cx| {
-                if !view.prepare_to_leave_calendar(window, cx) {
+                if !view.prepare_exit(ExitIntent::Close, window, cx) {
                     return false;
                 }
                 view.shutdown_for_main_window_close(cx);
@@ -448,6 +451,7 @@ impl AppView {
             window_handle,
             search: None,
             search_return_focus: None,
+            draft_exit: None,
             account_menu_open: false,
             notices: Notices::default(),
             notices_open: false,
@@ -1003,6 +1007,10 @@ impl AppView {
     }
 
     fn dismiss_any_transient(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.draft_exit.is_some() {
+            self.cancel_draft_exit(window, cx);
+            return true;
+        }
         if dismiss_plugin_modal(cx) {
             return true;
         }
@@ -1364,6 +1372,7 @@ impl Render for AppView {
             .children(self.render_active_alerts(window, cx))
             .child(render_plugin_overlays(window, cx))
             .child(ui::motion::PanelExits)
+            .children(self.render_draft_exit(window, cx))
             // A ring under a finger held long enough: lifting it opens the context menu.
             .when_some(crate::touch::held(), |el, at| {
                 let accent = theme.colors().accent;

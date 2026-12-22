@@ -1078,6 +1078,7 @@ pub static ZH_CN: Strings = Strings {
     project_tabs_smart: "视图",
     project_tabs_keep_short: "保留",
     project_tabs_more: "另有 {n} 个",
+    draft_exit_unavailable: "原视图不可用。你可以复制草稿，无需创建任务。",
     draft_exit_title: "有未保存的任务草稿",
     draft_exit_detail: "退出 Fern 后，所有任务草稿都将丢失，包括其他标签页中的草稿。",
     draft_exit_return: "返回草稿",

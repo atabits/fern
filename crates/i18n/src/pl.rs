@@ -1082,6 +1082,7 @@ pub const PL: Strings = Strings {
     project_tabs_smart: "Widoki",
     project_tabs_keep_short: "Zachowaj",
     project_tabs_more: "Jeszcze {n}",
+    draft_exit_unavailable: "Pierwotny widok jest niedostępny. Możesz skopiować szkic bez tworzenia zadania.",
     draft_exit_title: "Niezapisane szkice zadań",
     draft_exit_detail: "Po zamknięciu Fern utracisz wszystkie szkice zadań, również te na innych kartach.",
     draft_exit_return: "Wróć do szkicu",

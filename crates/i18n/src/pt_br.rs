@@ -1082,6 +1082,7 @@ pub const PT_BR: Strings = Strings {
     project_tabs_smart: "Visualizações",
     project_tabs_keep_short: "Manter",
     project_tabs_more: "Mais {n}",
+    draft_exit_unavailable: "A visualização original não está disponível. Você pode copiar o rascunho sem criar uma tarefa.",
     draft_exit_title: "Rascunhos de tarefas",
     draft_exit_detail: "Ao sair do Fern, todos os rascunhos de tarefas serão perdidos, inclusive os de outras abas.",
     draft_exit_return: "Voltar ao rascunho",

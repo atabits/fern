@@ -36,16 +36,116 @@ def xdo(*args):
 
 
 def capture(name):
-    time.sleep(1.5)
+    time.sleep(0.95)
     assert proc.poll() is None, 'preview exited'
     path = out / (name + '.jpg')
-    sp.run(['import', '-window', wid, '-quality', '88', path], check=True, timeout=15)
+    sp.run(['import', '-window', wid, '-quality', '95', path], check=True, timeout=15)
     data = base64.b64encode(path.read_bytes()).decode()
     print('::group::Demo image ' + name)
     for i in range(0, len(data), 4000):
         print('DEMO-' + name + '-' + str(i) + ' ' + data[i:i+4000])
     print('::endgroup::')
 
+
+# A second XDG directory starts with no demo rows, no tabs, pins or session.
+# Use only the native task window to create and keep the first two projects.
+clean_home = out.resolve() / 'blank-only'
+clean_path = clean_home / 'Fern Tabs Preview 4' / 'tasks.db'
+assert not clean_path.exists()
+clean_env = {**os.environ, 'XDG_DATA_HOME': str(clean_home), 'FERN_UI_BLANK': '1'}
+
+def clean_state():
+    with sqlite3.connect(clean_path.as_uri() + '?mode=ro', uri=True) as db:
+        items = dict(db.execute('SELECT name, id FROM lists'))
+        saved = dict(db.execute("SELECT key, value FROM settings WHERE key LIKE 'project_tabs:%'"))
+        opened = saved.get('project_tabs:open:v1', '').splitlines()
+        assert db.execute('SELECT COUNT(*) FROM tasks').fetchone()[0] == 0
+        return items, opened, saved
+
+def click(x, y=27, button=1):
+    xdo('mousemove', '--window', wid, x, y)
+    time.sleep(0.15)
+    xdo('click', button)
+    time.sleep(0.45)
+    xdo('mousemove', '--window', wid, 1080, 650)
+
+def run_clean(stream):
+    global wid, proc
+    proc = sp.Popen([exe], env=clean_env, stdout=stream, stderr=sp.STDOUT)
+    try:
+        for _ in range(45):
+            time.sleep(0.6)
+            assert proc.poll() is None, 'blank profile launch failed'
+            try:
+                wid = xdo('search', '--onlyvisible', '--name', 'Fern Tabs Preview 4').splitlines()[0]
+                break
+            except (sp.CalledProcessError, IndexError):
+                pass
+        xdo('windowsize', wid, 1140, 720)
+        xdo('windowfocus', wid)
+        xdo('mousemove', '--window', wid, 1100, 670)
+        capture('first-run')
+        items, tabs, settings = clean_state()
+        assert not items and not tabs and not settings, (items, tabs, settings)
+        print('Verified real blank profile: no seeded projects, tasks, tabs, or pins')
+        click(370)
+        for name in ['Studio', 'Travel']:
+            xdo('key', 'ctrl+t')
+            time.sleep(0.6)
+            xdo('type', '--delay', '55', name)
+            time.sleep(0.55)
+            xdo('key', 'Return')
+            time.sleep(0.8)
+            xdo('key', 'Return')
+            time.sleep(0.95)
+            capture('created-' + name)
+            items, tabs, _ = clean_state()
+            assert name in items and items[name] in tabs, (name, items, tabs)
+        click(693, 27, 2)
+        click(550, 27, 2)
+        capture('clean-start')
+        assert clean_state()[1] == []
+        click(145, 317)
+        capture('first-preview')
+        assert clean_state()[1] == []
+        click(632)
+        capture('first-keep')
+        assert clean_state()[1] == [items['Studio']], clean_state()
+        click(144, 354)
+        capture('second-preview')
+        click(790)
+        capture('both-kept')
+        assert clean_state()[1] == [items['Studio'], items['Travel']], clean_state()
+        click(290)
+        time.sleep(0.6)
+        xdo('key', 'g', 'a')
+        capture('all-clean')
+        click(321)
+        capture('all-retained')
+        click(176)
+        capture('all-back')
+        xdo('key', 'ctrl+q')
+        assert proc.wait(timeout=15) == 0
+        _, tabs, prefs = clean_state()
+        session = json.loads(prefs['project_tabs:session:v1'])
+        assert session['section'] == session['active'] == 'all' and session['sidebar'] is False, session
+        assert tabs == [items['Studio'], items['Travel']]
+        print('Verified two real sidebar previews kept by pointer, hidden sidebar and return to All')
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+# Exercise the full and the clean profile even if one UI assertion fails.
+clean_error = None
+with (out / 'blank.log').open('w') as stream:
+    try:
+        run_clean(stream)
+    except Exception as error:
+        import traceback
+        traceback.print_exc()
+        clean_error = error
+        print((out / 'blank.log').read_text(errors='replace')[-1800:])
 
 with log.open('w') as stream:
     proc = sp.Popen([exe], stdout=stream, stderr=sp.STDOUT)
@@ -64,13 +164,6 @@ with log.open('w') as stream:
         xdo('windowfocus', wid)
         xdo('mousemove', '--window', wid, 1100, 645)
         capture('board')
-        def click(x, y=27, button=1):
-            xdo('mousemove', '--window', wid, x, y)
-            time.sleep(0.15)
-            xdo('click', button)
-            time.sleep(0.45)
-            xdo('mousemove', '--window', wid, 1080, 650)
-
         click(738)
         capture('menu')
         xdo('type', '--delay', '40', 'Design room')
@@ -141,7 +234,29 @@ with log.open('w') as stream:
             assert db.execute('SELECT COUNT(*) FROM lists').fetchone()[0] == 10
         print('Verified keyboard tab switch to the hidden rightmost project in a compact window')
         xdo('key', 'ctrl+q')
+        capture('quit-compact')
+        assert snapshot() == (initial_tasks, initial_tabs)
+        xdo('key', 'Escape')
+        time.sleep(0.5)
+        xdo('windowsize', wid, 1140, 720)
+        time.sleep(0.6)
+        xdo('key', 'ctrl+q')
+        capture('exit-draft')
+        xdo('key', 'Return')
+        capture('draft-return')
+        assert snapshot() == (initial_tasks, initial_tabs), 'Return on quit submitted a task'
+        with sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True) as db:
+            recent = db.execute("SELECT value FROM settings WHERE key='project_tabs:recent:v1'").fetchone()[0].splitlines()
+            assert recent[0] == initial_tabs[0], 'did not resume originating tab'
+        click(600)
+        time.sleep(0.4)
+        xdo('key', 'ctrl+q')
+        time.sleep(0.75)
+        xdo('key', 'Tab')
+        time.sleep(0.3)
+        xdo('key', 'Return')
         assert proc.wait(timeout=20) == 0, 'unclean exit'
+        print('Verified exit warning with a hidden board draft, Escape, resume with Enter, and explicit discard')
         with sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True) as db:
             raw = db.execute("SELECT value FROM settings WHERE key='project_tabs:session:v1'").fetchone()[0]
             session = json.loads(raw)
@@ -221,3 +336,6 @@ with log.open('w') as stream:
                 proc.kill()
                 proc.wait()
         print(log.read_text(errors='replace')[-2500:])
+
+if clean_error is not None:
+    raise clean_error

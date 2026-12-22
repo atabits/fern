@@ -56,7 +56,13 @@ def prepare():
         safe_mode: true, ..Default::default()
     };''')
     body = replace(body, '    let store = Rc::new(store);', '''    if first_start {
-        preview_projects(&store)?;
+        if std::env::var_os("FERN_UI_BLANK").is_some() {
+            store.set_setting("locale", "ru")?;
+            store.set_setting("last_started_version", env!("CARGO_PKG_VERSION"))?;
+            store.set_setting("theme.light", "teal")?;
+        } else {
+            preview_projects(&store)?;
+        }
     }
     anyhow::ensure!(matches!(store.sync_mode()?, fern_core::sync::SyncMode::Off), "Preview must be offline");
     if args.iter().any(|a| a == "--check-preview") {

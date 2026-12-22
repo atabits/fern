@@ -18,6 +18,7 @@ struct ColumnAdd {
 #[derive(Default)]
 pub(super) struct Drafts {
     owner: Option<View>,
+    exit_prompt: bool,
     pub(super) inline: Option<Id>,
     lists: HashMap<View, PendingAdd>,
     columns: HashMap<View, ColumnAdd>,
@@ -87,6 +88,103 @@ impl TodoView {
         live || pending.lists.contains_key(view)
             || pending.columns.get(view).is_some_and(|column| typed(&column.input))
             || self.projects.drafts.contains_key(view)
+    }
+
+    /// Only unfinished task inputs count. Pinned tabs, restored scroll positions
+    /// and already submitted tasks must never delay a normal exit.
+    fn unsent_task_target(&self, cx: &App) -> Option<View> {
+        let pending = &self.projects.pending;
+        let typed = |input: &Entity<TextInput>| !input.read(cx).text().trim().is_empty();
+        let unsent = |view: &View| {
+            (view == &self.view && (typed(&self.quick_add.input) || self.quick_add.draft != AddDraft::default()
+                || self.kanban.column_add.as_ref().is_some_and(|(_, _, input)| typed(input))
+                || self.kanban.quick_adds.values().any(|(_, input)| typed(input))))
+                || pending.lists.get(view).is_some_and(|p| !p.text.trim().is_empty() || p.draft != AddDraft::default())
+                || pending.columns.get(view).is_some_and(|p| typed(&p.input))
+                || self.projects.drafts.get(view).is_some_and(|items| items.values().any(|(_, s)| !s.trim().is_empty()))
+        };
+        // Prefer what's on screen, then the last visited tab. Closed tabs and
+        // drafts beyond the bounded scroll history still need protection.
+        std::iter::once(&self.view)
+            .chain(self.projects.positions.iter().map(|p| &p.view))
+            .chain(pending.lists.keys()).chain(pending.columns.keys()).chain(self.projects.drafts.keys())
+            .find(|v| unsent(v)).cloned()
+    }
+
+    /// A deleted filter or a removed column can no longer own an editor.
+    /// Offer its text for explicit copying, never auto-save it into Inbox.
+    pub fn unavailable_task_text(&self, cx: &App) -> String {
+        let Some(view) = self.unsent_task_target(cx) else { return String::new() };
+        let pending = &self.projects.pending;
+        let mut lines = Vec::new();
+        if self.view == view {
+            lines.push(self.quick_add.input.read(cx).text());
+            if let Some((_, _, field)) = &self.kanban.column_add {
+                lines.push(field.read(cx).text());
+            }
+            lines.extend(self.kanban.quick_adds.values().map(|(_, field)| field.read(cx).text()));
+        }
+        if let Some(draft) = pending.lists.get(&view) {
+            lines.push(&draft.text);
+        }
+        if let Some(draft) = pending.columns.get(&view) {
+            lines.push(draft.input.read(cx).text());
+        }
+        if let Some(drafts) = self.projects.drafts.get(&view) {
+            lines.extend(drafts.values().map(|(_, text)| text.as_str()));
+        }
+        lines.retain(|s| !s.trim().is_empty());
+        lines.join("\n")
+    }
+
+    pub fn begin_draft_exit(&mut self, cx: &mut Context<Self>) -> bool {
+        self.projects.pending.exit_prompt = self.unsent_task_target(cx).is_some();
+        self.projects.pending.exit_prompt
+    }
+
+    pub fn cancel_draft_exit(&mut self) {
+        self.projects.pending.exit_prompt = false;
+    }
+
+    pub(in crate::todo_view) fn draft_exit_open(&self) -> bool {
+        self.projects.pending.exit_prompt
+    }
+
+    /// Return to the originating field. Never synthesize a task, assign a
+    /// different project or use the first column as a substitute.
+    pub fn resume_task_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(target) = self.unsent_task_target(cx) else { return true };
+        if matches!(target, View::List(id) if self.is_list_archived(id) || !self.lists.iter().any(|l| l.id == id))
+            || matches!(target, View::Filter(id) if !self.filters.iter().any(|(f, _)| f.id == id))
+        {
+            return false;
+        }
+        self.close_project_menu(window, cx);
+        self.select_view(target, window, cx);
+        if self.load_error.is_some() || self.is_read_only_view() {
+            return false;
+        }
+        self.close_card(cx);
+        if self.kanban.enabled && !self.timeline.enabled {
+            let columns = self.board_columns(i18n::t(cx), cx);
+            for (index, col) in columns.iter().enumerate() {
+                let input = self.kanban.column_add.as_ref().filter(|(key, _, _)| *key == col.key)
+                    .map(|(_, _, input)| input)
+                    .or_else(|| self.kanban.quick_adds.get(&col.key).map(|(_, input)| input));
+                if let Some(input) = input.filter(|input| !input.read(cx).text().trim().is_empty()) {
+                    let stride = self.kanban_column_width() + if self.kanban.column_color { 12. } else { 0. };
+                    self.kanban.scroll.set_offset(gpui::point(px(-stride * index as f32), px(0.)));
+                    window.focus(&input.focus_handle(cx), cx);
+                    cx.notify();
+                    return true;
+                }
+            }
+        } else if !self.quick_add.input.read(cx).text().trim().is_empty() || self.quick_add.draft != AddDraft::default() {
+            window.focus(&self.quick_add.input.focus_handle(cx), cx);
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     pub(super) fn stash_column_input(&mut self, cx: &App) {

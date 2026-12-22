@@ -398,6 +398,7 @@ fn main() -> Result<()> {
                     view.prepare_for_restart(window, cx);
                 });
             },
+            move |cx| main_window.update(cx, |view, window, cx| view.prepare_update_exit(window, cx)).unwrap_or(false),
             cx,
         );
         user_themes::watch(store_for_themes, main_window.into(), cx);

@@ -1089,6 +1089,7 @@ pub static RU: Strings = Strings {
     project_tabs_smart: "Разделы",
     project_tabs_keep_short: "Оставить",
     project_tabs_more: "Ещё {n}",
+    draft_exit_unavailable: "Исходный раздел недоступен. Текст черновика можно скопировать без создания задачи.",
     draft_exit_title: "Есть черновики задач",
     draft_exit_detail: "При выходе из Fern все несохранённые черновики задач пропадут, в том числе в других вкладках.",
     draft_exit_return: "К черновику",

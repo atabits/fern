@@ -58,12 +58,19 @@ impl Global for GlobalUpdater {}
 
 /// Optional hook registered by the main window to flush drafts and close child windows before
 /// restarting for an update.
-struct BeforeRestartHook(Rc<dyn Fn(&mut App)>);
+struct BeforeRestartHook {
+    prepare: Rc<dyn Fn(&mut App)>,
+    allow: Rc<dyn Fn(&mut App) -> bool>,
+}
 
 impl Global for BeforeRestartHook {}
 
-pub fn set_before_restart_hook(hook: impl Fn(&mut App) + 'static, cx: &mut App) {
-    cx.set_global(BeforeRestartHook(Rc::new(hook)));
+pub fn set_before_restart_hook(
+    prepare: impl Fn(&mut App) + 'static,
+    allow: impl Fn(&mut App) -> bool + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(BeforeRestartHook { prepare: Rc::new(prepare), allow: Rc::new(allow) });
 }
 
 /// Starts the checks, unless this is a development build.
@@ -190,6 +197,24 @@ impl Updater {
     /// "Restart to Update": puts the downloaded version in place, starts it and quits; "Update
     /// to …" without a download opens the release's page.
     pub fn restart_to_update(&mut self, cx: &mut Context<Self>) {
+        if self.restarting { return; }
+        if matches!(self.status, Status::Ready(_))
+            && let Some(allow) = cx.try_global::<BeforeRestartHook>().map(|h| h.allow.clone())
+        {
+            // The initiating action can own the main window. Ask after dispatch
+            // and before touching the installed files or caching release notes.
+            let updater = cx.weak_entity();
+            App::defer(cx, move |cx| {
+                if allow(cx) {
+                    let _ = updater.update(cx, |this, cx| this.restart_confirmed(cx));
+                }
+            });
+            return;
+        }
+        self.restart_confirmed(cx);
+    }
+
+    pub(crate) fn restart_confirmed(&mut self, cx: &mut Context<Self>) {
         if self.restarting {
             return;
         }
@@ -218,7 +243,7 @@ impl Updater {
                 .await;
             this.update(cx, |this, cx| match staged_result {
                 Ok(()) => {
-                    if let Some(hook) = cx.try_global::<BeforeRestartHook>().map(|h| h.0.clone()) {
+                    if let Some(hook) = cx.try_global::<BeforeRestartHook>().map(|h| h.prepare.clone()) {
                         hook(cx);
                     }
                     // Release global hotkeys, tray icon, and single-instance mutex/socket BEFORE

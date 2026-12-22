@@ -1257,6 +1257,7 @@ pub struct Strings {
     pub project_tabs_smart: &'static str,
     pub project_tabs_keep_short: &'static str,
     pub project_tabs_more: &'static str,
+    pub draft_exit_unavailable: &'static str,
     pub draft_exit_title: &'static str,
     pub draft_exit_detail: &'static str,
     pub draft_exit_return: &'static str,

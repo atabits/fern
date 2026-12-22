@@ -1082,6 +1082,7 @@ pub const JA: Strings = Strings {
     project_tabs_smart: "ビュー",
     project_tabs_keep_short: "残す",
     project_tabs_more: "他 {n} 件",
+    draft_exit_unavailable: "元の表示先が利用できません。タスクを作成せずに下書きをコピーできます。",
     draft_exit_title: "未保存のタスクがあります",
     draft_exit_detail: "Fern を終了すると、他のタブを含むすべてのタスクの下書きが失われます。",
     draft_exit_return: "下書きに戻る",

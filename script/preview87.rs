@@ -85,6 +85,10 @@ fn preview_projects(store: &Store) -> Result<fern_core::Id> {
             }
         }
     }
+    let mut filter = fern_core::SmartFilter { name: "К запуску".into(), ..Default::default() };
+    filter.rules.advanced = true;
+    filter.rules.conditions = vec![fern_core::Condition::new(fern_core::ConditionValue::Include("запуск".into()))];
+    store.save_filter(&filter)?;
     // A pair of same-name subprojects makes the short labels testable.
     for parent in [ids[4], ids[7]] {
         let child = store.create_list("Идеи")?.id;

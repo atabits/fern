@@ -113,7 +113,10 @@ impl TodoView {
             "day" => Some(View::Day(value.parse().ok()?)),
             "list" => {
                 let id = value.parse().ok()?;
-                self.projects.tabs.contains(&id).then_some(View::List(id))
+                (self.projects.tabs.contains(&id)
+                    || (self.preferences.tab_bar == TabBarMode::Never && !self.is_list_archived(id)
+                        && self.lists.iter().any(|list| list.id == id)))
+                    .then_some(View::List(id))
             }
             _ => None,
         }

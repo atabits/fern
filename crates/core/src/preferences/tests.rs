@@ -57,6 +57,31 @@ fn project_icons_default_to_rings_and_survive_reopening_and_unrelated_updates() 
 }
 
 #[test]
+fn project_tabs_mode_is_local_and_survives_older_profiles_and_unrelated_edits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("tasks.db");
+    let store = Store::open(&db)?;
+    assert_eq!(store.preferences()?.tab_bar, TabBarMode::Automatic);
+    store.set_setting(TAB_BAR, "future")?;
+    assert_eq!(store.preferences()?.tab_bar, TabBarMode::Automatic);
+    let project = store.create_list("Keep me")?.id.to_string();
+    store.set_setting("project_tabs:pins:v1", &project)?;
+    store.set_setting("project_tabs:open:v1", &project)?;
+    let cursor = store.changes_since(0)?.1;
+    drop(store);
+    for mode in [TabBarMode::Never, TabBarMode::Always, TabBarMode::Automatic] {
+        Store::open(&db)?.update_preferences(|p| p.tab_bar = mode)?;
+        Store::open(&db)?.update_preferences(|p| p.animations = !p.animations)?;
+        let store = Store::open(&db)?;
+        assert_eq!(store.preferences()?.tab_bar, mode);
+        assert_eq!(store.setting("project_tabs:pins:v1")?.as_ref(), Some(&project));
+        assert_eq!(store.setting("project_tabs:open:v1")?.as_ref(), Some(&project));
+        assert!(store.changes_since(cursor)?.0.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn roundtrip() -> Result<()> {
     let store = Store::open_in_memory()?;
     let list = store.create_list("Work")?;

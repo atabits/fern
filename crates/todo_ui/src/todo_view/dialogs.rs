@@ -532,16 +532,28 @@ impl TodoView {
 
     /// Opens the original's Add List dialog (in a folder when given), or Edit List for `list`.
     pub(super) fn open_list_dialog(&mut self, list: Option<Id>, folder: Option<Id>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_list_dialog(list, folder, false, window, cx);
+    }
+
+    pub(super) fn open_tab_list_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_list_dialog(None, None, true, window, cx);
+    }
+
+    fn show_list_dialog(&mut self, list: Option<Id>, folder: Option<Id>, in_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.overlays.list_menu = None;
         self.overlays.header_menu_open = false;
         let dialog = cx.new(|cx| ListDialog::new(self.store.clone(), list, folder, window, cx));
-        cx.subscribe_in(&dialog, window, |this, _, event: &DialogEvent, window, cx| {
+        cx.subscribe_in(&dialog, window, move |this, _, event: &DialogEvent, window, cx| {
             this.overlays.list_dialog = None;
             window.focus(&this.list_focus, cx);
             if let DialogEvent::Saved(id) = event {
                 crate::data_version::data_changed(cx.entity_id(), cx);
                 if this.view != View::List(*id) {
-                    this.set_view(View::List(*id), cx);
+                    if in_tab {
+                        this.select_tab_destination(View::List(*id), window, cx);
+                    } else {
+                        this.set_view(View::List(*id), cx);
+                    }
                     return;
                 }
             }

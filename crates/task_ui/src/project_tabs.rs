@@ -120,7 +120,25 @@ impl ProjectTabs {
         self.record_visit(store, id)
     }
 
-    fn record_visit(&mut self, store: &Store, id: Id) -> Result<()> {
+    /// A plain navigation in a single-page window should not populate the
+    /// closed-tab history. Keep pins, hidden slots and the last undo operation.
+    pub fn leave_single(&mut self, store: &Store, id: Id) -> Result<()> {
+        if self.open.contains(&id) {
+            let mut saved = Self::load(store)?;
+            if saved.pins.contains(&id) {
+                return Ok(());
+            }
+            saved.open.retain(|&item| item != id);
+            self.save_open(store, saved.open)?;
+        }
+        if self.preview == Some(id) {
+            self.preview = None;
+        }
+        Ok(())
+    }
+
+    /// Record a visit for global search without opening a hidden tab.
+    pub fn record_visit(&mut self, store: &Store, id: Id) -> Result<()> {
         if self.recent.first() == Some(&id) {
             return Ok(());
         }

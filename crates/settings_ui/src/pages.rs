@@ -714,6 +714,30 @@ impl SettingsWindow {
             .into_any_element()
     }
 
+    pub(super) fn tab_bar_row(&self, cx: &Context<Self>) -> AnyElement {
+        use fern_core::TabBarMode;
+        let strings = i18n::t(cx);
+        let current = self.preferences.tab_bar;
+        let options = TabBarMode::ALL.into_iter().zip(strings.tab_bar_modes)
+            .map(|(mode, label)| {
+                let pick: SelectPick = Box::new(move |this, window, cx| {
+                    this.update(window, cx, |p| p.tab_bar = mode)
+                });
+                (label.into(), current == mode, pick)
+            })
+            .collect();
+        let selected = strings.tab_bar_modes[current as usize];
+        v_flex()
+            .child(self.select_row(None, strings.tab_bar, selected.into(), Menu::TabBar, options, cx))
+            .when(current == TabBarMode::Automatic, |el| {
+                let key = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
+                el.child(div().px_4().pb_3().text_size(px(12.)).line_height(px(17.))
+                    .text_color(cx.theme().colors().text_muted)
+                    .child(strings.tab_bar_auto_hint.replace("{key}", key)))
+            })
+            .into_any_element()
+    }
+
     pub(super) fn project_icons_row(&self, cx: &Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
         let current = self.preferences.folder_list_icons;

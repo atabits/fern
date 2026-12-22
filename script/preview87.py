@@ -116,7 +116,18 @@ def prepare():
     }
 
 ''')
-    body = span(body, '    fn open_settings_at(', '    /// Opens a task from a ', '''    fn open_settings_at(&mut self, _: Option<Rc<ReleaseNotes>>, _: Option<settings_window::Page>,
+    if sys.platform.startswith('linux'):
+        # Exercise the real Appearance page and desktop subscription offline.
+        body = replace(body, '        self.open_settings_at(notes, None, window, cx);',
+                       '        self.open_settings_at(notes, Some(settings_window::Page::Appearance), window, cx);')
+        settings = Path('crates/settings_ui/src/settings_ui.rs')
+        settings.write_text(replace(settings.read_text(), '        let changed = self.page != page;',
+                                   '        if page != Page::Appearance { return; }\n        let changed = self.page != page;'))
+        bridge = Path('apps/desktop/src/settings_window.rs')
+        bridge.write_text(replace(bridge.read_text(), '    let (host, _) = build_host_with_plugins(store.clone(), sync_now, cx);',
+                                  '    let host = SettingsHost::noop(cx);'))
+    else:
+        body = span(body, '    fn open_settings_at(', '    /// Opens a task from a ', '''    fn open_settings_at(&mut self, _: Option<Rc<ReleaseNotes>>, _: Option<settings_window::Page>,
         window: &mut Window, cx: &mut Context<Self>) {
         self.account_menu_open = false;
         let prompt = window.prompt(gpui::PromptLevel::Info, "Fern Tabs Preview 4 · #87",

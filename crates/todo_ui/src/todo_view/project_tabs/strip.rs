@@ -175,8 +175,8 @@ impl TodoView {
             return true;
         }
         let bounds = self.projects.strip_scroll.bounds();
-        self.uses_tab_bar() && (self.projects.menu.is_some()
-            || (position.y >= bounds.top() && position.y <= bounds.bottom()
+        self.uses_task_header() && (self.projects.menu.is_some()
+            || (self.uses_tab_bar() && position.y >= bounds.top() && position.y <= bounds.bottom()
                 && position.x >= bounds.left() - self.projects.fixed_width.get() - px(32.)
                 && position.x <= bounds.right() + px(CONTROLS) + self.projects.overflow_extra.get()))
     }
@@ -459,6 +459,21 @@ impl TodoView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let nav = &self.projects;
+        if !self.uses_tab_bar() {
+            // Keep the same caption and task origin when a second tab opens.
+            // In Automatic the picker remains available without drawing a tab.
+            nav.reveal.set(None);
+            let title = self.view_title(i18n::t(cx), cx);
+            return h_flex().flex_1().min_w_0().h(px(TAB_HEIGHT)).gap(px(6.))
+                .child(div().id("task-single-title").debug_selector(|| "task-single-title".to_owned())
+                    .flex_1().min_w_0().pl(px(4.)).truncate().text_size(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD).child(title)
+                    .on_click(cx.listener(|this, _, window, cx| window.focus(&this.list_focus, cx))))
+                .when(self.preferences.tab_bar == TabBarMode::Automatic, |row| {
+                    row.child(self.project_menu_button(Menu::Open, 0, 0., window, cx))
+                })
+                .into_any_element();
+        }
         let current = Route::current(&self.view);
         let routes = self.tab_routes();
         let pins = nav.smart.len() + nav.pins.len();

@@ -21,6 +21,9 @@ fn main() -> Result<()> {
         "upgrade" => {
             ensure!(visible(&tabs)? == (vec![], vec![]));
             let cursor = db.changes_since(0)?.1;
+            ensure!(db.preferences()?.tab_bar == fern_core::TabBarMode::Automatic);
+            db.update_preferences(|p| p.tab_bar = fern_core::TabBarMode::Never)?;
+            ensure!(db.changes_since(cursor)?.0.is_empty());
             tabs.toggle_pin(&db, second)?;
             tabs.preview(&db, first)?;
             ensure!(tabs.preview_id() == Some(first));
@@ -65,6 +68,8 @@ fn main() -> Result<()> {
             ensure!(strip(&tabs)? == (vec![second, first], vec![]));
             ensure!(db.lists()?.iter().any(|l| l.id == second && l.name == "After rollback"));
             ensure!(db.setting("locale")?.as_deref() == Some("ru"));
+            ensure!(db.preferences()?.tab_bar == fern_core::TabBarMode::Never);
+            ensure!(db.preferences()?.hour12);
             ensure!(db.setting("project_tabs:smart:v1")?.as_deref() == Some("inbox\ntoday\nall\ntomorrow\nweek"));
             let state: serde_json::Value = serde_json::from_str(&db.setting("project_tabs:session:v1")?.unwrap())?;
             let filter = db.filters()?.into_iter().find(|f| f.name == "Renamed remotely").unwrap();

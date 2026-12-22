@@ -329,6 +329,12 @@ pub fn render(
         let on_panel = on_panel.clone();
         let on_secondary = on_panel.clone();
         let on_project = on_panel.clone();
+        let on_middle = on_panel.clone();
+        let middle_project = match &view {
+            View::List(id) if preferences.tab_bar != fern_core::TabBarMode::Never
+                && !index.archived_list_ids.contains(id) => Some(*id),
+            _ => None,
+        };
         let group = SharedString::from(format!("row-{id}"));
         let on_drop_task = on_drop_task.clone();
         let drop_view = view.clone();
@@ -420,6 +426,12 @@ pub fn render(
         div()
             .id(SharedString::from(format!("drop-{id}")))
             .debug_selector(move || format!("lists-item-{selector_id}"))
+            .when_some(middle_project, |row, id| {
+                row.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_middle(PanelEvent::OpenProject { id, keep: true }, window, cx);
+                })
+            })
             .group(group)
             .relative()
             .when(&drop_view == active && !highlighted, |el| el.child(selection.marker()))

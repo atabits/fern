@@ -1526,12 +1526,14 @@ impl TodoView {
     ) -> gpui::Div {
         let theme = cx.theme().clone();
         let strings = i18n::t(cx);
-        let browser = self.uses_tab_bar();
+        let browser = self.uses_task_header();
         let layout_button = browser && self.view != View::Trash && !closed_header;
         // In narrow windows keep the active title and the hidden tab count readable.
         let compact = width < 640.;
         let colors = theme.colors();
-        let band = if theme.is_dark() {
+        let band = if !self.uses_tab_bar() {
+            colors.background
+        } else if theme.is_dark() {
             colors.background.blend(gpui::black().opacity(0.28))
         } else {
             colors.surface_background
@@ -1812,11 +1814,11 @@ impl TodoView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .when(!self.uses_tab_bar(), |el| {
+            .when(!self.uses_task_header(), |el| {
                 el.child(self.render_task_header(0., kanban_only, closed_header, window, cx))
             })
             .children(self.render_project_metadata(strings, cx))
-            .when(self.uses_tab_bar(), |el| el.pt(px(6.)))
+            .when(self.uses_task_header(), |el| el.pt(px(6.)))
             .when(matches!(self.view, View::Completed | View::WontDo), |el| {
                 el.child(self.render_closed_filters(strings, cx))
             })

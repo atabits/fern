@@ -21,6 +21,7 @@ fn main() -> Result<()> {
             ensure!(db.setting("project_tabs:open:v1")?.is_none());
             ensure!(db.setting("project_tabs:session:v1")?.is_none());
             ensure!(db.setting("project_tabs:smart:v1")?.is_none());
+            ensure!(db.setting("appearance.project_tabs")?.is_none());
             let lists = db.lists()?;
             ensure!(lists.iter().any(|l| l.id == second && l.parent_id == Some(first) && l.name == "From preview"));
             if mode == "receive" {
@@ -49,6 +50,9 @@ fn main() -> Result<()> {
             let filter = db.filters()?.into_iter().find(|f| f.name == "Renamed remotely").unwrap();
             ensure!(state["section"] == format!("filter:{}", filter.id) && state["active"] == format!("list:{first}"));
             ensure!(db.setting(&format!("kanban:list:{first}"))?.as_deref() == Some("1"));
+            ensure!(db.setting("appearance.project_tabs")?.as_deref() == Some("never"));
+            db.update_preferences(|p| p.hour12 = true)?;
+            ensure!(db.setting("appearance.project_tabs")?.as_deref() == Some("never"));
             db.rename_list(second, "After rollback")?;
             db.set_setting("locale", "ru")?;
             send(&db)?;

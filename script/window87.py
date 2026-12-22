@@ -106,16 +106,24 @@ def run_clean(stream):
         capture('clean-start')
         assert clean_state()[1] == []
         click(145, 317)
-        capture('first-preview')
-        assert clean_state()[1] == []
-        click(632)
-        capture('first-keep')
-        assert clean_state()[1] == [items['Studio']], clean_state()
-        click(144, 354)
-        capture('second-preview')
-        click(790)
-        capture('both-kept')
-        assert clean_state()[1] == [items['Studio'], items['Travel']], clean_state()
+        capture('auto-one')
+        click(145, 354)
+        capture('auto-switched')
+        assert not clean_state()[1]
+        click(145, 317, 2)
+        capture('auto-two')
+        assert clean_state()[1] == [items['Travel'], items['Studio']], clean_state()
+        click(550, 27, 2)
+        capture('auto-back')
+        assert clean_state()[1] == [items['Travel']], clean_state()
+        xdo('keydown', 'ctrl')
+        try:
+            click(145, 317)
+        finally:
+            xdo('keyup', 'ctrl')
+        capture('auto-modified')
+        assert clean_state()[1] == [items['Travel'], items['Studio']], clean_state()
+        print('Verified clean sidebar replacement, explicit middle click, close and Ctrl-click')
         click(290)
         time.sleep(0.6)
         xdo('key', 'g', 'a')
@@ -124,13 +132,28 @@ def run_clean(stream):
         capture('all-retained')
         click(176)
         capture('all-back')
+        main_id = wid
+        prior = set(xdo('search', '--onlyvisible', '--name', '.*').splitlines())
+        xdo('key', 'g', 's')
+        time.sleep(1.8)
+        settings = set(xdo('search', '--onlyvisible', '--name', '.*').splitlines()) - prior
+        print('New windows:', [(item, xdo('getwindowname', item)) for item in settings])
+        wid = next(item for item in settings if xdo('getwindowname', item).strip())
+        xdo('windowfocus', wid)
+        xdo('windowsize', wid, 900, 740)
+        xdo('mousemove', '--window', wid, 30, 700)
+        capture('appearance')
+        xdo('key', 'Escape')
+        time.sleep(0.8)
+        wid = main_id
+        xdo('windowfocus', wid)
         xdo('key', 'ctrl+q')
         assert proc.wait(timeout=15) == 0
         _, tabs, prefs = clean_state()
         session = json.loads(prefs['project_tabs:session:v1'])
         assert session['section'] == session['active'] == 'all' and session['sidebar'] is False, session
-        assert tabs == [items['Studio'], items['Travel']]
-        print('Verified two real sidebar previews kept by pointer, hidden sidebar and return to All')
+        assert tabs == [items['Travel'], items['Studio']]
+        print('Verified automatic tabs, hidden sidebar, return to All and settings')
     finally:
         if proc.poll() is None:
             proc.terminate()

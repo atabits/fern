@@ -117,11 +117,93 @@ impl Route {
 }
 
 impl TodoView {
-    pub(in crate::todo_view) fn uses_tab_bar(&self) -> bool {
+    pub(in crate::todo_view) fn uses_task_header(&self) -> bool {
         !matches!(self.view, View::Summary | View::Search(_))
             && (Self::resumable(&self.view) || !self.show_lists
                 || !self.projects.tabs.is_empty() || !self.projects.smart.is_empty()
                 || self.projects.menu.is_some_and(Menu::searchable))
+    }
+
+    pub(in crate::todo_view) fn uses_tab_bar(&self) -> bool {
+        let nav = &self.projects;
+        self.uses_task_header() && match self.preferences.tab_bar {
+            TabBarMode::Always => true,
+            TabBarMode::Never => false,
+            TabBarMode::Automatic => !nav.pins.is_empty() || !nav.smart.is_empty()
+                || nav.tabs.len() + usize::from(nav.section.is_some()) > 1,
+        }
+    }
+
+    /// In Automatic the first destination is just the current page. A normal
+    /// navigation replaces it. Explicit opens, pins and unfinished work keep
+    /// the source reachable. Never discard a slot before a successful load.
+    pub(in crate::todo_view) fn single_page_source(&self, target: &View, cx: &App) -> Option<View> {
+        let nav = &self.projects;
+        if self.preferences.tab_bar != TabBarMode::Automatic || nav.opening_tab
+            || !nav.pins.is_empty() || !nav.smart.is_empty()
+            || nav.tabs.len() + usize::from(nav.section.is_some()) != 1
+            || Route::current(target) == Route::Current
+        {
+            return None;
+        }
+        let source = nav.tabs.first().copied().map(View::List).or_else(|| nav.section.and_then(Route::view))?;
+        (source != *target && !self.has_tab_draft(&source, cx)).then_some(source)
+    }
+
+    pub(in crate::todo_view) fn finish_single_page(&mut self, source: Option<View>, cx: &mut Context<Self>) {
+        let Some(previous) = source else { return };
+        if self.load_error.is_some() || self.loaded_view.as_ref() != Some(&self.view)
+            || previous == self.view || self.is_current_view_archived_list()
+        {
+            return;
+        }
+        if let View::List(id) = previous {
+            if self.projects.saved.leave_single(&self.store, id).is_err() {
+                self.tab_notice(Notice::Error, cx);
+            }
+        } else if self.projects.section == Some(Route::current(&previous)) {
+            self.projects.section = None;
+        }
+        self.refresh_project_shortcuts(cx);
+    }
+
+    /// The + menu, a modified click and Reopen all keep the source position.
+    pub(in crate::todo_view) fn select_tab_destination(&mut self, target: View, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preferences.tab_bar == TabBarMode::Never {
+            self.select_view(target, window, cx);
+            return;
+        }
+        if let View::List(id) = self.view
+            && self.view != target && !self.uses_tab_bar() && !self.keep_tab(id, cx)
+        {
+            return;
+        }
+        self.projects.opening_tab = true;
+        self.select_view(target, window, cx);
+        self.projects.opening_tab = false;
+    }
+
+    pub(in crate::todo_view) fn sync_tab_bar_mode(&mut self, previous: TabBarMode, cx: &mut Context<Self>) {
+        if previous == self.preferences.tab_bar {
+            return;
+        }
+        self.projects.reset();
+        self.projects.reveal.set(None);
+        self.projects.notice = None;
+        // Hidden navigation does not mutate the open set. Reintroduce the
+        // current page once, without evicting a parked draft.
+        if previous == TabBarMode::Never
+            && let View::List(id) = self.view
+            && !self.is_list_archived(id) && self.lists.iter().any(|list| list.id == id)
+            && !self.projects.saved.strip(&self.lists, &self.archived_list_ids).0.contains(&id)
+        {
+            if let Some(old) = self.projects.saved.preview_id()
+                && self.has_tab_draft(&View::List(old), cx) && !self.keep_tab(old, cx)
+            {
+                return;
+            }
+            self.projects.saved.resume_preview(id);
+        }
     }
 
     // The last unpinned section stays reachable while browsing projects. Pinned
@@ -133,7 +215,9 @@ impl TodoView {
         // pins, hide missing destinations without erasing their local order.
         nav.smart.clear();
         nav.smart.extend(nav.saved_smart.iter().copied().filter(|r| r.available(&self.filters)));
-        if current.available(&self.filters) && !nav.smart.contains(&current) {
+        if self.preferences.tab_bar != TabBarMode::Never
+            && current.available(&self.filters) && !nav.smart.contains(&current)
+        {
             nav.section = Some(current);
         } else if nav.section.is_some_and(|r| !r.available(&self.filters) || nav.smart.contains(&r)) {
             nav.section = None;
@@ -169,7 +253,7 @@ impl TodoView {
             if self.view == view {
                 window.focus(&self.list_focus, cx);
             }
-            self.select_view(view, window, cx);
+            self.select_tab_destination(view, window, cx);
         }
     }
 
@@ -210,7 +294,7 @@ impl TodoView {
     }
 
     pub(in crate::todo_view) fn keep_tab(&mut self, id: Id, cx: &mut Context<Self>) -> bool {
-        if self.projects.saved.preview_id() != Some(id) {
+        if self.preferences.tab_bar == TabBarMode::Never || self.projects.saved.preview_id() != Some(id) {
             return true;
         }
         if self.projects.saved.keep(&self.store, id).is_err() {
@@ -233,15 +317,23 @@ impl TodoView {
     }
 
     pub(in crate::todo_view) fn select_sidebar_project(&mut self, id: Id, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if keep || self.is_list_archived(id) {
-            self.keep_tab(id, cx);
-        } else if let Some(previous) = self.projects.saved.preview_id()
+        if self.preferences.tab_bar == TabBarMode::Never || self.is_list_archived(id) {
+            self.select_view(View::List(id), window, cx);
+            return;
+        }
+        if keep {
+            if self.keep_tab(id, cx) {
+                self.select_tab_destination(View::List(id), window, cx);
+            }
+            return;
+        }
+        if let Some(previous) = self.projects.saved.preview_id()
             && previous != id && self.has_tab_draft(&View::List(previous), cx)
             && !self.keep_tab(previous, cx)
         {
             return;
         }
-        self.projects.preview_next = (!keep).then_some(id);
+        self.projects.preview_next = Some(id);
         self.select_view(View::List(id), window, cx);
         self.projects.preview_next = None;
     }

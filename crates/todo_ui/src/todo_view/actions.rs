@@ -389,12 +389,14 @@ impl TodoView {
         self.overlays.header_menu_open = false;
         self.list_activity = None;
         if self.view != view {
+            let single = self.single_page_source(&view, cx);
             self.finish_title_edit(true, cx);
             self.remember_project_position(cx);
             self.reset_view_transients(cx);
             self.view = view;
             self.reload_inner(true, false, cx);
             self.note_project_visit(cx);
+            self.finish_single_page(single, cx);
         } else if self.refresh.is_dirty() {
             self.reload_inner(true, false, cx);
         }
@@ -405,6 +407,7 @@ impl TodoView {
         self.overlays.header_menu_open = false;
         self.list_activity = None;
         if self.view != View::All {
+            let single = self.single_page_source(&View::All, cx);
             self.finish_title_edit(true, cx);
             self.remember_project_position(cx);
             self.reset_view_transients(cx);
@@ -413,6 +416,7 @@ impl TodoView {
             self.list_entries.clear();
             self.selected = Some(id);
             self.reload_inner(false, false, cx);
+            self.finish_single_page(single, cx);
         } else if self.refresh.is_dirty() {
             self.selected = Some(id);
             self.reload_inner(false, false, cx);

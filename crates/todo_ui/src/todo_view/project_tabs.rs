@@ -8,6 +8,7 @@ mod navigation;
 mod session;
 mod strip;
 use navigation::Route;
+use fern_core::TabBarMode;
 
 use super::*;
 use task_ui::project_picker::{active_project_options, filter_project_options};
@@ -76,6 +77,7 @@ pub(super) struct ProjectNav {
     saved_smart: Vec<Route>,
     section: Option<Route>,
     preview_next: Option<Id>,
+    opening_tab: bool,
     notice: Option<(Notice, gpui::Task<()>)>,
     strip_scroll: gpui::ScrollHandle,
     fixed_width: std::cell::Cell<Pixels>,
@@ -144,6 +146,7 @@ impl TodoView {
             saved_smart: Route::load_pins(store),
             section: None,
             preview_next: None,
+            opening_tab: false,
             notice: None,
             strip_scroll: gpui::ScrollHandle::new(),
             fixed_width: std::cell::Cell::new(px(0.)),
@@ -316,7 +319,9 @@ impl TodoView {
             && !self.is_list_archived(id)
         {
             let preview = self.projects.preview_next == Some(id) || self.projects.saved.preview_id() == Some(id);
-            let result = if preview && !self.has_tab_draft(&self.view, cx) {
+            let result = if self.preferences.tab_bar == TabBarMode::Never {
+                self.projects.saved.record_visit(&self.store, id)
+            } else if preview && !self.has_tab_draft(&self.view, cx) {
                 self.projects.saved.preview(&self.store, id)
             } else {
                 self.projects.saved.visit(&self.store, id)
@@ -427,7 +432,7 @@ impl TodoView {
             self.projects.notice = None;
             self.projects.reveal.set(None);
             if self.view != View::List(id) {
-                self.select_view(View::List(id), window, cx);
+                self.select_tab_destination(View::List(id), window, cx);
             } else {
                 // Re-selecting an active tab also restores keyboard navigation after
                 // the focused editor or the global search overlay has disappeared.
@@ -516,7 +521,7 @@ impl TodoView {
     /// These commands are local to the task surface. Never steal editor keystrokes,
     /// the window close command, or Fern's numbered smart-list shortcuts.
     pub(super) fn project_shortcuts(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.projects.menu.is_some()
+        if self.preferences.tab_bar == TabBarMode::Never || self.projects.menu.is_some()
             || !(self.list_focus.is_focused(window) || self.projects.tab_focus.is_focused(window))
             || self.is_multi_selecting()
         {
@@ -531,7 +536,7 @@ impl TodoView {
             if mods.shift {
                 let Some(&id) = self.projects.closed.first() else { return };
                 self.open_project_tab(id, window, cx);
-            } else if self.uses_tab_bar() {
+            } else if self.uses_task_header() {
                 self.show_project_menu(Menu::Open, window, cx);
             } else {
                 return;
@@ -588,9 +593,8 @@ impl TodoView {
                 "delete" | "backspace" => {
                     let Route::Project(id) = current else { return };
                     self.close_project_tab(id, window, cx);
-                    if self.uses_tab_bar() {
-                        window.focus(&self.projects.tab_focus, cx);
-                    }
+                    let focus = if self.uses_tab_bar() { &self.projects.tab_focus } else { &self.list_focus };
+                    window.focus(focus, cx);
                 }
                 "escape" => window.focus(&self.list_focus, cx),
                 _ => return,
@@ -643,7 +647,7 @@ impl TodoView {
             return;
         }
         self.close_project_menu(window, cx);
-        self.open_list_dialog(None, None, window, cx);
+        self.open_tab_list_dialog(window, cx);
         if let Some(dialog) = &self.overlays.list_dialog {
             dialog.update(cx, |dialog, cx| dialog.suggest_name(query, cx));
         }
@@ -963,7 +967,7 @@ mod tests {
             let mut v = TodoView::new(store.clone(), window, cx);
             v.toggle_lists(cx);
             for id in [a, b, c, b] {
-                v.select_view(View::List(id), window, cx);
+                v.select_tab_destination(View::List(id), window, cx);
             }
             v
         });
@@ -1045,7 +1049,7 @@ mod tests {
             let mut v = TodoView::new(store.clone(), window, cx);
             v.toggle_lists(cx);
             for id in [board, list, other, board] {
-                v.select_view(View::List(id), window, cx);
+                v.select_tab_destination(View::List(id), window, cx);
             }
             v
         });

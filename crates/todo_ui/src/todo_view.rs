@@ -1046,6 +1046,7 @@ impl Render for TodoView {
             .relative()
             .size_full()
             .key_context("Tasks")
+            .on_key_down(cx.listener(Self::project_shortcuts))
             .items_start()
             .on_action(cx.listener(|this, _: &DismissTransient, window, cx| {
                 if !this.dismiss_transient(window, cx) {

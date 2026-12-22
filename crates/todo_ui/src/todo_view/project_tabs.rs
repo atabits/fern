@@ -76,7 +76,7 @@ pub(super) struct ProjectNav {
     smart: Vec<Route>,
     saved_smart: Vec<Route>,
     section: Option<Route>,
-    // Extra system pages exist only after an explicit open from another section.
+    // Extra system pages exist only after an explicit open.
     kept_sections: Vec<Route>,
     last_closed_section: Option<(Route, usize)>,
     preview_next: Option<Id>,

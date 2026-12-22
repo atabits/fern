@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Launch the isolated GPUI app in Xvfb. Only the demo window is captured."""
-import base64
 import json
 import sqlite3
 import os
@@ -40,11 +39,10 @@ def capture(name):
     assert proc.poll() is None, 'preview exited'
     path = out / (name + '.jpg')
     sp.run(['import', '-window', wid, '-quality', '95', path], check=True, timeout=15)
-    data = base64.b64encode(path.read_bytes()).decode()
-    print('::group::Demo image ' + name)
-    for i in range(0, len(data), 4000):
-        print('DEMO-' + name + '-' + str(i) + ' ' + data[i:i+4000])
-    print('::endgroup::')
+    # Keep the original captures in the test artifact, without duplicating
+    # megabytes of image bytes in the job logs.
+    assert path.is_file() and path.stat().st_size > 1024
+    print('Captured', name, path.stat().st_size)
 
 
 # A second XDG directory starts with no demo rows, no tabs, pins or session.
@@ -504,7 +502,8 @@ with log.open('w') as stream:
         time.sleep(0.6)
         selected('Работа')
         capture('filter-retained')
-        click(274)
+        # The previous All tab is still present before the new filter.
+        click(390)
         capture('filter-return')
         xdo('key', 'ctrl+q')
         assert proc.wait(timeout=15) == 0
@@ -512,6 +511,7 @@ with log.open('w') as stream:
             session = json.loads(db.execute("SELECT value FROM settings WHERE key='project_tabs:session:v1'").fetchone()[0])
             ident = db.execute("SELECT id FROM filters WHERE name='К запуску'").fetchone()[0]
             assert session['section'] == session['active'] == 'filter:' + ident, session
+            assert session['kept_sections'] == ['all'], session
             assert session['sidebar'] is False and 'К запуску' not in str(session)
             assert snapshot() == (initial_tasks, initial_tabs)
         print('Verified saved filter through +, return via tab, dark theme, ID-only session')

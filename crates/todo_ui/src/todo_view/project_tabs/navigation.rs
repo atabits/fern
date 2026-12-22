@@ -178,8 +178,7 @@ impl TodoView {
         {
             return;
         }
-        // Opening another section from the one on screen must not replace
-        // the source with the destination. Ordinary sidebar visits still
+        // Explicit opens keep existing sections. Ordinary visits still
         // reuse the most recent unpinned section when switching projects.
         let dest = Route::current(&target);
         let nav = &self.projects;
@@ -187,9 +186,10 @@ impl TodoView {
         let keep = nav.section.filter(|source| {
             *source != dest && dest.available(&self.filters)
                 && !nav.smart.contains(&dest) && !nav.kept_sections.contains(&dest)
-                && (Route::current(&self.view).available(&self.filters)
-                    || restore.is_some() || !nav.kept_sections.is_empty())
         });
+        if self.view != target {
+            self.projects.notice = None;
+        }
         self.projects.opening_tab = true;
         self.select_view(target, window, cx);
         self.projects.opening_tab = false;

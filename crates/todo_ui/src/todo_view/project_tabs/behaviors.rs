@@ -417,6 +417,16 @@ fn project_tabs_return_to_last_section_across_projects_filters_and_restart(cx: &
         app.simulate_resize(size(px(1280.), px(760.)));
         app.run_until_parked();
         for route in [Route::All, Route::Tomorrow, Route::Week, Route::Filter(filter.id)] {
+            // Ordinary navigation replaces the remembered section. The picker
+            // must then select the same open tab without creating duplicates.
+            if route != Route::All {
+                app.update(|win, cx| view.update(cx, |v, cx| {
+                    v.select_view(route.view().unwrap(), win, cx);
+                    assert_eq!(v.tab_routes(), [route, Route::Project(a)]);
+                    v.select_view(View::List(a), win, cx);
+                }));
+                app.run_until_parked();
+            }
             click(app, "project-tabs-add");
             let label = app.update(|_, cx| route.name(i18n::t(cx), &view.read(cx).filters));
             app.simulate_input(&label);
@@ -826,6 +836,22 @@ fn project_tabs_explicit_sections_can_close_on_either_side_and_reopen(cx: &mut T
         assert_eq!(v.tab_routes(), [Route::Project(project)]);
     });
     assert!(app.debug_bounds("task-single-title").is_some());
+    click(app, "project-tabs-add");
+    click(app, "project-choice-inbox");
+    click(app, &format!("project-tab-{project}"));
+    click(app, "project-tabs-add");
+    click(app, "project-choice-today");
+    app.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.tab_routes(), [Route::Inbox, Route::Today, Route::Project(project)]);
+        assert_eq!(v.view, View::Today);
+    });
+    click(app, "lists-item-view-Tomorrow");
+    app.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.tab_routes(), [Route::Inbox, Route::Tomorrow, Route::Project(project)]);
+        assert_eq!(v.view, View::Tomorrow);
+    });
     assert!(!db.setting("project_tabs:session:v1").unwrap().unwrap().contains("Saved view"));
     assert!(db.changes_since(cursor).unwrap().0.is_empty());
 }

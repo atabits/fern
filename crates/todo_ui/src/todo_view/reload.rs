@@ -270,6 +270,7 @@ impl TodoView {
         } else {
             Vec::new()
         };
+        let previous_mode = self.preferences.tab_bar;
         self.preferences = snapshot.preferences;
         self.sync_detail_inset(cx);
         if let Some((cached, _, _)) = &mut self.overlays.context_menu
@@ -282,6 +283,7 @@ impl TodoView {
         self.filters = snapshot.filters;
         self.refresh_list_colors();
         self.refresh_archived_list_ids();
+        self.sync_tab_bar_mode(previous_mode, cx);
         self.refresh_project_shortcuts(cx);
         if switched {
             self.active_inline_project = None;

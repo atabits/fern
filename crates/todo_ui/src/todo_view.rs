@@ -993,7 +993,7 @@ impl Render for TodoView {
         };
 
         let header_width = view_width - if self.show_lists { lists_width } else { 0. };
-        let project_header = (self.uses_tab_bar() && self.loaded_view.as_ref() == Some(&self.view))
+        let project_header = (self.uses_task_header() && self.loaded_view.as_ref() == Some(&self.view))
             .then(|| self.render_task_header(header_width, kanban_only, closed_header, window, cx));
         let list = self.render_list_pane(
             board,

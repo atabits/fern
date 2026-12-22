@@ -87,6 +87,7 @@ enum Menu {
     TimeFormat,
     DateFormat,
     ProjectIcons,
+    TabBar,
     WeekStart,
     Language,
     DefaultList,

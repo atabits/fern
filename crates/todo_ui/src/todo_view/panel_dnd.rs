@@ -86,6 +86,7 @@ impl TodoView {
         use lists_panel::PanelEvent;
         match event {
             PanelEvent::OpenProject { id, keep } => return self.select_sidebar_project(id, keep, window, cx),
+            PanelEvent::OpenSection(view) => return self.select_tab_destination(view, window, cx),
             PanelEvent::ToggleFolder(id) => {
                 if !self.collapsed_folders.remove(&id) {
                     self.collapsed_folders.insert(id);

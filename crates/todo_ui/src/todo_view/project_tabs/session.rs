@@ -95,6 +95,7 @@ impl TodoView {
             "active": positions.first().map(|p| &p["view"]),
             "sidebar": self.show_lists,
             "section": self.projects.section.map(Route::slug),
+            "kept_sections": self.projects.kept_sections.iter().map(|r| r.slug()).collect::<Vec<_>>(),
             "preview": self.projects.saved.preview_id().map(|id| id.to_string()),
             "positions": positions,
         });
@@ -113,7 +114,10 @@ impl TodoView {
             "day" => Some(View::Day(value.parse().ok()?)),
             "list" => {
                 let id = value.parse().ok()?;
-                self.projects.tabs.contains(&id).then_some(View::List(id))
+                (self.projects.tabs.contains(&id)
+                    || (self.preferences.tab_bar == TabBarMode::Never && !self.is_list_archived(id)
+                        && self.lists.iter().any(|list| list.id == id)))
+                    .then_some(View::List(id))
             }
             _ => None,
         }
@@ -149,6 +153,15 @@ impl TodoView {
         // Sessions from earlier builds can omit the section. Do not inherit
         // a placeholder Inbox from the first snapshot of a project session.
         self.projects.section = data["section"].as_str().and_then(Route::section);
+        // Optional and ID-only. Older sessions just have the last section.
+        for key in data["kept_sections"].as_array().into_iter().flatten().take(256) {
+            if let Some(route) = key.as_str().and_then(Route::section)
+                && Some(route) != self.projects.section && !self.projects.kept_sections.contains(&route)
+                && route.available(&self.filters) && !self.projects.smart.contains(&route)
+            {
+                self.projects.kept_sections.push(route);
+            }
+        }
         self.view = active;
         self.reload_inner(true, false, cx);
         window.focus(&self.list_focus, cx);

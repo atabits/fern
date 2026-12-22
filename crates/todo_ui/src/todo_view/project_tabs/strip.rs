@@ -175,10 +175,38 @@ impl TodoView {
             return true;
         }
         let bounds = self.projects.strip_scroll.bounds();
-        self.uses_tab_bar() && (self.projects.menu.is_some()
-            || (position.y >= bounds.top() && position.y <= bounds.bottom()
+        self.uses_task_header() && (self.projects.menu.is_some()
+            || (self.uses_tab_bar() && position.y >= bounds.top() && position.y <= bounds.bottom()
                 && position.x >= bounds.left() - self.projects.fixed_width.get() - px(32.)
                 && position.x <= bounds.right() + px(CONTROLS) + self.projects.overflow_extra.get()))
+    }
+
+    fn tab_close_button(
+        &self,
+        route: Route,
+        selected: bool,
+        group: SharedString,
+        label: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = match route {
+            Route::Project(id) => format!("project-close-{id}"),
+            _ => format!("section-close-{}", route.slug()),
+        };
+        let hover = cx.theme().colors().text_muted.opacity(0.18);
+        h_flex().id(SharedString::from(name.clone())).debug_selector(move || name)
+            .role(gpui::Role::Button).aria_label(label.clone())
+            .when(!selected && !crate::touch::active(), |el| el.opacity(0.).group_hover(group, |s| s.opacity(1.)))
+            .flex_none().size(px(23.)).justify_center().rounded(px(6.)).cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .tooltip(Tooltip::text(label))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_route(route, window, cx);
+            }))
+            .child(Icon::new(IconName::X).size(IconSize::XSmall).color(Color::Muted))
+            .into_any_element()
     }
 
     fn render_smart_tab(&self, route: Route, width: f32, cx: &mut Context<Self>) -> AnyElement {
@@ -197,15 +225,18 @@ impl TodoView {
         let accent = colors.accent;
         let position = self.projects.smart.iter().position(|item| *item == route);
         let group = SharedString::from(format!("tab-hover-{}", route.slug()));
+        let closable = self.can_close_section(route);
+        let close = format!("{} · {title}", strings.project_tabs_close);
         h_flex().id(SharedString::from(format!("tab-{}", route.slug())))
             .debug_selector(move || format!("tab-{}", route.slug()))
             .role(gpui::Role::Tab).aria_label(hint.clone()).aria_selected(selected)
             .relative().flex_none().w(px(width)).h(px(TAB_HEIGHT))
             .group(group.clone()).cursor_pointer().justify_center().gap(px(7.))
             .when(!compact_pin, |el| el.px(px(12.)))
+            .when(closable, |el| el.pr(px(6.)).gap(px(5.)))
             .when(selected, |el| el.track_focus(&self.projects.tab_focus)
                 .on_key_down(cx.listener(Self::project_tab_keys)))
-            .child(self.tab_surface(selected, group, cx))
+            .child(self.tab_surface(selected, group.clone(), cx))
             .when(self.projects.menu.is_none(), |el| el.tooltip(Tooltip::text(hint)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| this.select_route(route, window, cx)))
@@ -242,6 +273,12 @@ impl TodoView {
                     .when(!selected, |label| label.color(Color::Custom(colors.background.blend(colors.text.opacity(0.73)))))
                     .when(width < COMPACT_TAB, |label| label.size(LabelSize::Small)).truncate())))
             .when(draft, |el| el.child(draft_marker()))
+            .when(closable, |el| el
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.close_route(route, window, cx);
+                }))
+                .child(self.tab_close_button(route, selected, group, close, cx)))
             .when(self.projects.menu == Some(menu), |el| el.child(PopoverAttachment::new(Placement::BelowLeft,
                 div().pt(px(14.)).child(self.render_project_commands(menu, cx)))))
             .into_any_element()
@@ -376,21 +413,7 @@ impl TodoView {
                         cx.stop_propagation();
                         this.close_project_tab(id, window, cx);
                     }))
-                    .child(
-                        h_flex().id(SharedString::from(format!("project-close-{id}")))
-                            .debug_selector(move || format!("project-close-{id}"))
-                            .role(gpui::Role::Button).aria_label(close.clone())
-                            .when(!selected && !crate::touch::active(), |el| el.opacity(0.).group_hover(group, |s| s.opacity(1.)))
-                            .flex_none().size(px(23.)).justify_center().rounded(px(6.)).cursor_pointer()
-                            .hover(|s| s.bg(colors.text_muted.opacity(0.18)))
-                            .tooltip(Tooltip::text(close))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_project_tab(id, window, cx);
-                            }))
-                            .child(Icon::new(IconName::X).size(IconSize::XSmall).color(Color::Muted)),
-                    ));
+                    .child(self.tab_close_button(Route::Project(id), selected, group, close, cx)));
         }
         tab.when(nav.menu == Some(actions), |el| el.child(
             PopoverAttachment::new(Placement::BelowLeft,
@@ -459,6 +482,21 @@ impl TodoView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let nav = &self.projects;
+        if !self.uses_tab_bar() {
+            // Keep the same caption and task origin when a second tab opens.
+            // In Automatic the picker remains available without drawing a tab.
+            nav.reveal.set(None);
+            let title = self.view_title(i18n::t(cx), cx);
+            return h_flex().flex_1().min_w_0().h(px(TAB_HEIGHT)).gap(px(6.))
+                .child(div().id("task-single-title").debug_selector(|| "task-single-title".to_owned())
+                    .flex_1().min_w_0().pl(px(4.)).truncate().text_size(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD).child(title)
+                    .on_click(cx.listener(|this, _, window, cx| window.focus(&this.list_focus, cx))))
+                .when(self.preferences.tab_bar == TabBarMode::Automatic, |row| {
+                    row.child(self.project_menu_button(Menu::Open, 0, 0., window, cx))
+                })
+                .into_any_element();
+        }
         let current = Route::current(&self.view);
         let routes = self.tab_routes();
         let pins = nav.smart.len() + nav.pins.len();

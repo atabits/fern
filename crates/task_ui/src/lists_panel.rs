@@ -229,8 +229,9 @@ pub struct Props<'a> {
 /// What the lists column asks of the view, besides selecting a view.
 #[derive(Clone, Debug)]
 pub enum PanelEvent {
-    /// A primary click previews the project, a double-click or platform modifier keeps it.
+    /// Ordinary clicks navigate. Middle-click, a platform modifier or a double click keeps the project.
     OpenProject { id: Id, keep: bool },
+    OpenSection(View),
     /// The Tags heading: its "+", its "…" menu (at that point) and folding the section.
     AddTag,
     TagsMenu(Point<Pixels>),
@@ -329,6 +330,18 @@ pub fn render(
         let on_panel = on_panel.clone();
         let on_secondary = on_panel.clone();
         let on_project = on_panel.clone();
+        let on_middle = on_panel.clone();
+        let new_tab = match &view {
+            _ if preferences.tab_bar == fern_core::TabBarMode::Never => None,
+            View::List(id) if !index.archived_list_ids.contains(id) => {
+                Some(PanelEvent::OpenProject { id: *id, keep: true })
+            }
+            View::Inbox | View::Today | View::All | View::Tomorrow | View::Next7Days | View::Filter(_) => {
+                Some(PanelEvent::OpenSection(view.clone()))
+            }
+            _ => None,
+        };
+        let middle = new_tab.clone();
         let group = SharedString::from(format!("row-{id}"));
         let on_drop_task = on_drop_task.clone();
         let drop_view = view.clone();
@@ -406,10 +419,10 @@ pub fn render(
                     }),
             )
             .on_click(move |event, window, cx| {
-                if let View::List(id) = view {
-                    on_project(PanelEvent::OpenProject {
-                        id, keep: event.click_count() >= 2 || event.modifiers().secondary(),
-                    }, window, cx);
+                if event.modifiers().secondary() && let Some(action) = &new_tab {
+                    on_project(action.clone(), window, cx);
+                } else if let View::List(id) = view {
+                    on_project(PanelEvent::OpenProject { id, keep: event.click_count() >= 2 }, window, cx);
                 } else {
                     on_select(view.clone(), window, cx);
                 }
@@ -420,6 +433,12 @@ pub fn render(
         div()
             .id(SharedString::from(format!("drop-{id}")))
             .debug_selector(move || format!("lists-item-{selector_id}"))
+            .when_some(middle, |row, action| {
+                row.on_mouse_down(MouseButton::Middle, move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_middle(action.clone(), window, cx);
+                })
+            })
             .group(group)
             .relative()
             .when(&drop_view == active && !highlighted, |el| el.child(selection.marker()))

@@ -9,7 +9,7 @@ enum Action {
     Keep(Id),
     CloseGroup(Id, bool),
     Move(Id, Id),
-    Close(Id),
+    Close(Route),
     Reopen(Id),
     Layout(bool, bool),
     Workflow,
@@ -42,6 +42,9 @@ impl TodoView {
                         add("tab-right", strings.project_tabs_right, IconName::ChevronRight, false, Action::Smart(route, Some(1)));
                     }
                 }
+                if self.can_close_section(route) {
+                    add("tab-close", strings.project_tabs_close, IconName::X, false, Action::Close(route));
+                }
             }
             Menu::Actions(id) => {
                 if self.projects.saved.preview_id() == Some(id) {
@@ -57,7 +60,7 @@ impl TodoView {
                     add("tab-right", strings.project_tabs_right, IconName::ChevronRight, false, Action::Move(id, right));
                 }
                 if !pinned {
-                    add("tab-close", strings.project_tabs_close, IconName::X, false, Action::Close(id));
+                    add("tab-close", strings.project_tabs_close, IconName::X, false, Action::Close(Route::Project(id)));
                 }
                 if self.can_close_group(id, false, cx) {
                     add("tab-close-others", strings.project_tabs_close_others, IconName::X, false, Action::CloseGroup(id, false));
@@ -92,7 +95,7 @@ impl TodoView {
             Action::Keep(id) => { self.keep_tab(id, cx); }
             Action::CloseGroup(anchor, right) => self.close_tab_group(anchor, right, window, cx),
             Action::Move(id, target) => self.move_project_tab(id, target, cx),
-            Action::Close(id) => self.close_project_tab(id, window, cx),
+            Action::Close(route) => self.close_route(route, window, cx),
             Action::Reopen(id) => self.open_project_tab(id, window, cx),
             Action::Layout(board, timeline) => {
                 if (self.kanban.enabled, self.uses_timeline_layout()) != (board, timeline) {
@@ -180,8 +183,14 @@ impl TodoView {
 
     pub(in crate::todo_view) fn render_tab_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let &(notice, _) = self.projects.notice.as_ref()?;
-        if matches!(notice, Notice::Closed(id) if !self.projects.closed.contains(&id)) {
-            return None;
+        if let Notice::Closed(route) = notice {
+            let closed = match route {
+                Route::Project(id) => self.projects.closed.contains(&id),
+                _ => self.projects.last_closed_section.is_some_and(|(closed, _)| closed == route),
+            };
+            if !closed {
+                return None;
+            }
         }
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();

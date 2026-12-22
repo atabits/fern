@@ -5786,7 +5786,7 @@ fn list_pane_header_quick_add_and_rows_share_vertical_alignment(cx: &mut gpui::T
         // The tab strip spans both panes, including smart views with open projects.
         let header = cx.debug_bounds("todo-task-header").expect("header rendered");
         let header_right = cx.update(|window, cx| {
-            if view.read(cx).uses_tab_bar() {
+            if view.read(cx).uses_task_header() {
                 window.viewport_size().width
             } else {
                 pane.right()

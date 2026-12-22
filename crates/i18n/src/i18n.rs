@@ -986,6 +986,9 @@ pub struct Strings {
     pub theme_once: &'static str,
     pub theme_always: &'static str,
     pub theme_save_failed: &'static str,
+    pub tab_bar: &'static str,
+    pub tab_bar_modes: [&'static str; 3],
+    pub tab_bar_auto_hint: &'static str,
     pub project_icons: &'static str,
     /// Progress rings, folders and lists.
     pub project_icon_styles: [&'static str; 2],

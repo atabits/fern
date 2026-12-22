@@ -1137,7 +1137,9 @@ impl TodoView {
                                 el.on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                                     // GPUI captures the outside press before a title-bar close
                                     // or restart button can ask about the unsent task.
-                                    if event.position.y < desktop_common::layout::title_bar_height(window, cx)
+                                    let caption = desktop_common::layout::title_bar_height(window, cx);
+                                    let header = if this.uses_task_header() { px(project_tabs::TAB_HEIGHT) } else { px(0.) };
+                                    if event.position.y < caption + header
                                         || this.draft_exit_open() || this.is_tab_navigation(event.position)
                                     {
                                         return;

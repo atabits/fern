@@ -373,6 +373,32 @@ fn reorder_relative<T: Copy + PartialEq>(order: &mut Vec<T>, defaults: &[T], dra
     order.insert(to + usize::from(after), dragged);
 }
 
+/// Presentation of the task header on this device. This setting does not own
+/// or change the open project IDs, pins or project data.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabBarMode {
+    #[default]
+    Automatic,
+    Always,
+    Never,
+}
+
+impl TabBarMode {
+    pub const ALL: [Self; 3] = [Self::Automatic, Self::Always, Self::Never];
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::Automatic => "auto",
+            Self::Always => "always",
+            Self::Never => "never",
+        }
+    }
+
+    fn from_setting(value: Option<&str>) -> Self {
+        Self::ALL.into_iter().find(|mode| Some(mode.code()) == value).unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Visibility {
     #[default]
@@ -573,6 +599,7 @@ pub struct Preferences {
     pub animations: bool,
     /// Use folder/list glyphs in the sidebar and show project progress beside the count.
     pub folder_list_icons: bool,
+    pub tab_bar: TabBarMode,
     pub week_start: Weekday,
     /// Settings → Time Format: 12-hour ("1:00 PM") instead of 24-hour ("13:00").
     pub hour12: bool,
@@ -677,6 +704,7 @@ impl Default for Preferences {
             theme: ThemeSelection::default(),
             animations: true,
             folder_list_icons: false,
+            tab_bar: TabBarMode::default(),
             week_start: Weekday::Mon,
             hour12: false,
             date_format: None,
@@ -703,6 +731,7 @@ impl Default for Preferences {
 
 const MOTION: &str = "appearance.motion";
 const PROJECT_ICONS: &str = "appearance.project_icons";
+const TAB_BAR: &str = "appearance.project_tabs";
 const THEME: &str = "theme";
 const LIGHT_THEME: &str = "theme.light";
 const DARK_THEME: &str = "theme.dark";
@@ -951,6 +980,7 @@ impl Store {
             // The earlier three-mode control stored "minimal" when animations were off.
             animations: !matches!(get(MOTION), Some("0" | "minimal")),
             folder_list_icons: get(PROJECT_ICONS) == Some("folders_and_lists"),
+            tab_bar: TabBarMode::from_setting(get(TAB_BAR)),
             week_start,
             hour12,
             date_format,
@@ -1006,6 +1036,7 @@ impl Store {
             self.save_theme_selection(&preferences.theme)?;
             self.set_setting(MOTION, if preferences.animations { "1" } else { "0" })?;
             self.set_setting(PROJECT_ICONS, if preferences.folder_list_icons { "folders_and_lists" } else { "progress_rings" })?;
+            self.set_setting(TAB_BAR, preferences.tab_bar.code())?;
             self.set_setting(WEEK_START, &preferences.week_start.to_string())?;
             self.set_setting(TIME_FORMAT, if preferences.hour12 { "12" } else { "24" })?;
             self.set_setting(DATE_FORMAT, preferences.date_format.map_or("", DateFormat::code))?;

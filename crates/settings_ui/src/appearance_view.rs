@@ -629,7 +629,9 @@ impl SettingsWindow {
                     .child(div().px_4().child(Divider::horizontal()))
                     .child(self.animation_switch(cx))
                     .child(div().px_4().child(Divider::horizontal()))
-                    .child(self.project_icons_row(cx)),
+                    .child(self.project_icons_row(cx))
+                    .child(div().px_4().child(Divider::horizontal()))
+                    .child(self.tab_bar_row(cx)),
             )
             .child(
                 v_flex()
@@ -761,6 +763,44 @@ mod tests {
             let saved = store.preferences().unwrap();
             assert_eq!(saved.animations, enabled);
             assert_eq!(saved.theme, original.theme);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui::test]
+    fn project_tabs_appearance_menu_preserves_other_preferences(cx: &mut gpui::TestAppContext) {
+        use fern_core::TabBarMode;
+        cx.update(|cx| {
+            theme::init(cx);
+            cx.set_global(i18n::CurrentLocale(i18n::Locale::Ru));
+        });
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let mut expected = store.preferences().unwrap();
+        assert_eq!(expected.tab_bar, TabBarMode::Automatic);
+        let (settings, cx) = cx.add_window_view(|window, cx| {
+            let host = SettingsHost::noop(cx);
+            let mut view = SettingsWindow::new(store.clone(), host, cx);
+            view.set_page(super::super::Page::Appearance, cx);
+            window.focus(&view.focus_handle, cx);
+            view
+        });
+        cx.simulate_resize(gpui::size(px(840.), px(680.)));
+        cx.run_until_parked();
+        for (mode, offset) in [(TabBarMode::Always, 0.5), (TabBarMode::Never, 5. / 6.), (TabBarMode::Automatic, 1. / 6.)] {
+            let row = cx.debug_bounds("settings-row-TabBar").unwrap();
+            cx.simulate_click(gpui::point(row.right() - px(30.), row.center().y), gpui::Modifiers::default());
+            cx.run_until_parked();
+            let menu = cx.debug_bounds("settings-select-popover-TabBar").unwrap();
+            let y = menu.top() + menu.size.height * offset;
+            cx.simulate_click(gpui::point(menu.center().x, y), gpui::Modifiers::default());
+            cx.run_until_parked();
+            expected.tab_bar = mode;
+            assert_eq!(store.preferences().unwrap(), expected);
+            cx.update(|_, cx| {
+                let window = settings.read(cx);
+                assert!(window.menu.is_none());
+                assert_eq!(window.preferences, expected);
+            });
         }
     }
 

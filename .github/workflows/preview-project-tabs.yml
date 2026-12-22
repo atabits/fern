@@ -35,6 +35,7 @@ jobs:
           cache-on-failure: true
       - run: cargo check --workspace --bins --locked
       - run: cargo test -p todo_ui -p task_ui --locked project_tabs
+      - run: cargo test -p todo_ui --locked list_pane_header_quick_add_and_rows_share_vertical_alignment
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo build --workspace --bins --locked
       - run: cargo test --workspace --locked

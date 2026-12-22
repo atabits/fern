@@ -5783,7 +5783,18 @@ fn list_pane_header_quick_add_and_rows_share_vertical_alignment(cx: &mut gpui::T
         assert_eq!(toggle.left() + px(4.), expected_left, "{label}: header sidebar icon aligns with column edge");
         assert_eq!(qa_box.right(), expected_right, "{label}: quick-add right edge");
         assert_eq!(row.right(), expected_right, "{label}: row right edge must match quick-add");
-        assert_eq!(more.right() - px(4.), expected_right, "{label}: header more icon aligns with column edge");
+        // The project strip spans both panes. Other headers stay inside the list pane.
+        let header = cx.debug_bounds("todo-task-header").expect("header rendered");
+        let header_right = cx.update(|window, cx| {
+            if matches!(view.read(cx).view, View::List(_)) {
+                window.viewport_size().width
+            } else {
+                pane.right()
+            }
+        });
+        assert_eq!(header.left(), pane.left(), "{label}: header starts at the list");
+        assert_eq!(header.right(), header_right, "{label}: header covers its full surface");
+        assert_eq!(more.right() - px(4.), header_right - px(LIST_COLUMN_INSET), "{label}: trailing icon inset");
 
         // 2. Leading icon & separator vertical axis (36 px): quick-add `+`, task/note marker, and hairline divider.
         let expected_icon_left = expected_left + px(GUTTER);

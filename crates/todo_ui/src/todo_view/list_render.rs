@@ -1533,8 +1533,10 @@ impl TodoView {
         div().flex().flex_row().items_center()
             .flex_none()
             .mt(crate::title_bar::header_inset(window, cx))
-            .when(browser, |el| el.bg(band).pt(px(7.)).gap(px(6.)).px(px(12.)))
-            .when(!browser, |el| el.min_h(px(60.)).py(px(6.)).gap_2().px(px(HEADER_INSET)))
+            .when(cfg!(test), |el| el.debug_selector(|| "todo-task-header".to_owned()))
+            .px(px(HEADER_INSET))
+            .when(browser, |el| el.bg(band).pt(px(7.)).gap(px(6.)))
+            .when(!browser, |el| el.min_h(px(60.)).py(px(6.)).gap_2())
             .child(
                 div()
                     .flex_none()
@@ -1566,7 +1568,8 @@ impl TodoView {
                     .into_any_element()
             } else if let View::List(list_id) = self.view {
                 // Account for fixed toolbar controls only. Task details never resize this row.
-                let tab_width = width - 128. - if compact { 32. } else { 112. };
+                let tab_width = width - 2. * HEADER_INSET - 3. * 26. - 4. * 6.
+                    - if compact { 32. } else { 112. };
                 desktop_common::window_chrome::macos_window_drag_area(
                     div().id("todo-header-drag").flex().flex_row().items_center().flex_1().min_w_0().h(px(43.))
                         .child(self.render_project_tabs(list_id, tab_width, window, cx)),

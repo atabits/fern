@@ -107,9 +107,13 @@ with log.open('w') as stream:
         time.sleep(0.5)
         xdo('windowsize', wid, 640, 720)
         capture('compact')
-        xdo('key', 'ctrl+shift+Tab')
+        click(304)
+        xdo('key', 'ctrl+Tab')
         capture('overflow')
-        print('Native window still running after keyboard tab switch in a compact window')
+        with sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True) as db:
+            first = db.execute("SELECT value FROM settings WHERE key='project_tabs:recent:v1'").fetchone()[0].splitlines()[0]
+            assert first == initial_tabs[-1], "Ctrl+Tab did not reach the hidden project"
+        print('Verified keyboard tab switch to the hidden rightmost project in a compact window')
     finally:
         if proc.poll() is None:
             proc.terminate()

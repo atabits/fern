@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Launch the isolated GPUI app in Xvfb. Only the demo window is captured."""
 import base64
+import sqlite3
 import os
 from pathlib import Path
 import subprocess as sp
@@ -9,11 +10,24 @@ import time
 out = Path('dist/preview-window')
 out.mkdir(exist_ok=True, parents=True)
 exe = 'target/debug/fern'
+os.environ['XDG_DATA_HOME'] = str(out.resolve() / 'demo-only')
 os.environ['FERN_DATA_DIR'] = str(out.resolve() / 'do-not-use')
 for _ in range(2):
     sp.run([exe, '--check-preview'], check=True, timeout=30)
 assert not Path(os.environ['FERN_DATA_DIR']).exists()
 log = out / 'app.log'
+db_path = Path(os.environ['XDG_DATA_HOME']) / 'Fern Tabs Preview 2' / 'tasks.db'
+assert db_path.is_file()
+
+def snapshot():
+    with sqlite3.connect(db_path.as_uri() + '?mode=ro', uri=True) as db:
+        tasks = db.execute('SELECT COUNT(*) FROM tasks').fetchone()[0]
+        tabs = db.execute("SELECT value FROM settings WHERE key = 'project_tabs:open:v1'").fetchone()[0].splitlines()
+        return tasks, tabs
+
+
+initial_tasks, initial_tabs = snapshot()
+assert len(initial_tabs) == 3
 
 
 def xdo(*args):
@@ -73,7 +87,19 @@ with log.open('w') as stream:
         capture('all')
         xdo('key', 'Escape')
         click(204)
-        click(480)
+        assert snapshot() == (initial_tasks, initial_tabs[:2])
+        xdo('key', 'ctrl+shift+t')
+        capture('restored')
+        assert snapshot() == (initial_tasks, initial_tabs)
+        click(210)
+        click(320, 70)
+        xdo('type', '--delay', '45', 'No accidental task')
+        time.sleep(0.45)
+        click(354)
+        click(210)
+        capture('draft')
+        assert snapshot() == (initial_tasks, initial_tabs)
+        print('Verified closure, reopen at the same position, no new task on tab switch')
         xdo('key', 'Escape')
         xdo('key', 'ctrl+k')
         capture('search')
@@ -81,6 +107,9 @@ with log.open('w') as stream:
         time.sleep(0.5)
         xdo('windowsize', wid, 640, 720)
         capture('compact')
+        xdo('key', 'ctrl+shift+Tab')
+        capture('overflow')
+        print('Native window still running after keyboard tab switch in a compact window')
     finally:
         if proc.poll() is None:
             proc.terminate()

@@ -460,7 +460,9 @@ impl TodoView {
                         return;
                     };
                     // A slow plugin may finish after the user has begun the next draft.
-                    if input.read(cx).text() == original_input
+                    let background = column.is_none()
+                        && this.finish_background_add(&view, &original_input, &draft_snapshot);
+                    if !background && input.read(cx).text() == original_input
                         && (column.is_some() || this.quick_add.draft == draft_snapshot)
                     {
                         this.finish_input(column.as_ref());

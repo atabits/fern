@@ -3,15 +3,16 @@ fn preview_projects(store: &Store) -> Result<fern_core::Id> {
     let today = chrono::Local::now().date_naive();
     store.set_setting("locale", "ru")?;
     store.set_setting("last_started_version", env!("CARGO_PKG_VERSION"))?;
-    store.set_setting("theme", "dark")?;
+    store.set_setting("theme", "system")?;
+    store.set_setting("theme.light", "teal")?;
     store.set_setting("theme.dark", "darkgreen")?;
     store.set_setting("kanban:column_size", "m")?;
     store.set_setting("plugins_safe_mode", "1")?;
     let mut tabs = task_ui::project_tabs::ProjectTabs::load(store)?;
     let mut ids = Vec::new();
     for (index, (name, color)) in [
-        ("Работа", "#A79AFE"), ("Личное", "#FFBC6D"), ("Fern", "#4ED8B4"),
-        ("Лиссабон", "#60B4FF"), ("Книги", "#F496AA"), ("Маркетинг", "#DB8DFA"),
+        ("Работа", "#9B88E8"), ("Личное", "#E79D58"), ("Fern", "#37BB95"),
+        ("Лиссабон", "#5C9BE8"), ("Книги", "#DC81A3"), ("Маркетинг", "#DB8DFA"),
         ("Ремонт", "#FE9160"), ("Фотография", "#74D5DE"),
     ].into_iter().enumerate() {
         let id = store.create_list(name)?.id;

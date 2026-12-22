@@ -57,21 +57,51 @@ jobs:
         with:
           key: preview87-${{ matrix.target }}
       - name: Prepare a standalone app with a separate sample profile
-        if: hashFiles('script/preview87.py') != ''
         run: python3 script/preview87.py prepare
       - name: Compile
         run: cargo build --profile release-fast --target ${{ matrix.target }} -p fern_desktop -p fern_server --locked
       - name: Check and package the macOS preview
-        if: hashFiles('script/preview87.py') != ''
         run: python3 script/preview87.py package ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
-        if: hashFiles('script/preview87.py') != ''
         with:
           name: Fern-87-${{ matrix.target }}-${{ github.run_number }}
           path: dist/preview-87/*
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+
+      - name: Preserve macOS window capture when available
+        uses: actions/upload-artifact@v4
+        if: hashFiles('dist/preview-window/*.png') != ''
+        with:
+          name: Fern-87-Mac-window-${{ github.run_number }}
+          path: dist/preview-window/*.png
+          retention-days: 7
+
+  native-ui:
+    name: Launch isolated preview and inspect native windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          script/linux-deps
+          sudo apt-get install -y --no-install-recommends xvfb xauth mesa-vulkan-drivers xdotool imagemagick fonts-dejavu-core
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@v2
+      - run: python3 script/preview87.py prepare
+      - run: cargo build --locked -p fern_desktop
+      - run: xvfb-run -a -s "-screen 0 1366x900x24" python3 script/window87.py
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('dist/preview-window/*.jpg') != ''
+        with:
+          name: Fern-87-Linux-window-${{ github.run_number }}
+          path: dist/preview-window/*.jpg
+          retention-days: 7
 
   wasm-check:
     name: WASM shared crates check

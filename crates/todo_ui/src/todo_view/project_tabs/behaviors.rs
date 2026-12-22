@@ -356,3 +356,44 @@ fn project_tabs_typing_in_a_temporary_kanban_column_keeps_it_without_sidebar_aut
     });
     assert!(db.changes_since(cursor).unwrap().0.is_empty());
 }
+
+#[gpui::test]
+fn project_tabs_header_covers_the_caption_without_moving_the_board(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let work = db.create_list("Work").unwrap().id;
+    db.set_setting(&format!("kanban:list:{work}"), "1").unwrap();
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(db.clone(), window, cx));
+    cx.simulate_resize(size(px(1320.), px(800.)));
+    cx.run_until_parked();
+
+    for (target, actions, sidebar) in [
+        (View::All, false, true),
+        (View::List(work), true, true),
+        (View::List(work), false, false),
+        (View::All, true, false),
+    ] {
+        cx.update(|window, cx| {
+            desktop_common::layout::set_title_bar_has_actions(actions, cx);
+            view.update(cx, |v, cx| {
+                if v.show_lists != sidebar {
+                    v.toggle_lists(cx);
+                }
+                v.select_view(target, window, cx);
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        let caption = cx.update(|window, cx| desktop_common::layout::title_bar_height(window, cx));
+        let header = cx.debug_bounds("todo-task-header").unwrap();
+        let strip = cx.debug_bounds("project-tabs").unwrap();
+        assert_eq!(header.top(), px(0.), "the tab background must reach the top edge");
+        assert_eq!(strip.top(), caption, "keep all tabs clear of caption controls");
+        assert_eq!(strip.bottom(), header.bottom(), "the active tab meets the workspace");
+        assert_eq!(header.bottom(), caption + px(42.));
+        for id in ["todo-header-toggle-sidebar", "project-tabs-add", "project-tabs-more", "project-layout-switch", "task-sort-menu-trigger", "todo-header-more"] {
+            let button = cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"));
+            assert!((button.center().y - strip.center().y).abs() <= px(0.5), "off axis: {id}");
+        }
+    }
+}

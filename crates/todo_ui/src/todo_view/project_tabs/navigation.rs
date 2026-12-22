@@ -134,7 +134,7 @@ impl TodoView {
         cx.notify();
     }
 
-    pub(super) fn keep_tab(&mut self, id: Id, cx: &mut Context<Self>) -> bool {
+    pub(in crate::todo_view) fn keep_tab(&mut self, id: Id, cx: &mut Context<Self>) -> bool {
         if self.projects.saved.preview_id() != Some(id) {
             return true;
         }

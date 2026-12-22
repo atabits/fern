@@ -1,5 +1,7 @@
 //! One local tab per project. Navigation uses the existing view lifecycle. The strip
 //! sits outside the animated pane and keeps its width when opening task details.
+#[cfg(test)]
+mod behaviors;
 mod drafts;
 mod menu;
 mod navigation;
@@ -296,7 +298,7 @@ impl TodoView {
         }
     }
 
-    pub(super) fn note_project_visit(&mut self, cx: &App) {
+    pub(super) fn note_project_visit(&mut self, cx: &mut Context<Self>) {
         if let View::List(id) = self.view
             && self.loaded_view.as_ref() == Some(&self.view)
             && self.load_error.is_none()

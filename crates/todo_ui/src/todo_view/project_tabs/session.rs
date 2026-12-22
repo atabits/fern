@@ -97,6 +97,7 @@ impl TodoView {
         let data = json!({
             "active": positions.first().map(|p| &p["view"]),
             "sidebar": self.show_lists,
+            "section": self.projects.section.map(Route::slug),
             "preview": self.projects.saved.preview_id().map(|id| id.to_string()),
             "positions": positions,
         });
@@ -158,6 +159,9 @@ impl TodoView {
                 seen.insert(view.clone()).then(|| Position::decode(view, item))
             }).collect();
         let Some(active) = self.session_view(&data["active"]) else { return };
+        // Sessions from earlier builds can omit the section. Do not inherit
+        // a placeholder Inbox from the first snapshot of a project session.
+        self.projects.section = data["section"].as_str().and_then(Route::section);
         self.view = active;
         self.reload_inner(true, false, cx);
         window.focus(&self.list_focus, cx);

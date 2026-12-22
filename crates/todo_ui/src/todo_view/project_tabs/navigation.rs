@@ -10,16 +10,26 @@ pub(super) enum Route {
     Project(Id),
     Inbox,
     Today,
+    All,
+    Tomorrow,
+    Week,
+    Filter(Id),
     /// Another task view occupies the active slot only while displayed.
     Current,
 }
 
 impl Route {
+    pub(super) const SECTIONS: [Self; 5] = [Self::Inbox, Self::All, Self::Today, Self::Tomorrow, Self::Week];
+
     pub(super) fn current(view: &View) -> Self {
         match view {
             View::List(id) => Self::Project(*id),
             View::Inbox => Self::Inbox,
             View::Today => Self::Today,
+            View::All => Self::All,
+            View::Tomorrow => Self::Tomorrow,
+            View::Next7Days => Self::Week,
+            View::Filter(id) => Self::Filter(*id),
             _ => Self::Current,
         }
     }
@@ -29,23 +39,55 @@ impl Route {
             Self::Project(id) => Some(View::List(id)),
             Self::Inbox => Some(View::Inbox),
             Self::Today => Some(View::Today),
+            Self::All => Some(View::All),
+            Self::Tomorrow => Some(View::Tomorrow),
+            Self::Week => Some(View::Next7Days),
+            Self::Filter(id) => Some(View::Filter(id)),
             Self::Current => None,
         }
     }
 
-    pub(super) fn name(self, strings: &Strings) -> &'static str {
+    pub(super) fn name(self, strings: &Strings, filters: &[(fern_core::SmartFilter, usize)]) -> String {
         match self {
             Self::Inbox => strings.inbox,
             Self::Today => strings.today,
+            Self::All => strings.all,
+            Self::Tomorrow => strings.tomorrow,
+            Self::Week => strings.next_7_days_short,
+            Self::Filter(id) => return filters.iter().find(|(f, _)| f.id == id)
+                .map(|(f, _)| f.name.clone()).unwrap_or_default(),
             _ => "",
-        }
+        }.to_owned()
     }
 
-    pub(super) fn slug(self) -> &'static str {
+    pub(super) fn slug(self) -> String {
         match self {
             Self::Inbox => "inbox",
             Self::Today => "today",
+            Self::All => "all",
+            Self::Tomorrow => "tomorrow",
+            Self::Week => "week",
+            Self::Filter(id) => return format!("filter:{id}"),
             _ => "current",
+        }.to_owned()
+    }
+
+    pub(super) fn section(key: &str) -> Option<Self> {
+        Some(match key {
+            "inbox" => Self::Inbox,
+            "today" => Self::Today,
+            "all" => Self::All,
+            "tomorrow" => Self::Tomorrow,
+            "week" => Self::Week,
+            _ => Self::Filter(key.strip_prefix("filter:")?.parse().ok()?),
+        })
+    }
+
+    pub(super) fn available(self, filters: &[(fern_core::SmartFilter, usize)]) -> bool {
+        match self {
+            Self::Project(_) | Self::Current => false,
+            Self::Filter(id) => filters.iter().any(|(f, _)| f.id == id),
+            _ => true,
         }
     }
 
@@ -53,6 +95,9 @@ impl Route {
         match self {
             Self::Inbox => IconName::Inbox,
             Self::Today => IconName::CalendarCheck,
+            Self::Tomorrow => IconName::Sunrise,
+            Self::Week => IconName::CalendarRange,
+            Self::Filter(_) => IconName::Funnel,
             _ => IconName::Layers,
         }
     }
@@ -61,11 +106,7 @@ impl Route {
         let mut pins = Vec::new();
         if let Ok(Some(value)) = store.setting(SMART_PINS) {
             for name in value.lines() {
-                let route = match name {
-                    "inbox" => Self::Inbox,
-                    "today" => Self::Today,
-                    _ => continue,
-                };
+                let Some(route) = Self::section(name) else { continue };
                 if !pins.contains(&route) {
                     pins.push(route);
                 }
@@ -83,13 +124,32 @@ impl TodoView {
                 || self.projects.menu.is_some_and(Menu::searchable))
     }
 
+    // The last unpinned section stays reachable while browsing projects. Pinned
+    // shortcuts already have their own slot and never evict that return path.
+    pub(super) fn refresh_section(&mut self) {
+        let current = Route::current(&self.view);
+        let nav = &mut self.projects;
+        nav.smart.retain(|route| route.available(&self.filters));
+        if current.available(&self.filters) && !nav.smart.contains(&current) {
+            nav.section = Some(current);
+        } else if nav.section.is_some_and(|r| !r.available(&self.filters) || nav.smart.contains(&r)) {
+            nav.section = None;
+        }
+        if let Some(Menu::Smart(route)) = nav.menu
+            && !nav.smart.contains(&route) && nav.section != Some(route)
+        {
+            nav.reset();
+        }
+    }
+
     pub(super) fn tab_routes(&self) -> Vec<Route> {
         let nav = &self.projects;
         let current = Route::current(&self.view);
         let pin_count = nav.pins.len();
         let mut tabs = nav.smart.clone();
         tabs.extend(nav.tabs.iter().take(pin_count).copied().map(Route::Project));
-        if !matches!(current, Route::Project(_)) && !tabs.contains(&current) {
+        tabs.extend(nav.section);
+        if current == Route::Current {
             tabs.push(current);
         }
         tabs.extend(nav.tabs.iter().skip(pin_count).copied().map(Route::Project));
@@ -111,7 +171,7 @@ impl TodoView {
     }
 
     pub(super) fn change_smart_pin(&mut self, route: Route, shift: Option<isize>, cx: &mut Context<Self>) {
-        if !matches!(route, Route::Today | Route::Inbox) {
+        if !route.available(&self.filters) {
             return;
         }
         let mut pins = self.projects.smart.clone();

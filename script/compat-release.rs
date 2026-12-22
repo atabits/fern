@@ -40,8 +40,9 @@ fn main() -> Result<()> {
             ensure!(db.setting("project_tabs:recent:v1")? == Some(first.to_string()));
             ensure!(db.setting("project_tabs:open:v1")? == Some(first.to_string()));
             ensure!(db.setting("locale")?.as_deref() == Some("de"));
-            ensure!(db.setting("project_tabs:smart:v1")?.as_deref() == Some("inbox\ntoday"));
-            ensure!(db.setting("project_tabs:session:v1")?.unwrap().contains(&first.to_string()));
+            ensure!(db.setting("project_tabs:smart:v1")?.as_deref() == Some("inbox\ntoday\nall\ntomorrow\nweek"));
+            let state: serde_json::Value = serde_json::from_str(&db.setting("project_tabs:session:v1")?.unwrap())?;
+            ensure!(state["section"] == "week" && state["active"] == format!("list:{first}"));
             ensure!(db.setting(&format!("kanban:list:{first}"))?.as_deref() == Some("1"));
             db.rename_list(second, "After rollback")?;
             db.set_setting("locale", "ru")?;

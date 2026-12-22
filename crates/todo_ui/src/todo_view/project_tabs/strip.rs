@@ -125,7 +125,7 @@ impl TodoView {
         let selected = route == Route::current(&self.view);
         let pinned = self.projects.smart.contains(&route);
         let colors = cx.theme().colors();
-        let title = if route == Route::Current { self.view_title(strings, cx).to_string() } else { route.name(strings).to_owned() };
+        let title = if route == Route::Current { self.view_title(strings, cx).to_string() } else { route.name(strings, &self.filters) };
         let view = route.view().unwrap_or_else(|| self.view.clone());
         let draft = self.has_tab_draft(&view, cx);
         let mut hint = title.clone();

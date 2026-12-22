@@ -1080,6 +1080,8 @@ pub const FR: Strings = Strings {
     project_tabs_right: "Déplacer vers la droite",
     project_tabs_dismissed: "Onglet fermé",
     project_tabs_smart: "Vues",
+    project_tabs_keep_short: "Garder",
+    project_tabs_more: "{n} de plus",
     project_tabs_keep: "Garder l’onglet",
     project_tabs_preview: "Aperçu · double-cliquer pour garder",
     project_tabs_draft: "Brouillon non envoyé",

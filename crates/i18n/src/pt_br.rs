@@ -1080,6 +1080,8 @@ pub const PT_BR: Strings = Strings {
     project_tabs_right: "Mover para a direita",
     project_tabs_dismissed: "Aba fechada",
     project_tabs_smart: "Visualizações",
+    project_tabs_keep_short: "Manter",
+    project_tabs_more: "Mais {n}",
     project_tabs_keep: "Manter aba",
     project_tabs_preview: "Prévia · clique duas vezes para manter",
     project_tabs_draft: "Rascunho não enviado",

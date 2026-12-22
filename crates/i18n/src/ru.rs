@@ -1087,6 +1087,8 @@ pub static RU: Strings = Strings {
     project_tabs_right: "Сдвинуть вправо",
     project_tabs_dismissed: "Вкладка закрыта",
     project_tabs_smart: "Разделы",
+    project_tabs_keep_short: "Оставить",
+    project_tabs_more: "Ещё {n}",
     project_tabs_keep: "Оставить вкладку",
     project_tabs_preview: "Просмотр · двойной клик, чтобы оставить",
     project_tabs_draft: "Неотправленный черновик",

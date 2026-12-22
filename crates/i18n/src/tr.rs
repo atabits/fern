@@ -1080,6 +1080,8 @@ pub const TR: Strings = Strings {
     project_tabs_right: "Sekmeyi sağa taşı",
     project_tabs_dismissed: "Sekme kapatıldı",
     project_tabs_smart: "Görünümler",
+    project_tabs_keep_short: "Tut",
+    project_tabs_more: "{n} daha",
     project_tabs_keep: "Sekmeyi tut",
     project_tabs_preview: "Önizleme · tutmak için çift tıklayın",
     project_tabs_draft: "Gönderilmemiş taslak",

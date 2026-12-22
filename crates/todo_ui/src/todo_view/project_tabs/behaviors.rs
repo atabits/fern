@@ -397,3 +397,199 @@ fn project_tabs_header_covers_the_caption_without_moving_the_board(cx: &mut Test
         }
     }
 }
+
+#[gpui::test]
+fn project_tabs_return_to_last_section_across_projects_filters_and_restart(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let a = db.create_list("Tomorrow").unwrap().id;
+    let mut filter = fern_core::SmartFilter { name: "My saved view".into(), ..Default::default() };
+    db.save_filter(&filter).unwrap();
+    let cursor = db.changes_since(0).unwrap().1;
+    {
+        let (view, app) = cx.add_window_view(|window, cx| {
+            let mut v = TodoView::new(db.clone(), window, cx);
+            v.toggle_lists(cx);
+            v.select_view(View::List(a), window, cx);
+            v
+        });
+        app.simulate_resize(size(px(1280.), px(760.)));
+        app.run_until_parked();
+        for route in [Route::All, Route::Tomorrow, Route::Week, Route::Filter(filter.id)] {
+            click(app, "project-tabs-add");
+            let label = app.update(|_, cx| route.name(i18n::t(cx), &view.read(cx).filters));
+            app.simulate_input(&label);
+            app.run_until_parked();
+            assert!(app.debug_bounds("create-from-tab").is_none());
+            app.update(|_, cx| assert_eq!(view.read(cx).projects.selected_route(), Some(route)));
+            app.simulate_keystrokes("enter");
+            app.run_until_parked();
+            click(app, &format!("project-tab-{a}"));
+            let tab = format!("tab-{}", route.slug());
+            click(app, &tab);
+            app.update(|_, cx| {
+                let v = view.read(cx);
+                assert_eq!(v.view, route.view().unwrap());
+                assert_eq!(v.tab_routes(), [route, Route::Project(a)]);
+                assert!(!v.show_lists);
+            });
+            app.simulate_keystrokes("ctrl-tab ctrl-shift-tab");
+            app.run_until_parked();
+            app.update(|_, cx| assert_eq!(view.read(cx).view, route.view().unwrap()));
+        }
+        click(app, &format!("project-tab-{a}"));
+        click(app, "project-tabs-more");
+        click(app, &format!("project-choice-filter:{}", filter.id));
+        click(app, &format!("project-tab-{a}"));
+        app.update(|_, cx| view.read(cx).save_tab_session());
+    }
+    let saved = db.setting("project_tabs:session:v1").unwrap().unwrap();
+    assert!(!saved.contains("My saved view"));
+    let (view, app) = cx.add_window_view(|window, cx| TodoView::new(db.clone(), window, cx));
+    app.simulate_resize(size(px(1250.), px(720.)));
+    app.run_until_parked();
+    let route = Route::Filter(filter.id);
+    app.update(|_, cx| {
+        assert_eq!(view.read(cx).view, View::List(a));
+        assert_eq!(view.read(cx).tab_routes(), [route, Route::Project(a)]);
+    });
+    assert!(db.changes_since(cursor).unwrap().0.is_empty(), "navigation changed synced data");
+    filter.name = "Renamed".into();
+    db.save_filter(&filter).unwrap();
+    let cursor = db.changes_since(cursor).unwrap().1;
+    app.update(|_, cx| view.update(cx, |v, cx| v.reload(cx)));
+    click(app, "project-tabs-more");
+    app.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(v.projects.entries.iter().any(|e| e.route == route && e.label == "Renamed"));
+    });
+    app.simulate_keystrokes("escape");
+    context(app, &format!("tab-{}", route.slug()));
+    click(app, "tab-smart-pin");
+    assert_eq!(Route::load_pins(&db), [route]);
+    assert!(db.changes_since(cursor).unwrap().0.is_empty(), "pinning changed synced data");
+    db.delete_filter(filter.id).unwrap();
+    let cursor = db.changes_since(cursor).unwrap().1;
+    app.update(|_, cx| view.update(cx, |v, cx| {
+        v.reload(cx);
+        assert_eq!(v.tab_routes(), [Route::Project(a)]);
+    }));
+    assert_eq!(db.lists().unwrap().len(), 1);
+    assert!(db.changes_since(cursor).unwrap().0.is_empty());
+}
+
+#[gpui::test]
+fn project_tabs_old_session_unknown_section_and_duplicate_pins(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let a = db.create_list("Existing").unwrap().id;
+    db.set_setting("project_tabs:open:v1", &a.to_string()).unwrap();
+    db.set_setting("project_tabs:smart:v1", "inbox\ntoday\nbad\nfilter:bad\ntoday").unwrap();
+    for section in [serde_json::Value::Null, serde_json::json!("future"), serde_json::json!(format!("filter:{a}"))] {
+        let mut saved = serde_json::json!({"active":format!("list:{a}"), "sidebar":false});
+        if !section.is_null() { saved["section"] = section; }
+        db.set_setting("project_tabs:session:v1", &saved.to_string()).unwrap();
+        let (view, app) = cx.add_window_view(|window, cx| TodoView::new(db.clone(), window, cx));
+        app.update(|_, cx| {
+            let v = view.read(cx);
+            assert_eq!(v.tab_routes(), [Route::Inbox, Route::Today, Route::Project(a)]);
+            assert!(!v.show_lists);
+        });
+    }
+}
+
+#[gpui::test]
+fn project_tabs_first_visit_keep_button_and_conditional_pin_label(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let [a, b] = ["First", "Second"].map(|name| db.create_list(name).unwrap().id);
+    let cursor = db.changes_since(0).unwrap().1;
+    let (view, app) = cx.add_window_view(|window, cx| TodoView::new(db.clone(), window, cx));
+    app.simulate_resize(size(px(1280.), px(770.)));
+    app.run_until_parked();
+    click(app, &format!("lists-item-list-{a}"));
+    assert!(app.debug_bounds("project-tab-keep").unwrap().size.width > px(30.));
+    click(app, "project-tab-keep");
+    assert!(app.debug_bounds("project-tab-keep").is_none());
+    click(app, &format!("lists-item-list-{b}"));
+    app.update(|_, cx| {
+        assert_eq!(view.read(cx).projects.tabs, [a, b]);
+        assert_eq!(view.read(cx).projects.saved.preview_id(), Some(b));
+    });
+    app.update(|win, cx| {
+        let tab = view.read(cx).projects.tab_focus.clone();
+        win.focus(&tab, cx);
+        win.focus_next(cx);
+    });
+    app.simulate_keystrokes("space");
+    app.run_until_parked();
+    assert!(app.debug_bounds("project-tab-keep").is_none());
+    app.update(|win, cx| assert!(view.read(cx).projects.tab_focus.is_focused(win)));
+    click(app, "todo-header-toggle-sidebar");
+    click(app, &format!("project-tab-{a}"));
+    context(app, &format!("project-tab-{a}"));
+    click(app, "tab-pin");
+    let name = format!("project-tab-{a}").leak();
+    assert!(app.debug_bounds(name).unwrap().size.width >= px(120.));
+    assert!(app.debug_bounds("tab-overflow-count").is_none());
+    assert!(db.changes_since(cursor).unwrap().0.is_empty());
+    app.update(|win, cx| view.update(cx, |v, cx| {
+        for n in 0..4 {
+            let id = db.create_list(&format!("More {n}")).unwrap().id;
+            v.select_view(View::List(id), win, cx);
+        }
+        v.select_view(View::List(a), win, cx);
+    }));
+    app.simulate_resize(size(px(640.), px(650.)));
+    app.run_until_parked();
+    assert_eq!(app.debug_bounds(name).unwrap().size.width, px(50.));
+    assert!(app.debug_bounds("tab-overflow-count").is_some());
+    click(app, "project-tabs-more");
+    assert!(app.debug_bounds("project-switcher").is_some());
+    assert_eq!(db.lists().unwrap().len(), 6);
+}
+
+#[gpui::test]
+fn project_tabs_late_filter_survives_unrelated_pin_changes_and_locale_switch(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let filter = fern_core::SmartFilter { name: "Long saved filter name".into(), ..Default::default() };
+    let route = Route::Filter(filter.id);
+    db.set_setting("project_tabs:smart:v1", &format!("inbox\n{}\ntoday", route.slug())).unwrap();
+    let (view, app) = cx.add_window_view(|win, cx| TodoView::new(db.clone(), win, cx));
+    app.simulate_resize(size(px(1280.), px(720.)));
+    app.run_until_parked();
+    app.update(|_, cx| view.update(cx, |v, cx| {
+        assert_eq!(v.projects.smart, [Route::Inbox, Route::Today]);
+        v.change_smart_pin(Route::Today, Some(-1), cx);
+        assert_eq!(Route::load_pins(&db), [Route::Today, route, Route::Inbox]);
+        v.change_smart_pin(Route::Week, None, cx);
+        v.change_smart_pin(Route::Week, Some(-2), cx);
+        assert_eq!(Route::load_pins(&db), [Route::Week, route, Route::Today, Route::Inbox]);
+        v.change_smart_pin(Route::Week, None, cx);
+        db.save_filter(&filter).unwrap();
+        v.reload(cx);
+        assert_eq!(v.projects.smart, [Route::Today, route, Route::Inbox]);
+        v.toggle_lists(cx);
+    }));
+    app.run_until_parked();
+    click(app, &format!("tab-{}", route.slug()));
+    for locale in [i18n::Locale::Ru, i18n::Locale::De, i18n::Locale::En] {
+        app.update(|_, cx| cx.set_global(i18n::CurrentLocale(locale)));
+        for width in [640., 740., 1130.] {
+            app.simulate_resize(size(px(width), px(680.)));
+            app.run_until_parked();
+            let bar = app.debug_bounds("project-tabs").unwrap();
+            let selected = app.debug_bounds(format!("tab-{}", route.slug()).leak()).unwrap();
+            assert!(selected.left() >= bar.left() && selected.right() <= bar.right());
+            assert!(bar.right() <= app.debug_bounds("project-tabs-add").unwrap().left());
+        }
+        click(app, "project-tabs-add");
+        let q = app.update(|_, cx| i18n::t(cx).next_7_days_short.to_owned());
+        app.simulate_input(&q);
+        app.run_until_parked();
+        app.update(|_, cx| assert_eq!(view.read(cx).projects.selected_route(), Some(Route::Week)));
+        app.simulate_keystrokes("escape");
+        app.run_until_parked();
+    }
+}

@@ -1080,6 +1080,8 @@ pub const ZH_TW: Strings = Strings {
     project_tabs_right: "向右移動分頁",
     project_tabs_dismissed: "已關閉分頁",
     project_tabs_smart: "檢視",
+    project_tabs_keep_short: "保留",
+    project_tabs_more: "另有 {n} 個",
     project_tabs_keep: "保留分頁",
     project_tabs_preview: "預覽 · 按兩下以保留",
     project_tabs_draft: "未送出的草稿",

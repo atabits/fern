@@ -31,6 +31,7 @@ enum Group {
     Closed,
     Other,
     Smart,
+    Filter,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,18 +65,23 @@ struct Position {
     list: Option<gpui::ListOffset>,
 }
 
+type RevealKey = (Route, usize, usize, i32, usize, bool);
+
 pub(super) struct ProjectNav {
     saved: ProjectTabs,
     pins: Vec<Id>,
     tabs: Vec<Id>,
     closed: Vec<Id>,
     smart: Vec<Route>,
+    saved_smart: Vec<Route>,
+    section: Option<Route>,
     preview_next: Option<Id>,
     notice: Option<(Notice, gpui::Task<()>)>,
     strip_scroll: gpui::ScrollHandle,
     fixed_width: std::cell::Cell<Pixels>,
+    overflow_extra: std::cell::Cell<Pixels>,
     // Only reveal the active tab after a switch, resize or reorder, never on each frame.
-    reveal: std::cell::Cell<Option<(Route, usize, usize, i32)>>,
+    reveal: std::cell::Cell<Option<RevealKey>>,
     paths: HashMap<Id, String>,
     labels: HashMap<Id, String>,
     input: Entity<TextInput>,
@@ -134,11 +140,14 @@ impl TodoView {
             pins: Vec::new(),
             tabs: Vec::new(),
             closed: Vec::new(),
-            smart: Route::load_pins(store),
+            smart: Vec::new(),
+            saved_smart: Route::load_pins(store),
+            section: None,
             preview_next: None,
             notice: None,
             strip_scroll: gpui::ScrollHandle::new(),
             fixed_width: std::cell::Cell::new(px(0.)),
+            overflow_extra: std::cell::Cell::new(px(0.)),
             reveal: std::cell::Cell::new(None),
             paths: HashMap::new(),
             labels: HashMap::new(),
@@ -263,6 +272,7 @@ impl TodoView {
     }
 
     pub(super) fn refresh_project_shortcuts(&mut self, cx: &App) {
+        self.refresh_section();
         let selected = self.projects.selected_route();
         let nav = &mut self.projects;
         nav.pins = nav.saved.visible(&self.lists, &self.archived_list_ids).0;
@@ -341,17 +351,37 @@ impl TodoView {
             Entry { route: Route::Project(option.id), label: option.path.clone(), group, heading }
         }).collect();
         let strings = i18n::t(cx);
-        let mut smart = if all_tabs { nav.smart.clone() } else { vec![Route::Inbox, Route::Today] };
+        let sections = if all_tabs {
+            nav.smart.iter().copied().chain(nav.section).collect::<Vec<_>>()
+        } else {
+            Route::SECTIONS.into_iter().chain(self.filters.iter().map(|(f, _)| Route::Filter(f.id))).collect()
+        };
         let needle = query.to_lowercase();
-        smart.retain(|route| route.name(strings).to_lowercase().contains(&needle));
-        let rows = smart.into_iter().enumerate().map(|(i, route)| Entry {
-            route, label: route.name(strings).to_owned(), group: Group::Smart, heading: query.is_empty() && i == 0,
-        }).collect::<Vec<_>>();
-        // Keep smart views discoverable even in a workspace with hundreds of projects.
-        // Enter on an empty + menu still opens the first project suggestion.
-        let first = if !all_tabs && query.is_empty() && !nav.entries.is_empty() { rows.len() } else { 0 };
+        let mut previous = None;
+        let mut rows = Vec::new();
+        for route in sections {
+            let label = route.name(strings, &self.filters);
+            if !(label.to_lowercase().contains(&needle)
+                || route == Route::Week && strings.next_7_days.to_lowercase().contains(&needle))
+            {
+                continue;
+            }
+            let group = if !all_tabs && matches!(route, Route::Filter(_)) { Group::Filter } else { Group::Smart };
+            let heading = query.is_empty() && previous != Some(group);
+            previous = Some(group);
+            rows.push(Entry { route, label, group, heading });
+        }
+        // Keep the top of the picker visible even with many saved filters.
+        let first = if !all_tabs && query.is_empty() && !nav.entries.is_empty() && rows.len() <= 7 {
+            rows.len()
+        } else {
+            0
+        };
         nav.entries.splice(0..0, rows);
-        nav.selected = nav.entries.iter().position(|item| Some(item.route) == selected).unwrap_or(first);
+        let selected = selected.or_else(|| (all_tabs && query.is_empty()).then(|| Route::current(&self.view)));
+        nav.selected = nav.entries.iter().position(|item| Some(item.route) == selected)
+            .or_else(|| nav.entries.iter().position(|e| !needle.is_empty() && e.label.to_lowercase() == needle))
+            .unwrap_or(first);
         nav.scroll.reset(nav.entries.len());
         if !nav.entries.is_empty() {
             nav.scroll.scroll_to_reveal_item(nav.selected);
@@ -455,7 +485,9 @@ impl TodoView {
         if self.view == View::List(id) {
             let row = &self.projects.tabs;
             let next = row.get(slot + 1).or_else(|| slot.checked_sub(1).and_then(|prev| row.get(prev)));
-            self.select_view(next.copied().map_or(View::Inbox, View::List), window, cx);
+            let target = next.copied().map(View::List)
+                .or_else(|| self.projects.section.and_then(Route::view)).unwrap_or(View::Inbox);
+            self.select_view(target, window, cx);
         }
         self.refresh_project_shortcuts(cx);
         self.tab_notice(Notice::Closed(id), cx);
@@ -525,8 +557,8 @@ impl TodoView {
         if key == "f10" && mods.shift {
             match current {
                 Route::Project(id) => self.show_project_menu(Menu::Actions(id), window, cx),
-                Route::Inbox | Route::Today => self.show_project_menu(Menu::Smart(current), window, cx),
                 Route::Current => return,
+                _ => self.show_project_menu(Menu::Smart(current), window, cx),
             }
         } else if matches!(key, "left" | "right") && mods.alt {
             let direction = if key == "left" { -1 } else { 1 };
@@ -650,13 +682,23 @@ impl TodoView {
             let Some(project) = self.lists.iter().find(|l| l.id == id) else { return div().into_any_element() };
             (id.to_string(), self.project_ring(project, 16., cx).into_any_element(), project.open_count.to_string())
         } else {
-            let count = if route == Route::Today { self.counts.today } else { self.counts.inbox };
-            (route.slug().to_owned(), Icon::new(route.icon()).size(IconSize::Small).color(Color::Icon).into_any_element(), count.to_string())
+            let count = match route {
+                Route::Inbox => self.counts.inbox,
+                Route::Today => self.counts.today,
+                Route::All => self.counts.all,
+                Route::Tomorrow => self.counts.tomorrow,
+                Route::Week => self.counts.next_7_days,
+                Route::Filter(id) => self.filters.iter().find(|(f, _)| f.id == id).map_or(0, |(_, n)| *n),
+                _ => return div().into_any_element(),
+            };
+            (route.slug(), Icon::new(route.icon()).size(IconSize::Small).color(Color::Icon).into_any_element(), count.to_string())
         };
         let choice = format!("project-choice-{id}");
         let pin = format!("project-pin-{id}");
         let current = Route::current(&self.view) == route;
+        let drafted = route.view().is_some_and(|v| self.has_tab_draft(&v, cx));
         let strings = i18n::t(cx);
+        let hint = if drafted { format!("{} · {}", entry.label, strings.project_tabs_draft) } else { entry.label.clone() };
         let pinned = self.route_pinned(route);
         let label = if pinned { strings.unpin } else { strings.pin };
         let theme = cx.theme().clone();
@@ -666,6 +708,7 @@ impl TodoView {
             Group::Closed => strings.project_tabs_closed,
             Group::Other => strings.open_project,
             Group::Smart => strings.project_tabs_smart,
+            Group::Filter => strings.filters,
         };
         v_flex()
             .w_full()
@@ -684,9 +727,9 @@ impl TodoView {
                         h_flex()
                             .id(SharedString::from(choice.clone()))
                             .debug_selector(move || choice)
-                            .role(gpui::Role::Button).aria_label(entry.label.clone()).aria_selected(current)
+                            .role(gpui::Role::Button).aria_label(hint.clone()).aria_selected(current)
                             .flex_1().min_w_0().h_full().pl_2().gap_2().cursor_pointer()
-                            .tooltip(Tooltip::text(entry.label.clone()))
+                            .tooltip(Tooltip::text(hint))
                             .on_click(cx.listener(move |this, _, window, cx| this.open_from_switcher(route, window, cx)))
                             .child(div().flex_none().child(marker))
                             .child(
@@ -696,6 +739,9 @@ impl TodoView {
                                         .truncate(),
                                 ),
                             )
+                            .when(drafted, |el| el.child(
+                                Icon::new(IconName::Pencil).size(IconSize::XSmall).color(Color::Accent),
+                            ))
                             .when(current, |el| el.child(
                                 Icon::new(IconName::Check).size(IconSize::XSmall).color(Color::Accent),
                             ))

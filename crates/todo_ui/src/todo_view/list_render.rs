@@ -1528,7 +1528,8 @@ impl TodoView {
         let strings = i18n::t(cx);
         let browser = self.uses_tab_bar();
         let layout_button = browser && self.view != View::Trash && !closed_header;
-        let compact = width < 564.;
+        // In narrow windows keep the active title and the hidden tab count readable.
+        let compact = width < 640.;
         let colors = theme.colors();
         let band = if theme.is_dark() {
             colors.background.blend(gpui::black().opacity(0.28))

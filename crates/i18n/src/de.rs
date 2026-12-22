@@ -1080,6 +1080,8 @@ pub const DE: Strings = Strings {
     project_tabs_right: "Tab nach rechts",
     project_tabs_dismissed: "Tab geschlossen",
     project_tabs_smart: "Ansichten",
+    project_tabs_keep_short: "Behalten",
+    project_tabs_more: "{n} weitere",
     project_tabs_keep: "Tab behalten",
     project_tabs_preview: "Vorschau · zum Behalten doppelklicken",
     project_tabs_draft: "Nicht gesendeter Entwurf",

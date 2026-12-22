@@ -1080,6 +1080,8 @@ pub static EN: Strings = Strings {
     project_tabs_right: "Move tab right",
     project_tabs_dismissed: "Tab closed",
     project_tabs_smart: "Views",
+    project_tabs_keep_short: "Keep",
+    project_tabs_more: "{n} more",
     project_tabs_keep: "Keep tab",
     project_tabs_preview: "Preview · double-click to keep",
     project_tabs_draft: "Unsent draft",

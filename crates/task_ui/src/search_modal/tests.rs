@@ -446,6 +446,7 @@ fn project_tabs_empty_search_shows_shortcuts_without_overriding_typed_results(cx
     let store = Rc::new(Store::open_in_memory().unwrap());
     let pinned = store.create_list("Studio").unwrap().id;
     let recent = store.create_list("Home").unwrap().id;
+    store.set_list_parent(pinned, Some(recent)).unwrap();
     let task = store.add_task("Arrange meeting").unwrap();
     let mut tabs = crate::project_tabs::ProjectTabs::load(&store).unwrap();
     tabs.toggle_pin(&store, pinned).unwrap();
@@ -465,6 +466,7 @@ fn project_tabs_empty_search_shows_shortcuts_without_overriding_typed_results(cx
     });
     cx.update(|_, cx| modal.update(cx, |m, cx| {
         assert_eq!(m.lists.iter().map(|l| l.id).collect::<Vec<_>>(), [pinned, recent]);
+        assert_eq!(m.lists[0].name, "Home / Studio");
         assert_eq!(m.results_rows[0], SearchRow::Heading(SearchGroup::PinnedProjects));
         assert_eq!(m.results_rows[2], SearchRow::Heading(SearchGroup::RecentProjects));
         m.set_filter(Filter::Tasks, cx);

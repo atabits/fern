@@ -264,8 +264,17 @@ impl SearchModal {
         let Ok(tabs) = crate::project_tabs::ProjectTabs::load(&self.store) else { return };
         let (pins, recent) = tabs.visible(&self.all_lists, &self.archived_list_ids);
         self.pinned_count = pins.len();
-        let by_id: std::collections::HashMap<_, _> = self.all_lists.iter().map(|l| (l.id, l)).collect();
-        self.lists = pins.into_iter().chain(recent).filter_map(|id| by_id.get(&id).copied().cloned()).collect();
+        if pins.is_empty() && recent.is_empty() {
+            return;
+        }
+        let tree = fern_core::ListTree::build(&self.all_lists);
+        self.lists = pins.into_iter().chain(recent).filter_map(|id| {
+            // Use the full path in this result copy so identical subproject names
+            // can be distinguished before pressing Enter.
+            let mut result = tree.get(id)?.clone();
+            result.name = tree.path_label(id, " / ");
+            Some(result)
+        }).collect();
     }
 
     fn retry_read(&mut self, cx: &mut Context<Self>) {
@@ -1150,7 +1159,7 @@ impl SearchModal {
                     .height(px(30.))
                     .toggle_state(is_selected)
                     .start_slot(start)
-                    .child(div().text_size(px(13.)).line_height(px(17.)).child(self.highlighted(&l.name, query, cx)))
+                    .child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).child(self.highlighted(&l.name, query, cx)))
                     .when(l.archived, |item| {
                         item.end_slot(Label::new(strings.habit_archived).size(LabelSize::XSmall).color(Color::Muted))
                     })

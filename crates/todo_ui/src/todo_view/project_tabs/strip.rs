@@ -5,6 +5,7 @@ use super::*;
 const PIN: f32 = 50.;
 const MIN_TAB: f32 = 108.;
 const MAX_TAB: f32 = 158.;
+const COMPACT_TAB: f32 = 146.;
 const CONTROLS: f32 = 68.;
 
 #[derive(Clone)]
@@ -175,7 +176,7 @@ impl TodoView {
                 Icon::new(route.icon()).size(IconSize::Small).color(if selected { Color::Accent } else { Color::Icon })))
             .when(!pinned, |el| el.child(div().min_w_0().flex_shrink(1.)
                 .child(Label::new(title).weight(FontWeight::SEMIBOLD)
-                    .when(width < 134., |label| label.size(LabelSize::Small)).truncate())))
+                    .when(width < COMPACT_TAB, |label| label.size(LabelSize::Small)).truncate())))
             .when(draft, |el| el.child(draft_marker()))
             .when(self.projects.menu == Some(menu), |el| el.child(PopoverAttachment::new(Placement::BelowLeft,
                 div().pt(px(14.)).child(self.render_project_commands(menu, cx)))))
@@ -257,9 +258,15 @@ impl TodoView {
             tab = tab.justify_center().child(badge)
                 .when(drafted, |el| el.child(draft_marker()));
         } else {
-            let compact = width < 146.;
-            tab = tab.pl(px(if compact { 11. } else { 16. }))
-                .pr(px(if compact { 7. } else { 9. })).gap(px(if compact { 5. } else { 7. }))
+            let compact = width < COMPACT_TAB;
+            let (leading, trailing, gap) = if width < MIN_TAB {
+                (9., 6., 3.)
+            } else if compact {
+                (13., 8., 5.)
+            } else {
+                (16., 9., 7.)
+            };
+            tab = tab.pl(px(leading)).pr(px(trailing)).gap(px(gap))
                 .when(drafted || preview, |el| el.child(div().flex_none()
                     .debug_selector(move || format!("tab-status-{id}"))
                     .child(Icon::new(if drafted { IconName::Pencil } else { IconName::Eye })

@@ -180,13 +180,17 @@ impl TodoView {
         let mut pins = self.projects.saved_smart.clone();
         if let Some(ix) = pins.iter().position(|item| *item == route) {
             if let Some(delta) = shift {
-                let visible = &self.projects.smart;
-                let Some(to) = visible.iter().position(|r| *r == route)
-                    .and_then(|from| from.checked_add_signed(delta))
-                    .and_then(|dest| visible.get(dest))
-                    .and_then(|other| pins.iter().position(|r| r == other))
-                else { return };
-                pins.swap(ix, to);
+                // Match project dragging: insert at the destination, keeping the
+                // other visible pins in order and unsynced filters in their slots.
+                let mut row = self.projects.smart.clone();
+                let Some(from) = row.iter().position(|r| *r == route) else { return };
+                let Some(to) = from.checked_add_signed(delta).filter(|&i| i < row.len()) else { return };
+                row.remove(from);
+                row.insert(to, route);
+                let slots = pins.iter_mut().filter(|r| r.available(&self.filters));
+                for (slot, item) in slots.zip(row) {
+                    *slot = item;
+                }
             } else {
                 pins.remove(ix);
             }

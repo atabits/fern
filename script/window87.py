@@ -206,6 +206,9 @@ with log.open('w') as stream:
         click(320, 70)
         xdo('type', '--delay', '45', 'Review launch plan')
         time.sleep(0.45)
+        click(610, 4)
+        assert snapshot() == (initial_tasks, initial_tabs), 'caption click submitted a temporary editor'
+        print('Verified that a window caption click keeps an unfinished Kanban task')
         click(454)
         capture('draft-indicator')
         click(310)

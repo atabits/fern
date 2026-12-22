@@ -782,6 +782,9 @@ mod tests {
     fn project_tabs_restart_checks_drafts_before_caching_or_staging(cx: &mut gpui::TestAppContext) {
         use crate::app_view::AppView;
         let store = Rc::new(Store::open_in_memory().unwrap());
+        store.set_setting("kanban:inbox", "1").unwrap();
+        store.set_setting("kanban_workflow:inbox", "1").unwrap();
+        store.set_setting("kanban:quick_add", "0").unwrap();
         cx.update(|cx| {
             theme::init(cx);
             assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
@@ -806,6 +809,7 @@ mod tests {
             app.update(cx, |view, cx| view.quick_add(win, cx));
         });
         cx.run_until_parked();
+        assert!(cx.debug_bounds("kanban-column-0").is_some());
         cx.simulate_input("Check update later");
         cx.run_until_parked();
         for cancel in [true, false] {

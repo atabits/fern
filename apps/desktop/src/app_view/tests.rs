@@ -1501,6 +1501,9 @@ fn project_tabs_exit_prompt_click_never_commits_a_temporary_column(cx: &mut gpui
     cx.run_until_parked();
     cx.simulate_input("Only after submit");
     cx.run_until_parked();
+    cx.simulate_click(gpui::point(px(210.), px(4.)), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(store.tasks().unwrap().is_empty(), "window controls cannot submit a task");
     let (tx, rx) = futures::channel::mpsc::unbounded();
     cx.update(|window, cx| crate::tray::connect(rx, window.window_handle().downcast().unwrap(), store.clone(), cx));
     tx.unbounded_send(crate::tray::TrayAction::Quit).unwrap();

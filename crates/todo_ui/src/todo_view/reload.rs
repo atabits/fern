@@ -410,7 +410,7 @@ impl TodoView {
             self.list_entry_ctx.clear();
             self.list_rows = Rc::new(Vec::new());
             self.synced_list_key = None;
-            let selected = self.default_task_for_view(cx);
+            let selected = self.previous_project_selection().or_else(|| self.default_task_for_view(cx));
             self.selected = selected.as_ref().map(|t| t.id);
             self.detail.update(cx, |detail, cx| {
                 detail.set_lists(lists);

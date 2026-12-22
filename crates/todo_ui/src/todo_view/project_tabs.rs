@@ -1,5 +1,8 @@
-//! A compact project switcher in the existing title row. Only the IDs of shortcuts
-//! live in settings. Scroll positions and unsubmitted column drafts are window-local.
+//! One local tab per project. Navigation uses the existing view lifecycle. The strip
+//! sits outside the animated pane and keeps its width when opening task details.
+mod menu;
+mod strip;
+
 use super::*;
 use task_ui::project_picker::{active_project_options, filter_project_options};
 use task_ui::project_tabs::ProjectTabs;
@@ -10,9 +13,23 @@ const HEADING: f32 = 24.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Group {
-    Pinned,
-    Recent,
+    Open,
+    Closed,
     Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Open,
+    Tabs,
+    Actions(Id),
+    Layout,
+}
+
+impl Menu {
+    fn searchable(self) -> bool {
+        matches!(self, Self::Open | Self::Tabs)
+    }
 }
 
 struct Entry {
@@ -24,6 +41,7 @@ struct Entry {
 
 struct Position {
     id: Id,
+    selected: Option<Id>,
     board: gpui::ScrollHandle,
     columns: HashMap<String, gpui::ScrollHandle>,
     list: Option<gpui::ListOffset>,
@@ -32,10 +50,16 @@ struct Position {
 pub(super) struct ProjectNav {
     saved: ProjectTabs,
     pins: Vec<Id>,
-    recent: Vec<Id>,
+    tabs: Vec<Id>,
+    closed: Vec<Id>,
+    notice: Option<(Option<Id>, gpui::Task<()>)>,
+    strip_scroll: gpui::ScrollHandle,
+    // Only reveal the active tab after a switch, resize or reorder, never on each frame.
+    reveal: std::cell::Cell<Option<(Id, usize, usize, i32)>>,
     paths: HashMap<Id, String>,
     input: Entity<TextInput>,
-    open: bool,
+    menu: Option<Menu>,
+    menu_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     tab_focus: FocusHandle,
     entries: Vec<Entry>,
@@ -54,7 +78,7 @@ impl ProjectNav {
     }
 
     pub(super) fn reset(&mut self) {
-        self.open = false;
+        self.menu = None;
         self.return_focus = None;
         self.entries.clear();
         self.save_failed = false;
@@ -66,13 +90,13 @@ impl TodoView {
         let strings = i18n::t(cx);
         let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.find_project, cx));
         cx.subscribe(&input, |this, _, _: &Changed, cx| {
-            if this.projects.open {
+            if this.projects.menu.is_some_and(Menu::searchable) {
                 this.rebuild_project_menu(None, cx);
                 cx.notify();
             }
         }).detach();
         cx.subscribe_in(&input, window, |this, _, _: &Submitted, window, cx| {
-            if this.projects.open && let Some(id) = this.projects.selected_id() {
+            if this.projects.menu.is_some_and(Menu::searchable) && let Some(id) = this.projects.selected_id() {
                 this.open_project_tab(id, window, cx);
             }
         }).detach();
@@ -82,10 +106,15 @@ impl TodoView {
         ProjectNav {
             saved: ProjectTabs::load(store).unwrap_or_default(),
             pins: Vec::new(),
-            recent: Vec::new(),
+            tabs: Vec::new(),
+            closed: Vec::new(),
+            notice: None,
+            strip_scroll: gpui::ScrollHandle::new(),
+            reveal: std::cell::Cell::new(None),
             paths: HashMap::new(),
             input,
-            open: false,
+            menu: None,
+            menu_focus: cx.focus_handle(),
             return_focus: None,
             tab_focus: cx.focus_handle().tab_stop(true),
             entries: Vec::new(),
@@ -99,15 +128,11 @@ impl TodoView {
     }
 
     pub(super) fn project_input_focused(&self, window: &Window, cx: &App) -> bool {
-        self.projects.open && self.projects.input.focus_handle(cx).is_focused(window)
+        self.projects.menu.is_some_and(Menu::searchable) && self.projects.input.focus_handle(cx).is_focused(window)
     }
 
     pub(super) fn project_locale_changed(&self, strings: &Strings, cx: &mut Context<Self>) {
         self.projects.input.update(cx, |input, cx| input.set_placeholder(strings.find_project, cx));
-    }
-
-    pub(super) fn has_project_tabs(&self) -> bool {
-        matches!(self.view, View::List(_)) && !self.projects.pins.is_empty()
     }
 
     pub(super) fn stash_project_drafts(&mut self, cx: &App) {
@@ -155,15 +180,27 @@ impl TodoView {
         }
         self.stash_project_drafts(cx);
         let list = (!self.uses_board_layout()).then(|| self.list_state.logical_scroll_top());
+        let selected = self.selected.filter(|_| !self.is_multi_selecting());
         let positions = &mut self.projects.positions;
         positions.retain(|p| p.id != id);
         positions.insert(0, Position {
             id,
+            selected,
             board: std::mem::take(&mut self.kanban.scroll),
             columns: std::mem::take(&mut self.kanban.col_scrolls),
             list,
         });
         positions.truncate(POSITION_HISTORY);
+    }
+
+    pub(super) fn previous_project_selection(&self) -> Option<Task> {
+        let View::List(id) = self.view else { return None };
+        // Never reopen a modal on navigation or restore a stale task from another project.
+        if self.uses_popup_details() || self.is_list_archived(id) {
+            return None;
+        }
+        let task_id = self.projects.positions.iter().find(|p| p.id == id)?.selected?;
+        self.tasks.iter().find(|task| task.id == task_id && task.list_id == Some(id)).cloned()
     }
 
     // Called after the destination's own layout, columns and input targets are loaded.
@@ -196,15 +233,23 @@ impl TodoView {
     pub(super) fn refresh_project_shortcuts(&mut self, cx: &App) {
         let selected = self.projects.selected_id();
         let nav = &mut self.projects;
-        (nav.pins, nav.recent) = nav.saved.visible(&self.lists, &self.archived_list_ids);
+        nav.pins = nav.saved.visible(&self.lists, &self.archived_list_ids).0;
+        (nav.tabs, nav.closed) = nav.saved.strip(&self.lists, &self.archived_list_ids);
         nav.paths.clear();
         if let View::List(current) = self.view {
             let tree = fern_core::ListTree::build(&self.lists);
-            for &id in nav.pins.iter().chain(std::iter::once(&current)) {
+            if !nav.tabs.contains(&current) && self.lists.iter().any(|l| l.id == current) {
+                // Display the live destination even during a load retry or storage failure.
+                nav.tabs.push(current);
+            }
+            for &id in &nav.tabs {
                 nav.paths.insert(id, tree.path_label(id, " / "));
             }
         }
-        if nav.open {
+        if matches!(nav.menu, Some(Menu::Actions(id)) if !nav.tabs.contains(&id)) {
+            nav.reset();
+        }
+        if nav.menu.is_some_and(Menu::searchable) {
             self.rebuild_project_menu(selected, cx);
         }
     }
@@ -226,20 +271,19 @@ impl TodoView {
         let nav = &mut self.projects;
         let options = active_project_options(&self.lists, None);
         let query = nav.input.read(cx).text().trim();
-        let filtered = filter_project_options(&options, query);
-        let shortcuts: HashMap<_, _> = nav.pins.iter().enumerate()
-            .map(|(rank, id)| (*id, (0, rank)))
-            .chain(nav.recent.iter().enumerate().map(|(rank, id)| (*id, (1, rank))))
+        let all_tabs = nav.menu == Some(Menu::Tabs);
+        let mut filtered = filter_project_options(&options, query);
+        let order: HashMap<_, _> = nav.tabs.iter().enumerate()
+            .map(|(rank, id)| (*id, (if all_tabs { 0 } else { 2 }, rank, Group::Open)))
+            .chain(nav.closed.iter().enumerate().map(|(rank, id)| (*id, (if all_tabs { 1 } else { 0 }, rank, Group::Closed))))
             .collect();
-        let mut sorted = filtered;
-        sorted.sort_by_key(|entry| shortcuts.get(&entry.id).copied().unwrap_or((2, 0)));
+        if all_tabs {
+            filtered.retain(|item| order.contains_key(&item.id));
+        }
+        filtered.sort_by_key(|item| order.get(&item.id).map_or((1, 0), |&(group, rank, _)| (group, rank)));
         let mut previous = None;
-        nav.entries = sorted.into_iter().map(|option| {
-            let group = match shortcuts.get(&option.id) {
-                Some((0, _)) => Group::Pinned,
-                Some(_) => Group::Recent,
-                None => Group::Other,
-            };
+        nav.entries = filtered.into_iter().map(|option| {
+            let group = order.get(&option.id).map_or(Group::Other, |item| item.2);
             let heading = query.is_empty() && previous != Some(group);
             previous = Some(group);
             Entry { id: option.id, label: option.path.clone(), group, heading }
@@ -251,24 +295,32 @@ impl TodoView {
         }
     }
 
-    fn show_project_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.projects.open {
+    fn show_project_menu(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        if self.projects.menu == Some(menu) {
             self.close_project_menu(window, cx);
             return;
         }
-        self.projects.return_focus = window.focused(cx);
-        self.projects.open = true;
-        self.projects.input.update(cx, |input, cx| input.set_text("", cx));
-        self.rebuild_project_menu(None, cx);
-        window.focus(&self.projects.input.focus_handle(cx), cx);
+        if self.projects.menu.is_none() {
+            self.projects.return_focus = window.focused(cx);
+        }
+        self.projects.menu = Some(menu);
+        self.projects.selected = 0;
+        self.projects.save_failed = false;
+        if menu.searchable() {
+            self.projects.input.update(cx, |input, cx| input.set_text("", cx));
+            self.rebuild_project_menu(None, cx);
+            window.focus(&self.projects.input.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.projects.menu_focus, cx);
+        }
         cx.notify();
     }
 
     pub(super) fn close_project_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.projects.open {
+        if self.projects.menu.is_none() {
             return false;
         }
-        if self.project_input_focused(window, cx) {
+        if self.project_input_focused(window, cx) || self.projects.menu_focus.is_focused(window) {
             window.focus(self.projects.return_focus.as_ref().unwrap_or(&self.list_focus), cx);
         }
         self.projects.reset();
@@ -279,7 +331,10 @@ impl TodoView {
     fn open_project_tab(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         self.close_project_menu(window, cx);
         if !self.is_list_archived(id) && self.lists.iter().any(|list| list.id == id) {
-            self.select_view(View::List(id), window, cx);
+            self.projects.notice = None;
+            if self.view != View::List(id) {
+                self.select_view(View::List(id), window, cx);
+            }
         }
     }
 
@@ -289,39 +344,109 @@ impl TodoView {
         }
         let nav = &mut self.projects;
         nav.save_failed = nav.saved.toggle_pin(&self.store, id).is_err();
-        window.focus(&nav.input.focus_handle(cx), cx);
-        if let Some(ix) = nav.entries.iter().position(|entry| entry.id == id) {
-            nav.selected = ix;
+        if nav.menu.is_some_and(Menu::searchable) {
+            window.focus(&nav.input.focus_handle(cx), cx);
+            if let Some(ix) = nav.entries.iter().position(|entry| entry.id == id) {
+                nav.selected = ix;
+            }
+        } else if nav.save_failed {
+            self.tab_notice(None, cx);
         }
+        self.projects.reveal.set(None);
         self.refresh_project_shortcuts(cx);
         cx.notify();
     }
 
-    /// Use one tab stop for the strip. Only a focused tab takes arrow keys, so ordinary
-    /// list and editor navigation (including modified shortcuts) keeps working.
-    fn project_tab_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers != gpui::Modifiers::default() {
+    fn move_project_tab(&mut self, id: Id, target: Id, cx: &mut Context<Self>) {
+        if self.projects.saved.move_to(&self.store, id, target, &self.projects.tabs).is_err() {
+            self.tab_notice(None, cx);
+        }
+        self.projects.reveal.set(None);
+        self.refresh_project_shortcuts(cx);
+        cx.notify();
+    }
+
+    fn close_project_tab(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_project_menu(window, cx);
+        let Some(slot) = self.projects.tabs.iter().position(|&item| item == id) else { return };
+        if self.projects.pins.contains(&id) || self.is_list_archived(id) {
             return;
         }
-        let View::List(current) = self.view else { return };
-        match event.keystroke.key.as_str() {
-            "left" | "right" => {
-                let pins = &self.projects.pins;
-                if pins.is_empty() {
-                    return;
-                }
-                let index = pins.iter().position(|&id| id == current);
-                let next = if event.keystroke.key == "left" {
-                    (index.unwrap_or(0) + pins.len() - 1) % pins.len()
-                } else {
-                    index.map_or(0, |ix| (ix + 1) % pins.len())
-                };
-                self.open_project_tab(pins[next], window, cx);
-                window.focus(&self.projects.tab_focus, cx);
+        match self.projects.saved.close(&self.store, id) {
+            Err(_) => {
+                self.tab_notice(None, cx);
+                return;
             }
-            "enter" | "space" | "down" => self.show_project_menu(window, cx),
-            "escape" => window.focus(&self.list_focus, cx),
-            _ => return,
+            Ok(false) => return,
+            Ok(true) => {}
+        }
+        if self.view == View::List(id) {
+            let row = &self.projects.tabs;
+            let next = row.get(slot + 1).or_else(|| slot.checked_sub(1).and_then(|prev| row.get(prev)));
+            self.select_view(next.copied().map_or(View::Inbox, View::List), window, cx);
+        }
+        self.refresh_project_shortcuts(cx);
+        self.tab_notice(Some(id), cx);
+    }
+
+    // A tab close is a navigation event. Never replace the task editor's own undo entry.
+    fn tab_notice(&mut self, id: Option<Id>, cx: &mut Context<Self>) {
+        let timer = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
+            this.update(cx, |this, cx| {
+                this.projects.notice = None;
+                cx.notify();
+            }).ok();
+        });
+        self.projects.notice = Some((id, timer));
+        cx.notify();
+    }
+
+    fn adjacent_project(&self, id: Id, direction: isize) -> Option<Id> {
+        let row = &self.projects.tabs;
+        let index = row.iter().position(|&item| item == id)?;
+        let next = *row.get(index.checked_add_signed(direction)?)?;
+        (self.projects.pins.contains(&id) == self.projects.pins.contains(&next)).then_some(next)
+    }
+
+    /// One tab stop for the row. Editors and ordinary list navigation keep their own keys.
+    fn project_tab_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let View::List(current) = self.view else { return };
+        let mods = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        if key == "f10" && mods.shift {
+            self.show_project_menu(Menu::Actions(current), window, cx);
+        } else if matches!(key, "left" | "right") && mods.alt {
+            if let Some(target) = self.adjacent_project(current, if key == "left" { -1 } else { 1 }) {
+                self.move_project_tab(current, target, cx);
+            }
+        } else if mods == gpui::Modifiers::default() {
+            match key {
+                "left" | "right" | "home" | "end" => {
+                    let row = &self.projects.tabs;
+                    let Some(index) = row.iter().position(|&id| id == current) else { return };
+                    let next = match key {
+                        "left" => (index + row.len() - 1) % row.len(),
+                        "right" => (index + 1) % row.len(),
+                        "home" => 0,
+                        _ => row.len() - 1,
+                    };
+                    self.open_project_tab(row[next], window, cx);
+                    window.focus(&self.projects.tab_focus, cx);
+                }
+                "enter" | "space" => self.show_project_menu(Menu::Open, window, cx),
+                "down" => self.show_project_menu(Menu::Tabs, window, cx),
+                "delete" | "backspace" => {
+                    self.close_project_tab(current, window, cx);
+                    if matches!(self.view, View::List(_)) {
+                        window.focus(&self.projects.tab_focus, cx);
+                    }
+                }
+                "escape" => window.focus(&self.list_focus, cx),
+                _ => return,
+            }
+        } else {
+            return;
         }
         cx.stop_propagation();
     }
@@ -368,14 +493,14 @@ impl TodoView {
         let Some(project) = self.lists.iter().find(|l| l.id == id) else { return div().into_any_element() };
         let current = self.view == View::List(id);
         let strings = i18n::t(cx);
-        let pinned = entry.group == Group::Pinned;
+        let pinned = self.projects.pins.contains(&id);
         let label = if pinned { strings.unpin } else { strings.pin };
         let theme = cx.theme().clone();
         let colors = theme.colors();
         let group = match entry.group {
-            Group::Pinned => strings.group_pinned,
-            Group::Recent => strings.recent_projects,
-            Group::Other => strings.other_projects,
+            Group::Open => strings.project_tabs_active,
+            Group::Closed => strings.project_tabs_closed,
+            Group::Other => strings.open_project,
         };
         v_flex()
             .w_full()
@@ -436,12 +561,13 @@ impl TodoView {
         let strings = i18n::t(cx);
         let nav = &self.projects;
         let theme = cx.theme().clone();
+        let menu = nav.menu;
         let available = PopoverAttachment::available_size(window);
-        let width = available.width.min(px(336.));
+        let width = available.width.min(px(360.));
         let height = nav.entries.iter().map(|e| ROW + if e.heading { HEADING } else { 0. }).sum::<f32>();
         let height = px(height.clamp(48., 392.)).min((available.height - px(122.)).max(px(36.)));
         let pin_key = if cfg!(target_os = "macos") { "⌥↵" } else { "Alt+↵" };
-        let pin_label = if nav.entries.get(nav.selected).is_some_and(|e| e.group == Group::Pinned) {
+        let pin_label = if nav.entries.get(nav.selected).is_some_and(|e| nav.pins.contains(&e.id)) {
             strings.unpin
         } else {
             strings.pin
@@ -463,9 +589,11 @@ impl TodoView {
                     this.close_project_menu(window, cx);
                 }
             }))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|_, _, window, cx| {
-                cx.defer_in(window, |this, window, cx| {
-                    this.close_project_menu(window, cx);
+            .on_mouse_up_out(MouseButton::Left, cx.listener(move |_, _, window, cx| {
+                cx.defer_in(window, move |this, window, cx| {
+                    if this.projects.menu == menu {
+                        this.close_project_menu(window, cx);
+                    }
                 });
             }))
             // GPUI dispatches keymap actions before key-down listeners. Capture the
@@ -509,144 +637,7 @@ impl TodoView {
     }
 }
 
-// Keep pin order stable across switches. A temporary project uses the last visible
-// slot and never evicts a pin from settings, even when the pane is reduced to one slot.
-fn visible_tabs(pins: &[Id], current: Id, width: f32) -> (Vec<Id>, usize) {
-    let capacity = (((width - 38.) / 108.).floor() as usize).max(1);
-    let total = pins.len() + usize::from(!pins.contains(&current));
-    let mut ids: Vec<_> = pins.iter().take(capacity).copied().collect();
-    if !ids.contains(&current) {
-        ids.truncate(capacity - 1);
-        ids.push(current);
-    }
-    let hidden = total - ids.len();
-    (ids, hidden)
-}
-
 impl TodoView {
-    pub(super) fn render_project_tabs(
-        &self,
-        current: Id,
-        width: f32,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (ids, hidden) = visible_tabs(&self.projects.pins, current, width);
-        let compact = !self.projects.pins.is_empty();
-        let strings = i18n::t(cx);
-        let theme = cx.theme().clone();
-        let colors = theme.colors();
-        let mut strip = h_flex().relative().flex_1().min_w_0().max_w_full().gap(px(2.));
-        for id in ids {
-            let Some(project) = self.lists.iter().find(|l| l.id == id) else { continue };
-            let selected = id == current;
-            let full_name = self.projects.paths.get(&id).unwrap_or(&project.name).clone();
-            let hint = if selected {
-                format!("{full_name} · {}", strings.all_lists)
-            } else {
-                full_name
-            };
-            let tab = h_flex()
-                .id(SharedString::from(format!("project-tab-{id}")))
-                .debug_selector(move || format!("project-tab-{id}"))
-                .role(gpui::Role::Button).aria_label(hint.clone())
-                .aria_selected(selected)
-                .when(selected, |el| el
-                    .track_focus(&self.projects.tab_focus)
-                    .aria_expanded(self.projects.open)
-                    .focus_visible(|style| style.bg(colors.element_selected))
-                    .on_key_down(cx.listener(Self::project_tab_keys)))
-                .min_w_0().max_w_full().flex_shrink(1.).gap(px(6.))
-                .cursor_pointer()
-                .when(compact, |el| el
-                    .flex_1().max_w(px(124.)).h(px(36.)).px_2()
-                    .border_b_2().border_color(colors.accent.opacity(f32::from(selected)))
-                    .when(selected, |el| el.bg(colors.accent.opacity(0.065))))
-                .when(!compact, |el| el.rounded(px(5.)).py(px(3.)).pr_1())
-                .hover(|s| s.bg(colors.ghost_element_hover))
-                .when(!self.projects.open, |el| el.tooltip(Tooltip::text(hint)))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if selected {
-                        this.show_project_menu(window, cx);
-                    } else {
-                        this.open_project_tab(id, window, cx);
-                    }
-                }))
-                .child(div().flex_none().child(self.project_ring(project, if compact { 16. } else { 20. }, cx)))
-                .child(
-                    div().min_w_0().max_w_full().flex_shrink(1.)
-                        .when(!compact, |el| el.line_height(px(23.)).line_clamp(2).text_ellipsis()
-                            .text_size(px(20.)).font_weight(FontWeight::BOLD).child(project.name.clone()))
-                        .when(compact, |el| el.child(
-                            Label::new(project.name.clone())
-                                .when(selected, |label| label.weight(FontWeight::SEMIBOLD))
-                                .when(!selected, |label| label.color(Color::Muted))
-                                .truncate(),
-                        )),
-                )
-                .when(selected, |el| el.child(
-                    div().flex_none().child(Icon::new(IconName::ChevronDown)
-                        .size(IconSize::XSmall).color(if compact { Color::Accent } else { Color::Muted })),
-                ));
-            strip = strip.child(tab);
-        }
-        strip
-            .when(compact, |el| el.child(
-                h_flex().id("project-tabs-more")
-                    .debug_selector(|| "project-tabs-more".to_owned())
-                    .role(gpui::Role::Button).aria_label(strings.all_lists).aria_expanded(self.projects.open)
-                    .flex_none().min_w(px(28.)).h(px(28.)).px_1().justify_center()
-                    .rounded(px(5.)).cursor_pointer()
-                    .hover(|s| s.bg(colors.ghost_element_hover))
-                    .when(!self.projects.open, |el| el.tooltip(Tooltip::text(strings.all_lists)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| this.show_project_menu(window, cx)))
-                    .when(hidden == 0, |el| el.child(Icon::new(IconName::Ellipsis).color(Color::Muted)))
-                    .when(hidden > 0, |el| el.child(Label::new(format!("+{hidden}")).size(LabelSize::Small).color(Color::Muted))),
-            ))
-            .when(self.projects.open, |el| el.child(
-                PopoverAttachment::new(Placement::BelowLeft, div().pt(px(10.)).child(self.render_project_menu(window, cx))),
-            ))
-            .into_any_element()
-    }
-
-    /// Use the existing per-project layout and its normal selection/column lifecycle.
-    /// Timeline and other view options remain in the header's existing menu.
-    pub(super) fn project_layout_switch(&self, cx: &mut Context<Self>) -> AnyElement {
-        let strings = i18n::t(cx);
-        let theme = cx.theme().clone();
-        let colors = theme.colors();
-        let board = self.kanban.enabled;
-        let (icon, current, destination) = if board {
-            (IconName::Kanban, strings.layout_kanban, strings.layout_list)
-        } else {
-            (IconName::List, strings.layout_list, strings.layout_kanban)
-        };
-        let hint = format!("{current} → {destination}");
-        h_flex().id("project-layout-switch")
-            .debug_selector(|| "project-layout-switch".to_owned())
-            .role(gpui::Role::Button).aria_label(hint.clone()).tab_index(0)
-            .flex_none().max_w(px(128.)).h(px(28.)).px_2().gap_1().rounded(px(6.))
-            .border_1().border_color(gpui::transparent_black())
-            .focus_visible(|style| style.border_color(colors.accent))
-            .bg(colors.element_selected).cursor_pointer()
-            .hover(|s| s.bg(colors.element_hover))
-            .tooltip(Tooltip::text(hint))
-            .child(Icon::new(icon).size(IconSize::Small).color(Color::Accent))
-            .child(Label::new(current).size(LabelSize::Small).color(Color::Accent).truncate())
-            .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
-                if event.keystroke.modifiers == gpui::Modifiers::default()
-                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                {
-                    cx.stop_propagation();
-                    this.set_layout(!board, false, cx);
-                }
-            }))
-            .on_click(cx.listener(move |this, _, _, cx| this.set_layout(!board, false, cx)))
-            .into_any_element()
-    }
-
     /// Keep the switcher discoverable even if the user hides the sidebar in Inbox.
     pub(super) fn project_switch_button(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
@@ -655,10 +646,10 @@ impl TodoView {
             .child(
                 IconButton::new("project-switch-button", IconName::ListTree)
                     .aria_label(strings.all_lists)
-                    .when(!self.projects.open, |b| b.tip(strings.all_lists, ui::TipSide::Below))
-                    .on_click(cx.listener(|this, _, window, cx| this.show_project_menu(window, cx))),
+                    .when(self.projects.menu.is_none(), |b| b.tip(strings.all_lists, ui::TipSide::Below))
+                    .on_click(cx.listener(|this, _, window, cx| this.show_project_menu(Menu::Open, window, cx))),
             )
-            .when(self.projects.open, |el| el.child(
+            .when(self.projects.menu == Some(Menu::Open), |el| el.child(
                 PopoverAttachment::new(Placement::BelowLeft, self.render_project_menu(window, cx)),
             ))
             .into_any_element()
@@ -668,17 +659,6 @@ impl TodoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn project_tabs_overflow_keeps_current_visible_and_order_stable() {
-        let pins = [Id::new_v4(), Id::new_v4(), Id::new_v4(), Id::new_v4()];
-        let other = Id::new_v4();
-        assert_eq!(visible_tabs(&pins, pins[1], 600.), (pins.to_vec(), 0));
-        assert_eq!(visible_tabs(&pins, pins[3], 280.), (vec![pins[0], pins[3]], 2));
-        assert_eq!(visible_tabs(&pins, other, 280.), (vec![pins[0], other], 3));
-        assert_eq!(visible_tabs(&pins, other, 72.), (vec![other], 4));
-        assert_eq!(visible_tabs(&[], other, 72.), (vec![other], 0));
-    }
 
     #[gpui::test]
     fn project_tabs_keyboard_toggle_and_live_refresh(cx: &mut gpui::TestAppContext) {
@@ -755,5 +735,83 @@ mod tests {
             assert_eq!(view.read(cx).view, View::Inbox);
             assert_eq!(view.read(cx).projects.pins, [second, third]);
         });
+    }
+
+    #[gpui::test]
+    fn project_tabs_pointer_close_undo_reorder_and_pin(cx: &mut gpui::TestAppContext) {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let [a, b, c] = ["A", "B", "C"].map(|name| store.create_list(name).unwrap().id);
+        let (_, cursor) = store.changes_since(0).unwrap();
+        cx.update(|cx| {
+            theme::init(cx);
+            cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+            cx.set_reduce_motion(true);
+            crate::keymap::load_default(&assets::Assets, cx).unwrap();
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut v = TodoView::new(store.clone(), window, cx);
+            v.toggle_lists(cx);
+            for id in [a, b, c, b] {
+                v.select_view(View::List(id), window, cx);
+            }
+            v
+        });
+        cx.simulate_resize(gpui::size(px(1320.), px(800.)));
+        cx.run_until_parked();
+        let mods = gpui::Modifiers::default();
+        let click = |cx: &mut gpui::VisualTestContext, name: String| {
+            let pt = cx.debug_bounds(name.clone().leak()).unwrap_or_else(|| panic!("missing {name}")).center();
+            cx.simulate_click(pt, mods);
+            cx.run_until_parked();
+        };
+        let check = |cx: &mut gpui::VisualTestContext, current, expected: &[Id]| cx.update(|_, cx| {
+            let v = view.read(cx);
+            assert_eq!(v.view, current);
+            assert_eq!(v.projects.tabs, expected);
+        });
+        check(cx, View::List(b), &[a, b, c]);
+        click(cx, format!("project-close-{a}"));
+        check(cx, View::List(b), &[b, c]);
+        click(cx, "tab-undo".into());
+        check(cx, View::List(a), &[a, b, c]);
+        let from = cx.debug_bounds(format!("project-tab-{c}").leak()).unwrap().center();
+        let to = cx.debug_bounds(format!("project-tab-{a}").leak()).unwrap().center();
+        cx.simulate_mouse_move(from, None, mods);
+        cx.simulate_mouse_down(from, MouseButton::Left, mods);
+        cx.simulate_mouse_move(gpui::point(from.x - px(8.), from.y), Some(MouseButton::Left), mods);
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), mods);
+        cx.simulate_mouse_up(to, MouseButton::Left, mods);
+        cx.run_until_parked();
+        check(cx, View::List(a), &[c, a, b]);
+        let right_click = |cx: &mut gpui::VisualTestContext, id| {
+            let pt = cx.debug_bounds(format!("project-tab-{id}").leak()).unwrap().center();
+            cx.simulate_mouse_down(pt, MouseButton::Right, mods);
+            cx.simulate_mouse_up(pt, MouseButton::Right, mods);
+            cx.run_until_parked();
+        };
+        right_click(cx, b);
+        click(cx, "tab-pin".into());
+        check(cx, View::List(a), &[b, c, a]);
+        assert!(cx.debug_bounds(format!("project-close-{b}").leak()).is_none());
+        right_click(cx, b);
+        assert!(cx.debug_bounds("tab-close").is_none());
+        click(cx, "tab-pin".into());
+        check(cx, View::List(a), &[c, a, b]);
+        click(cx, format!("project-close-{a}"));
+        check(cx, View::List(b), &[c, b]);
+        let middle = cx.debug_bounds(format!("project-tab-{b}").leak()).unwrap().center();
+        cx.simulate_mouse_down(middle, MouseButton::Middle, mods);
+        cx.simulate_mouse_up(middle, MouseButton::Middle, mods);
+        cx.run_until_parked();
+        check(cx, View::List(c), &[c]);
+        click(cx, format!("project-close-{c}"));
+        check(cx, View::Inbox, &[]);
+        click(cx, "tab-undo".into());
+        check(cx, View::List(c), &[c]);
+        click(cx, "project-tabs-more".into());
+        click(cx, format!("project-choice-{a}"));
+        check(cx, View::List(a), &[c, a]);
+        assert_eq!(store.lists().unwrap().len(), 3);
+        assert!(store.changes_since(cursor).unwrap().0.is_empty());
     }
 }

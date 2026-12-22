@@ -988,10 +988,10 @@ impl Render for TodoView {
             (empty, None)
         };
 
-        let pane_width = view_width - if self.show_lists { lists_width } else { 0. }
-            - if detail_open { detail_width } else { 0. };
+        let header_width = view_width - if self.show_lists { lists_width } else { 0. };
+        let project_header = (matches!(self.view, View::List(_)) && self.loaded_view.as_ref() == Some(&self.view))
+            .then(|| self.render_task_header(header_width, kanban_only, closed_header, window, cx));
         let list = self.render_list_pane(
-            pane_width,
             board,
             kanban_view,
             kanban_only,
@@ -1126,35 +1126,38 @@ impl Render for TodoView {
                 if self.view == View::Summary {
                     return el.child(div().flex_1().min_w_0().h_full().child(self.summary.clone()));
                 }
-                let multi = self.is_multi_selecting();
-                // As in the original, the Timeline takes the whole width until a task is opened.
-                if (timeline_view || kanban_only) && (self.selected.is_none() || multi)
-                    && self.list_activity.is_none() && detail_t == 0.
-                {
-                    return el.child(list);
-                }
-                // View Options' Pop-up: in a narrow window an opened task shows over the list.
-                if popup_details {
-                    if multi || (self.selected.is_none() && self.list_activity.is_none()) {
+                let body = h_flex().relative().flex_1().min_h_0().w_full().items_start().map(|el| {
+                    let multi = self.is_multi_selecting();
+                    // As in the original, the Timeline takes the whole width until a task is opened.
+                    if (timeline_view || kanban_only) && (self.selected.is_none() || multi)
+                        && self.list_activity.is_none() && detail_t == 0.
+                    {
                         return el.child(list);
                     }
-                    return el.child(list).child(self.render_detail_popup(detail_width, &theme, window, cx));
-                }
-                el.child(list).child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .w(px(detail_width))
-                        .mr(px(-detail_width * (1. - detail_t)))
-                        .opacity(detail_t)
-                        .h_full()
-                        .map(|el| match self.list_activity.clone() {
-                            Some(entries) => el.child(self.render_list_activity(&entries, true, window, cx)),
-                            None if multi => el.child(self.render_batch_panel(strings, window, cx)),
-                            None => el.child(self.detail.clone()),
-                        })
-                        .child(self.resize_handle(Panel::Detail, cx)),
-                )
+                    // View Options' Pop-up: in a narrow window an opened task shows over the list.
+                    if popup_details {
+                        if multi || (self.selected.is_none() && self.list_activity.is_none()) {
+                            return el.child(list);
+                        }
+                        return el.child(list).child(self.render_detail_popup(detail_width, &theme, window, cx));
+                    }
+                    el.child(list).child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .w(px(detail_width))
+                            .mr(px(-detail_width * (1. - detail_t)))
+                            .opacity(detail_t)
+                            .h_full()
+                            .map(|el| match self.list_activity.clone() {
+                                Some(entries) => el.child(self.render_list_activity(&entries, true, window, cx)),
+                                None if multi => el.child(self.render_batch_panel(strings, window, cx)),
+                                None => el.child(self.detail.clone()),
+                            })
+                            .child(self.resize_handle(Panel::Detail, cx)),
+                    )
+                });
+                el.child(v_flex().flex_1().min_w_0().h_full().children(project_header).child(body))
             })
             .when(
                 !matches!(self.view, View::Summary)
@@ -1178,6 +1181,7 @@ impl Render for TodoView {
             .when_some(undo_text, |el, label| {
                 el.child(self.render_undo_toast(label, undo_visible, strings, &theme, cx))
             })
+            .children(self.render_tab_notice(cx))
             .children(self.render_context_menu(strings, cx))
             .children(self.render_habit_context_menu(strings, cx))
             .children(self.render_list_menu(strings, cx))

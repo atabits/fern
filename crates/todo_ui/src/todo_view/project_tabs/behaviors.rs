@@ -566,7 +566,10 @@ fn project_tabs_late_filter_survives_unrelated_pin_changes_and_locale_switch(cx:
         v.change_smart_pin(Route::Week, None, cx);
         v.change_smart_pin(Route::Week, Some(-2), cx);
         assert_eq!(Route::load_pins(&db), [Route::Week, route, Route::Today, Route::Inbox]);
+        v.change_smart_pin(Route::Week, Some(2), cx);
+        assert_eq!(Route::load_pins(&db), [Route::Today, route, Route::Inbox, Route::Week]);
         v.change_smart_pin(Route::Week, None, cx);
+        assert_eq!(Route::load_pins(&db), [Route::Today, route, Route::Inbox]);
         db.save_filter(&filter).unwrap();
         v.reload(cx);
         assert_eq!(v.projects.smart, [Route::Today, route, Route::Inbox]);

@@ -2,6 +2,7 @@
 """Build-only harness for the #87 review branch. Never used by CI or releases on main."""
 from pathlib import Path
 import hashlib
+import json
 import os
 import plistlib
 import shutil
@@ -145,7 +146,7 @@ def check_profile(exe, base):
     return env
 
 
-def launch(exe, base, env):
+def launch(exe, base, env, filename='Fern-87.png'):
     # Capture only this demo's own window on the isolated CI runner. Some hosted
     # macOS runners lack Metal or screen recording. Report that limitation separately.
     log = base / 'launch.log'
@@ -161,7 +162,7 @@ def launch(exe, base, env):
                 print(log.read_text(errors='replace')[-3500:])
                 print('::warning::macOS runner did not mount the demo window')
                 return
-            print('Native macOS preview window mounted')
+            print('Native macOS preview window mounted', filename)
             time.sleep(2)
             swift = '''
 import CoreGraphics
@@ -178,8 +179,8 @@ for item in windows where (item[kCGWindowOwnerPID as String] as? Int) == PID_VAL
             if wid.isdigit() and proc.poll() is None:
                 dest = Path('dist/preview-window')
                 dest.mkdir(parents=True, exist_ok=True)
-                run('screencapture', '-x', '-o', '-l', wid, dest / 'Fern-87.png', timeout=15)
-                print('Captured the demo app window')
+                run('screencapture', '-x', '-o', '-l', wid, dest / filename, timeout=15)
+                print('Captured the demo app window', filename)
             else:
                 print('::warning::The runner cannot expose the GPUI preview window')
         except (sp.CalledProcessError, sp.TimeoutExpired) as err:
@@ -192,6 +193,36 @@ for item in windows where (item[kCGWindowOwnerPID as String] as? Int) == PID_VAL
                 except sp.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+
+
+def capture_all_tasks(exe, base, env):
+    # Exercise the same shell with an open sidebar, one smart pin and four projects.
+    # This CI-only profile is restored before checking the mounted DMG.
+    profile = Path.home() / 'Library/Application Support' / APP / 'tasks.db'
+    assert profile.is_file() and APP == 'Fern Tabs Preview 4'
+    with sqlite3.connect(profile) as db, sqlite3.connect(':memory:') as backup:
+        db.backup(backup)
+        values = dict(db.execute("SELECT key, value FROM settings WHERE key LIKE 'project_tabs:%'"))
+        pins = values['project_tabs:pins:v1']
+        projects = values['project_tabs:open:v1']
+        assert pins and pins not in projects.splitlines()
+        try:
+            for mode in ['light', 'dark']:
+                changes = {
+                    'theme': mode,
+                    'project_tabs:open:v1': projects + '\n' + pins,
+                    'project_tabs:pins:v1': '',
+                    'project_tabs:smart:v1': 'inbox',
+                    'project_tabs:session:v1': json.dumps(dict(active='all', sidebar=True)),
+                }
+                for key, value in changes.items():
+                    assert db.execute('UPDATE settings SET value=? WHERE key=?', (value, key)).rowcount == 1, key
+                db.commit()
+                launch(exe, base, env, 'Fern-87-All-' + mode + '.png')
+        finally:
+            db.rollback()
+            backup.backup(db)
+    print('Verified alternate captures used only the hosted sample profile')
 
 
 def package(target):
@@ -235,6 +266,7 @@ def package(target):
         run('codesign', '--verify', '--deep', '--strict', '--verbose=2', bundle)
         env = check_profile(exe, base)
         launch(exe, base, env)
+        capture_all_tasks(exe, base, env)
         run('codesign', '--verify', '--deep', '--strict', bundle)
         run('hdiutil', 'create', '-volname', APP, '-srcfolder', stage, '-ov', '-format', 'UDZO', dist / name)
         run('hdiutil', 'verify', dist / name, stdout=sp.DEVNULL)

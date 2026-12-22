@@ -1,5 +1,6 @@
 //! One local tab per project. Navigation uses the existing view lifecycle. The strip
 //! sits outside the animated pane and keeps its width when opening task details.
+mod drafts;
 mod menu;
 mod strip;
 
@@ -67,6 +68,7 @@ pub(super) struct ProjectNav {
     scroll: ListState,
     save_failed: bool,
     positions: Vec<Position>,
+    pending: drafts::Drafts,
     // The bounded scroll history must not evict text a user is still composing.
     drafts: HashMap<Id, HashMap<String, (DropTarget, String)>>,
     list_top: Option<gpui::ListOffset>,
@@ -122,6 +124,7 @@ impl TodoView {
             scroll: ListState::new(0, gpui::ListAlignment::Top, px(100.)),
             save_failed: false,
             positions: Vec::new(),
+            pending: drafts::Drafts::default(),
             drafts: HashMap::new(),
             list_top: None,
         }
@@ -137,7 +140,11 @@ impl TodoView {
 
     pub(super) fn stash_project_drafts(&mut self, cx: &App) {
         let View::List(id) = self.view else { return };
-        if self.kanban.quick_adds.is_empty() || self.is_list_archived(id) {
+        if self.is_list_archived(id) {
+            return;
+        }
+        self.stash_column_input(id, cx);
+        if self.kanban.quick_adds.is_empty() {
             return;
         }
         let drafts = self.projects.drafts.entry(id).or_default();
@@ -159,6 +166,7 @@ impl TodoView {
         if self.is_list_archived(id) {
             return;
         }
+        self.restore_column_input(id, cx);
         let Some(drafts) = self.projects.drafts.get_mut(&id) else { return };
         for (key, (current, input)) in &self.kanban.quick_adds {
             if drafts.get(key).is_some_and(|(target, _)| target == current)
@@ -179,6 +187,7 @@ impl TodoView {
             return;
         }
         self.stash_project_drafts(cx);
+        self.projects.pending.inline = self.active_inline_project;
         let list = (!self.uses_board_layout()).then(|| self.list_state.logical_scroll_top());
         let selected = self.selected.filter(|_| !self.is_multi_selecting());
         let positions = &mut self.projects.positions;

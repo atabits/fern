@@ -1132,7 +1132,11 @@ impl TodoView {
                             })
                             .when(!focused, |el| el.hover(|s| s.border_color(theme.colors().border_variant)))
                             .when(is_temp_add, |el| {
-                                el.on_mouse_down_out(cx.listener(|this, _, _, cx| this.commit_column_add(cx)))
+                                el.on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                    if !this.is_tab_navigation(event.position) {
+                                        this.commit_column_add(cx);
+                                    }
+                                }))
                             })
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                                 cx.stop_propagation();

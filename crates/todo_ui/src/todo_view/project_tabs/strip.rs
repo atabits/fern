@@ -39,6 +39,13 @@ fn tab_sizes(total: usize, pins: usize, available: f32) -> (f32, f32) {
 }
 
 impl TodoView {
+    pub(in crate::todo_view) fn is_tab_navigation(&self, position: Point<Pixels>) -> bool {
+        let bounds = self.projects.strip_scroll.bounds();
+        matches!(self.view, View::List(_)) && (self.projects.menu.is_some()
+            || (position.y >= bounds.top() && position.y <= bounds.bottom()
+                && position.x >= bounds.left() && position.x <= bounds.right() + px(CONTROLS)))
+    }
+
     fn render_browser_tab(&self, project: &List, width: f32, divider: bool, cx: &mut Context<Self>) -> AnyElement {
         let id = project.id;
         let nav = &self.projects;

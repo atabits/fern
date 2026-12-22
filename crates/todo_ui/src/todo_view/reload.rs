@@ -486,6 +486,7 @@ impl TodoView {
         if switched {
             self.restore_project_position(cx);
         }
+        self.sync_project_input(cx);
         self.refresh.mark_clean(cx);
         cx.notify();
     }

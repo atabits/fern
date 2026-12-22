@@ -1529,15 +1529,20 @@ impl TodoView {
         let browser = self.uses_tab_bar();
         let layout_button = browser && self.view != View::Trash && !closed_header;
         let compact = width < 564.;
-        let mut band = theme.colors().background;
-        band.l = (band.l - if theme.is_dark() { 0.045 } else { 0.052 }).max(0.);
+        let colors = theme.colors();
+        let band = if theme.is_dark() {
+            colors.background.blend(gpui::black().opacity(0.28))
+        } else {
+            colors.surface_background
+        };
         div().flex().flex_row().items_center()
             .flex_none()
-            .mt(crate::title_bar::header_inset(window, cx))
             .when(cfg!(test), |el| el.debug_selector(|| "todo-task-header".to_owned()))
             .px(px(HEADER_INSET))
-            .when(browser, |el| el.bg(band).pt(px(7.)).gap(px(6.)))
-            .when(!browser, |el| el.min_h(px(60.)).py(px(6.)).gap_2())
+            // Paint behind the transparent caption strip. Its drag region and
+            // window controls stay above the tabs, including in fullscreen.
+            .when(browser, |el| el.bg(band).pt(desktop_common::layout::title_bar_height(window, cx)).gap(px(6.)))
+            .when(!browser, |el| el.mt(crate::title_bar::header_inset(window, cx)).min_h(px(60.)).py(px(6.)).gap_2())
             .child(
                 div()
                     .flex_none()
@@ -1570,7 +1575,7 @@ impl TodoView {
                 let tab_width = width - 2. * HEADER_INSET - controls * 32.
                     - if layout_button { layout_width + 6. } else { 0. };
                 desktop_common::window_chrome::macos_window_drag_area(
-                    div().id("todo-header-drag").flex().flex_row().items_center().flex_1().min_w_0().h(px(43.))
+                    div().id("todo-header-drag").flex().flex_row().items_center().flex_1().min_w_0().h(px(project_tabs::TAB_HEIGHT))
                         .child(self.render_project_tabs(tab_width, window, cx)),
                 ).into_any_element()
             } else {

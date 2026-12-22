@@ -13,6 +13,7 @@ use super::*;
 use task_ui::project_picker::{active_project_options, filter_project_options};
 use task_ui::project_tabs::ProjectTabs;
 
+pub(super) const TAB_HEIGHT: f32 = 42.;
 const POSITION_HISTORY: usize = 32;
 const ROW: f32 = 36.;
 const HEADING: f32 = 24.;

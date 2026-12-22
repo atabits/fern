@@ -11,8 +11,8 @@ import sys
 import tempfile
 import time
 
-APP = 'Fern Tabs Preview 3'
-ID = 'io.github.atabits.fern.preview87.v3'
+APP = 'Fern Tabs Preview 4'
+ID = 'io.github.atabits.fern.preview87.v4'
 TARGET = 'aarch64-apple-darwin'
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
@@ -33,12 +33,12 @@ def prepare():
     # Force a new namespace even with an existing portable installation or FERN_DATA_DIR.
     paths = Path('crates/desktop_common/src/paths.rs')
     body = span(paths.read_text(), 'pub fn data_dir()', '/// Where temporary files', '''pub fn data_dir() -> Result<std::path::PathBuf> {
-    Ok(dirs::data_dir().context("cannot determine the user data directory")?.join("Fern Tabs Preview 3"))
+    Ok(dirs::data_dir().context("cannot determine the user data directory")?.join("Fern Tabs Preview 4"))
 }
 
 ''')
     body = span(body, 'pub fn scratch_dir()', '/// Where attached files', '''pub fn scratch_dir() -> std::io::Result<std::path::PathBuf> {
-    let cache = std::env::temp_dir().join("fern-tabs-preview87-v3");
+    let cache = std::env::temp_dir().join("fern-tabs-preview87-v4");
     std::fs::create_dir_all(&cache)?;
     Ok(cache)
 }
@@ -68,7 +68,7 @@ def prepare():
         anyhow::ensure!(names == ["Fern", "Работа", "Личное", "Лиссабон"] && closed.is_empty());
         anyhow::ensure!(lists.len() == 10 && shortcuts.0.len() == 1 && shortcuts.1.len() == 3);
         anyhow::ensure!(store.setting("project_tabs:smart:v1")?.as_deref() == Some("inbox\\ntoday"));
-        anyhow::ensure!(dir.ends_with("Fern Tabs Preview 3"));
+        anyhow::ensure!(dir.ends_with("Fern Tabs Preview 4"));
         println!("Standalone profile verified: 10 projects / 4 project tabs / 2 smart pins / sync off");
         return Ok(());
     }
@@ -91,10 +91,10 @@ def prepare():
     ]:
         body = replace(body, line + '\n', '')
     body = replace(body, '                touch::init(window, cx);', '''                touch::init(window, cx);
-                window.set_window_title("Fern Tabs Preview 3 · #87");''')
+                window.set_window_title("Fern Tabs Preview 4 · #87");''')
     body = replace(body, '        cx.activate(true);', '''        println!("preview window mounted");
         cx.activate(true);''')
-    body = replace(body, 'app_id: Some(desktop_common::app_id()),', 'app_id: Some("io.github.atabits.fern.preview87.v3".into()),')
+    body = replace(body, 'app_id: Some(desktop_common::app_id()),', 'app_id: Some("io.github.atabits.fern.preview87.v4".into()),')
     body = replace(body, '    let ipc_rx = instance_guard.take_receiver();', '    let _ipc_rx = instance_guard.take_receiver();')
     body = span(body, '    let safe_mode_setting = store', '    let initial_link = cli.deep_link;', '')
     source.write_text(body)
@@ -112,7 +112,7 @@ def prepare():
     body = span(body, '    fn open_settings_at(', '    /// Opens a task from a ', '''    fn open_settings_at(&mut self, _: Option<Rc<ReleaseNotes>>, _: Option<settings_window::Page>,
         window: &mut Window, cx: &mut Context<Self>) {
         self.account_menu_open = false;
-        let prompt = window.prompt(gpui::PromptLevel::Info, "Fern Tabs Preview 3 · #87",
+        let prompt = window.prompt(gpui::PromptLevel::Info, "Fern Tabs Preview 4 · #87",
             Some("Демо работает на отдельном профиле. Настройки аккаунта и синхронизация отключены."),
             &["OK"], cx);
         cx.spawn(async move |_, _| { let _ = prompt.await; }).detach();
@@ -250,7 +250,7 @@ def package(target):
         print(f'DMG SHA256 {digest}  {name}')
         (dist / 'SHA256.txt').write_text(f'{digest}  {name}\n')
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-            summary.write(f'### Fern Tabs Preview 3 · Apple Silicon\n\n{version} · arm64 · ad hoc · offline sample profile\n\n')
+            summary.write(f'### Fern Tabs Preview 4 · Apple Silicon\n\n{version} · arm64 · ad hoc · offline sample profile\n\n')
             summary.write(f'Verified DMG SHA-256: {digest}\n\n')
 
 

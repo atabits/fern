@@ -17,7 +17,7 @@ for _ in range(2):
     sp.run([exe, '--check-preview'], check=True, timeout=30)
 assert not Path(os.environ['FERN_DATA_DIR']).exists()
 log = out / 'app.log'
-db_path = Path(os.environ['XDG_DATA_HOME']) / 'Fern Tabs Preview 3' / 'tasks.db'
+db_path = Path(os.environ['XDG_DATA_HOME']) / 'Fern Tabs Preview 4' / 'tasks.db'
 assert db_path.is_file()
 
 def snapshot():
@@ -56,7 +56,7 @@ with log.open('w') as stream:
                 break
         time.sleep(2)
         assert proc.poll() is None, 'preview crashed'
-        wins = xdo('search', '--onlyvisible', '--name', 'Fern Tabs Preview 3').splitlines()
+        wins = xdo('search', '--onlyvisible', '--name', 'Fern Tabs Preview 4').splitlines()
         assert wins and wins[0].isdigit()
         wid = wins[0]
         print('Window', wid, xdo('getwindowname', wid))
@@ -154,7 +154,7 @@ with log.open('w') as stream:
             if proc.poll() is not None:
                 break
             try:
-                wid = xdo('search', '--onlyvisible', '--name', 'Fern Tabs Preview 3').splitlines()[0]
+                wid = xdo('search', '--onlyvisible', '--name', 'Fern Tabs Preview 4').splitlines()[0]
                 break
             except (sp.CalledProcessError, IndexError):
                 pass

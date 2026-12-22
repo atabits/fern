@@ -27,8 +27,13 @@ impl Render for DraggedTab {
     }
 }
 
+fn draft_marker() -> Div {
+    div().absolute().right(px(5.)).bottom(px(4.))
+        .child(Icon::new(IconName::Pencil).size(IconSize::XSmall).color(Color::Accent))
+}
+
 fn dot(color: Hsla) -> Div {
-    div().size(px(9.)).rounded(px(5.)).flex_none().bg(color)
+    div().size(px(8.)).rounded(px(4.)).flex_none().bg(color)
 }
 
 // Keep pins fixed while one readable title still fits. When the pinned group itself
@@ -50,6 +55,54 @@ fn tab_sizes(total: usize, pins: usize, available: f32) -> (usize, f32, f32) {
 }
 
 impl TodoView {
+    /// The lower corners flare into the workspace. Paint one continuous surface
+    /// inside the hit target, so the scroll clip never cuts off a neighbouring tab.
+    fn tab_surface(&self, selected: bool, group: SharedString, cx: &App) -> Div {
+        let colors = cx.theme().colors();
+        let surface = div().absolute().inset_0();
+        if !selected {
+            let hover = colors.background.blend(colors.text.opacity(0.012));
+            return surface.mx(px(3.)).my(px(4.)).rounded(px(9.))
+                .group_hover(group, |s| s.bg(hover));
+        }
+
+        let focus = self.projects.tab_focus.clone();
+        let background = colors.background;
+        let accent = colors.text_accent;
+        surface.child(gpui::canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                use gpui::point;
+                let (left, right) = (bounds.left(), bounds.right());
+                let (top, bottom) = (bounds.top(), bounds.bottom());
+                let foot = px(6.).min(bounds.size.width / 8.);
+                let x = left + foot;
+                let end = right - foot;
+                let radius = px(11.).min((end - x) / 2.);
+                // Cubic control distance for a quarter circle.
+                let a = foot * 0.552_285;
+                let b = radius * 0.552_285;
+                let mut path = gpui::PathBuilder::fill();
+                path.move_to(point(left, bottom));
+                path.cubic_bezier_to(point(x, bottom - foot), point(left + a, bottom), point(x, bottom - foot + a));
+                path.line_to(point(x, top + radius));
+                path.cubic_bezier_to(point(x + radius, top), point(x, top + radius - b), point(x + radius - b, top));
+                path.line_to(point(end - radius, top));
+                path.cubic_bezier_to(point(end, top + radius), point(end - radius + b, top), point(end, top + radius - b));
+                path.line_to(point(end, bottom - foot));
+                path.cubic_bezier_to(point(right, bottom), point(end, bottom - foot + a), point(right - a, bottom));
+                path.close();
+                if let Ok(face) = path.build() {
+                    window.paint_path(face, background);
+                }
+                if focus.is_focused(window) {
+                    let mark = gpui::Bounds::new(point(bounds.center().x - px(8.), top + px(3.)), gpui::size(px(16.), px(2.)));
+                    window.paint_quad(gpui::fill(mark, accent).corner_radii(px(1.)));
+                }
+            },
+        ).size_full())
+    }
+
     pub(in crate::todo_view) fn is_tab_navigation(&self, position: Point<Pixels>) -> bool {
         // A sidebar click changes the same destination as a tab click. In the
         // temporary Kanban editor it must never mean "submit this task".
@@ -80,16 +133,16 @@ impl TodoView {
         let menu = Menu::Smart(route);
         let accent = colors.accent;
         let position = self.projects.smart.iter().position(|item| *item == route);
+        let group = SharedString::from(format!("tab-hover-{}", route.slug()));
         h_flex().id(SharedString::from(format!("tab-{}", route.slug())))
             .debug_selector(move || format!("tab-{}", route.slug()))
             .role(gpui::Role::Tab).aria_label(hint.clone()).aria_selected(selected)
-            .relative().flex_none().w(px(if pinned { PIN } else { width })).h(px(43.))
-            .rounded_t(px(10.)).cursor_pointer().justify_center().gap(px(6.))
-            .when(!pinned, |el| el.px(px(8.)))
-            .when(selected, |el| el.bg(colors.background).track_focus(&self.projects.tab_focus)
-                .focus_visible(|s| s.bg(colors.element_selected))
+            .relative().flex_none().w(px(if pinned { PIN } else { width })).h(px(TAB_HEIGHT))
+            .group(group.clone()).cursor_pointer().justify_center().gap(px(7.))
+            .when(!pinned, |el| el.px(px(12.)))
+            .when(selected, |el| el.track_focus(&self.projects.tab_focus)
                 .on_key_down(cx.listener(Self::project_tab_keys)))
-            .when(!selected, |el| el.hover(|s| s.bg(colors.background.opacity(0.68))))
+            .child(self.tab_surface(selected, group, cx))
             .when(self.projects.menu.is_none(), |el| el.tooltip(Tooltip::text(hint)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| this.select_route(route, window, cx)))
@@ -123,10 +176,7 @@ impl TodoView {
             .when(!pinned, |el| el.child(div().min_w_0().flex_shrink(1.)
                 .child(Label::new(title).weight(FontWeight::SEMIBOLD)
                     .when(width < 134., |label| label.size(LabelSize::Small)).truncate())))
-            .when(pinned || draft, |el| el.child(div().absolute().right(px(4.)).bottom(px(5.)).rounded(px(4.))
-                .bg(colors.background).p(px(1.))
-                .child(Icon::new(if draft { IconName::Pencil } else { IconName::Pin })
-                    .size(IconSize::XSmall).color(if draft { Color::Accent } else { Color::Muted }))))
+            .when(draft, |el| el.child(draft_marker()))
             .when(self.projects.menu == Some(menu), |el| el.child(PopoverAttachment::new(Placement::BelowLeft,
                 div().pt(px(14.)).child(self.render_project_commands(menu, cx)))))
             .into_any_element()
@@ -159,15 +209,13 @@ impl TodoView {
             .group(group.clone())
             .debug_selector(move || format!("project-tab-{id}"))
             .role(gpui::Role::Tab).aria_label(hint.clone()).aria_selected(selected)
-            .relative().flex_none().w(px(if pinned { PIN } else { width })).h(px(43.))
-            .rounded_t(px(10.)).cursor_pointer()
-            .when(selected, |el| el.bg(colors.background)
-                .track_focus(&nav.tab_focus)
-                .focus_visible(|s| s.bg(colors.element_selected))
+            .relative().flex_none().w(px(if pinned { PIN } else { width })).h(px(TAB_HEIGHT))
+            .cursor_pointer()
+            .when(selected, |el| el.track_focus(&nav.tab_focus)
                 .on_key_down(cx.listener(Self::project_tab_keys)))
-            .when(!selected, |el| el.hover(|s| s.bg(colors.background.opacity(0.68))))
-            .when(divider, |el| el.child(div().absolute().left_0().top(px(12.))
-                .w(px(1.)).h(px(17.)).bg(colors.text_muted.opacity(0.26))))
+            .child(self.tab_surface(selected, group.clone(), cx))
+            .when(divider && !pinned, |el| el.child(div().absolute().left_0().top(px(13.))
+                .w(px(1.)).h(px(16.)).bg(colors.text_muted.opacity(0.22))))
             .when(nav.menu.is_none(), |el| el.tooltip(Tooltip::text(hint)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
@@ -206,16 +254,12 @@ impl TodoView {
                 .font_weight(FontWeight::SEMIBOLD).text_size(px(13.)).text_color(colors.text)
                 .when(theme.is_dark() && color.l > 0.5, |el| el.text_color(color))
                 .child(project.icon.clone().filter(|icon| !icon.is_empty()).unwrap_or(initial));
-            tab = tab.justify_center()
-                .child(badge)
-                .child(div().absolute().right(px(4.)).bottom(px(5.)).rounded(px(4.))
-                    .bg(colors.background).p(px(1.))
-                    .child(Icon::new(if drafted { IconName::Pencil } else { IconName::Pin })
-                        .size(IconSize::XSmall).color(if drafted { Color::Accent } else { Color::Muted })));
+            tab = tab.justify_center().child(badge)
+                .when(drafted, |el| el.child(draft_marker()));
         } else {
-            let compact = width < 134.;
-            tab = tab.pl(px(if compact { 7. } else { 13. }))
-                .pr(px(if compact { 4. } else { 6. })).gap(px(if compact { 4. } else { 7. }))
+            let compact = width < 146.;
+            tab = tab.pl(px(if compact { 11. } else { 16. }))
+                .pr(px(if compact { 7. } else { 9. })).gap(px(if compact { 5. } else { 7. }))
                 .when(drafted || preview, |el| el.child(div().flex_none()
                     .debug_selector(move || format!("tab-status-{id}"))
                     .child(Icon::new(if drafted { IconName::Pencil } else { IconName::Eye })
@@ -224,7 +268,7 @@ impl TodoView {
                 .child(div().min_w_0().flex_1().child(Label::new(label.clone())
                     .when(compact, |label| label.size(LabelSize::Small))
                     .when(selected, |label| label.weight(FontWeight::SEMIBOLD))
-                    .when(!selected, |label| label.color(Color::Muted))
+                    .when(!selected, |label| label.color(Color::Custom(colors.background.blend(colors.text.opacity(0.73)))))
                     .truncate()))
                 .when(editable, |el| el
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| {
@@ -312,9 +356,9 @@ impl TodoView {
         let mut strip = h_flex().id("project-tabs").debug_selector(|| "project-tabs".to_owned())
             .role(gpui::Role::TabList).aria_label(i18n::t(cx).project_tabs_active)
             .aria_orientation(gpui::Orientation::Horizontal)
-            .flex_shrink(1.).min_w_0().w(px(fixed_width + viewport)).h(px(43.));
+            .flex_shrink(1.).min_w_0().w(px(fixed_width + viewport)).h(px(TAB_HEIGHT));
         let mut row = h_flex().id("project-tab-scroll")
-            .flex_shrink(1.).min_w_0().w(px(viewport)).h(px(43.))
+            .flex_shrink(1.).min_w_0().w(px(viewport)).h(px(TAB_HEIGHT))
             .overflow_x_scroll().track_scroll(&nav.strip_scroll);
         for (ix, &route) in routes.iter().enumerate() {
             let divider = ix > 0 && route != current && routes[ix - 1] != current;
@@ -349,9 +393,9 @@ impl TodoView {
                 nav.strip_scroll.set_offset(gpui::point(px(-offset), px(0.)));
             }
         }
-        h_flex().flex_1().min_w_0().h(px(43.))
+        h_flex().flex_1().min_w_0().h(px(TAB_HEIGHT))
             .child(strip.child(row))
-            .child(h_flex().flex_none().ml(px(4.)).pb(px(4.)).gap(px(0.))
+            .child(h_flex().flex_none().ml(px(4.))
                 .child(self.project_menu_button(Menu::Open, window, cx))
                 .child(self.project_menu_button(Menu::Tabs, window, cx)))
             .into_any_element()
@@ -374,7 +418,7 @@ impl TodoView {
             .relative().role(gpui::Role::Button).aria_label(hint.clone()).aria_expanded(open).tab_index(0)
             .flex_none().w(px(if compact { 32. } else { 112. })).justify_center()
             .h(px(30.)).px(px(6.)).gap_1().rounded(px(8.)).cursor_pointer()
-            .bg(colors.background).border_1().border_color(colors.border_variant)
+            .bg(colors.background.opacity(0.76)).border_1().border_color(colors.text.opacity(0.075))
             .focus_visible(|s| s.border_color(colors.accent))
             .hover(|s| s.bg(colors.element_hover))
             .when(self.projects.menu.is_none(), |el| el.tooltip(Tooltip::text(hint)))

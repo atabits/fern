@@ -65,6 +65,8 @@ struct Position {
     list: Option<gpui::ListOffset>,
 }
 
+type RevealKey = (Route, usize, usize, i32, usize, bool);
+
 pub(super) struct ProjectNav {
     saved: ProjectTabs,
     pins: Vec<Id>,
@@ -77,7 +79,7 @@ pub(super) struct ProjectNav {
     strip_scroll: gpui::ScrollHandle,
     fixed_width: std::cell::Cell<Pixels>,
     // Only reveal the active tab after a switch, resize or reorder, never on each frame.
-    reveal: std::cell::Cell<Option<(Route, usize, usize, i32)>>,
+    reveal: std::cell::Cell<Option<RevealKey>>,
     paths: HashMap<Id, String>,
     labels: HashMap<Id, String>,
     input: Entity<TextInput>,

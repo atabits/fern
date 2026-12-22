@@ -453,8 +453,10 @@ fn project_tabs_return_to_last_section_across_projects_filters_and_restart(cx: &
         assert_eq!(view.read(cx).view, View::List(a));
         assert_eq!(view.read(cx).tab_routes(), [route, Route::Project(a)]);
     });
+    assert!(db.changes_since(cursor).unwrap().0.is_empty(), "navigation changed synced data");
     filter.name = "Renamed".into();
     db.save_filter(&filter).unwrap();
+    let cursor = db.changes_since(cursor).unwrap().1;
     app.update(|_, cx| view.update(cx, |v, cx| v.reload(cx)));
     click(app, "project-tabs-more");
     app.update(|_, cx| {
@@ -465,7 +467,9 @@ fn project_tabs_return_to_last_section_across_projects_filters_and_restart(cx: &
     context(app, &format!("tab-{}", route.slug()));
     click(app, "tab-smart-pin");
     assert_eq!(Route::load_pins(&db), [route]);
+    assert!(db.changes_since(cursor).unwrap().0.is_empty(), "pinning changed synced data");
     db.delete_filter(filter.id).unwrap();
+    let cursor = db.changes_since(cursor).unwrap().1;
     app.update(|_, cx| view.update(cx, |v, cx| {
         v.reload(cx);
         assert_eq!(v.tab_routes(), [Route::Project(a)]);
@@ -492,4 +496,47 @@ fn project_tabs_old_session_unknown_section_and_duplicate_pins(cx: &mut TestAppC
             assert!(!v.show_lists);
         });
     }
+}
+
+#[gpui::test]
+fn project_tabs_first_visit_keep_button_and_conditional_pin_label(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let [a, b] = ["First", "Second"].map(|name| db.create_list(name).unwrap().id);
+    let cursor = db.changes_since(0).unwrap().1;
+    let (view, app) = cx.add_window_view(|window, cx| TodoView::new(db.clone(), window, cx));
+    app.simulate_resize(size(px(1280.), px(770.)));
+    app.run_until_parked();
+    click(app, &format!("lists-item-list-{a}"));
+    assert!(app.debug_bounds("project-tab-keep").unwrap().size.width > px(30.));
+    click(app, "project-tab-keep");
+    assert!(app.debug_bounds("project-tab-keep").is_none());
+    click(app, &format!("lists-item-list-{b}"));
+    app.update(|_, cx| {
+        assert_eq!(view.read(cx).projects.tabs, [a, b]);
+        assert_eq!(view.read(cx).projects.saved.preview_id(), Some(b));
+    });
+    click(app, "project-tab-keep");
+    click(app, "todo-header-toggle-sidebar");
+    click(app, &format!("project-tab-{a}"));
+    context(app, &format!("project-tab-{a}"));
+    click(app, "tab-pin");
+    let name = format!("project-tab-{a}").leak();
+    assert!(app.debug_bounds(name).unwrap().size.width >= px(120.));
+    assert!(app.debug_bounds("tab-overflow-count").is_none());
+    assert!(db.changes_since(cursor).unwrap().0.is_empty());
+    app.update(|win, cx| view.update(cx, |v, cx| {
+        for n in 0..4 {
+            let id = db.create_list(&format!("More {n}")).unwrap().id;
+            v.select_view(View::List(id), win, cx);
+        }
+        v.select_view(View::List(a), win, cx);
+    }));
+    app.simulate_resize(size(px(640.), px(650.)));
+    app.run_until_parked();
+    assert_eq!(app.debug_bounds(name).unwrap().size.width, px(50.));
+    assert!(app.debug_bounds("tab-overflow-count").is_some());
+    click(app, "project-tabs-more");
+    assert!(app.debug_bounds("project-switcher").is_some());
+    assert_eq!(db.lists().unwrap().len(), 6);
 }

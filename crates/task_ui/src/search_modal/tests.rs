@@ -439,3 +439,43 @@ fn unified_menu_and_create_task_buttons_stay_bounded_and_dispatch_actions(
     cx.run_until_parked();
     assert_eq!(created.borrow().as_deref(), Some(long_query.as_str()));
 }
+
+#[gpui::test]
+fn project_tabs_empty_search_shows_shortcuts_without_overriding_typed_results(cx: &mut gpui::TestAppContext) {
+    cx.update(theme::init);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let pinned = store.create_list("Studio").unwrap().id;
+    let recent = store.create_list("Home").unwrap().id;
+    let task = store.add_task("Arrange meeting").unwrap();
+    let mut tabs = crate::project_tabs::ProjectTabs::load(&store).unwrap();
+    tabs.toggle_pin(&store, pinned).unwrap();
+    tabs.visit(&store, recent).unwrap();
+    tabs.visit(&store, pinned).unwrap();
+
+    let opened = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let events = opened.clone();
+    let (modal, cx) = cx.add_window_view(|_, cx| {
+        let entity = cx.entity();
+        cx.subscribe(&entity, move |_, _, event: &SearchEvent, _| {
+            if let SearchEvent::OpenTask(id) | SearchEvent::OpenView(View::List(id)) = event {
+                events.borrow_mut().push(*id);
+            }
+        }).detach();
+        SearchModal::new(store, cx)
+    });
+    cx.update(|_, cx| modal.update(cx, |m, cx| {
+        assert_eq!(m.lists.iter().map(|l| l.id).collect::<Vec<_>>(), [pinned, recent]);
+        assert_eq!(m.results_rows[0], SearchRow::Heading(SearchGroup::PinnedProjects));
+        assert_eq!(m.results_rows[2], SearchRow::Heading(SearchGroup::RecentProjects));
+        m.set_filter(Filter::Tasks, cx);
+        assert!(m.visible_events().is_empty());
+        m.set_filter(Filter::All, cx);
+        m.move_selection(1, cx);
+        m.open_selected(cx);
+        m.input.update(cx, |input, cx| input.set_text("Arrange", cx));
+        m.schedule_refresh(cx);
+        m.open_selected(cx);
+    }));
+    cx.run_until_parked();
+    assert_eq!(*opened.borrow(), [recent, task.id]);
+}

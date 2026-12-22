@@ -63,6 +63,8 @@ enum SearchGroup {
     Habits,
     Tags,
     Lists,
+    PinnedProjects,
+    RecentProjects,
     PluginCommands,
     Plugins,
 }
@@ -101,6 +103,7 @@ pub struct SearchModal {
     habits: Vec<Habit>,
     tags: Vec<Tag>,
     lists: Vec<List>,
+    pinned_count: usize,
     plugin_commands: Vec<PluginCommandSpec>,
     plugin_hits: Vec<PluginSearchHit>,
     last_plugin_query: String,
@@ -158,11 +161,7 @@ impl SearchModal {
         cx.observe_global::<desktop_common::data_version::DataVersion>(|this, cx| {
             if desktop_common::data_version::changed_elsewhere(cx.entity_id(), cx) {
                 this.reload_cache();
-                if !this.query(cx).is_empty() {
-                    this.refresh(cx);
-                } else {
-                    cx.notify();
-                }
+                this.refresh(cx);
             }
         })
         .detach();
@@ -180,6 +179,7 @@ impl SearchModal {
             habits: Vec::new(),
             tags: Vec::new(),
             lists: Vec::new(),
+            pinned_count: 0,
             plugin_commands: Vec::new(),
             plugin_hits: Vec::new(),
             last_plugin_query: String::new(),
@@ -203,6 +203,8 @@ impl SearchModal {
             selected: 0,
         };
         modal.reload_cache();
+        modal.load_project_shortcuts();
+        modal.rebuild_results_rows(false);
         modal
     }
 
@@ -253,6 +255,19 @@ impl SearchModal {
         }
     }
 
+    fn load_project_shortcuts(&mut self) {
+        self.pinned_count = 0;
+        self.lists.clear();
+        if !self.shows(Filter::Lists) || self.load_error.is_some() {
+            return;
+        }
+        let Ok(tabs) = crate::project_tabs::ProjectTabs::load(&self.store) else { return };
+        let (pins, recent) = tabs.visible(&self.all_lists, &self.archived_list_ids);
+        self.pinned_count = pins.len();
+        let by_id: std::collections::HashMap<_, _> = self.all_lists.iter().map(|l| (l.id, l)).collect();
+        self.lists = pins.into_iter().chain(recent).filter_map(|id| by_id.get(&id).copied().cloned()).collect();
+    }
+
     fn retry_read(&mut self, cx: &mut Context<Self>) {
         self.reload_cache();
         self.refresh(cx);
@@ -266,7 +281,7 @@ impl SearchModal {
             self.tasks.clear();
             self.habits.clear();
             self.tags.clear();
-            self.lists.clear();
+            self.load_project_shortcuts();
         } else {
             let today = Local::now().date_naive();
             self.tasks = self
@@ -349,7 +364,7 @@ impl SearchModal {
 
     fn rebuild_results_rows(&mut self, has_query: bool) {
         self.results_rows.clear();
-        if !has_query {
+        if !has_query && self.lists.is_empty() {
             self.results_list_state.reset(0);
             return;
         }
@@ -388,8 +403,16 @@ impl SearchModal {
             }
         }
         if self.shows(Filter::Lists) && !self.lists.is_empty() {
-            self.results_rows.push(SearchRow::Heading(SearchGroup::Lists));
             for idx in 0..self.lists.len() {
+                if !has_query && idx == self.pinned_count {
+                    self.results_rows.push(SearchRow::Heading(SearchGroup::RecentProjects));
+                } else if idx == 0 {
+                    self.results_rows.push(SearchRow::Heading(if has_query {
+                        SearchGroup::Lists
+                    } else {
+                        SearchGroup::PinnedProjects
+                    }));
+                }
                 self.results_rows.push(SearchRow::List {
                     idx,
                     selectable_idx: selectable,
@@ -875,6 +898,10 @@ impl SearchModal {
     }
 
     fn open_selected(&mut self, cx: &mut Context<Self>) {
+        // Enter just after typing must not open a stale shortcut while search is debounced.
+        if self.pending_search {
+            self.refresh(cx);
+        }
         let mut events = self.visible_events();
         if events.is_empty() {
             if self.load_error.is_some() {
@@ -910,6 +937,8 @@ impl SearchModal {
                     SearchGroup::Habits => strings.section_habits,
                     SearchGroup::Tags => strings.tags,
                     SearchGroup::Lists => strings.lists,
+                    SearchGroup::PinnedProjects => strings.group_pinned,
+                    SearchGroup::RecentProjects => strings.recent_projects,
                     SearchGroup::PluginCommands => strings.plugins_commands,
                     SearchGroup::Plugins => strings.plugins,
                 };
@@ -1302,7 +1331,7 @@ impl Render for SearchModal {
         let entrance = ui::motion::ease(ui::motion::enter("search-open", ui::motion::FAST, window, cx));
         let height = (self.results_rows.len() as f32 * 38.).clamp(180., 362.);
         let height = ui::motion::value("results-height", height, ui::motion::NORMAL, window, cx);
-        let results_body: AnyElement = if !has_query {
+        let results_body: AnyElement = if !has_query && self.results_rows.is_empty() {
             let hint = match self.filter {
                 Filter::All => strings.search_hint,
                 Filter::Tasks => strings.search_hint_task,

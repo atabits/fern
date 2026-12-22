@@ -21,7 +21,7 @@ const HEADING: f32 = 24.;
 
 #[derive(Clone, Copy)]
 enum Notice {
-    Closed(Id),
+    Closed(Route),
     Group(Option<Id>),
     Error,
 }
@@ -76,6 +76,9 @@ pub(super) struct ProjectNav {
     smart: Vec<Route>,
     saved_smart: Vec<Route>,
     section: Option<Route>,
+    // Extra system pages exist only after an explicit open from another section.
+    kept_sections: Vec<Route>,
+    last_closed_section: Option<(Route, usize)>,
     preview_next: Option<Id>,
     opening_tab: bool,
     notice: Option<(Notice, gpui::Task<()>)>,
@@ -103,6 +106,10 @@ pub(super) struct ProjectNav {
 }
 
 impl ProjectNav {
+    fn page_count(&self) -> usize {
+        self.smart.len() + self.tabs.len() + self.kept_sections.len() + usize::from(self.section.is_some())
+    }
+
     fn selected_route(&self) -> Option<Route> {
         self.entries.get(self.selected).map(|entry| entry.route)
     }
@@ -145,6 +152,8 @@ impl TodoView {
             smart: Vec::new(),
             saved_smart: Route::load_pins(store),
             section: None,
+            kept_sections: Vec::new(),
+            last_closed_section: None,
             preview_next: None,
             opening_tab: false,
             notice: None,
@@ -357,7 +366,7 @@ impl TodoView {
         }).collect();
         let strings = i18n::t(cx);
         let sections = if all_tabs {
-            nav.smart.iter().copied().chain(nav.section).collect::<Vec<_>>()
+            nav.smart.iter().chain(&nav.kept_sections).copied().chain(nav.section).collect::<Vec<_>>()
         } else {
             Route::SECTIONS.into_iter().chain(self.filters.iter().map(|(f, _)| Route::Filter(f.id))).collect()
         };
@@ -491,15 +500,20 @@ impl TodoView {
             let row = &self.projects.tabs;
             let next = row.get(slot + 1).or_else(|| slot.checked_sub(1).and_then(|prev| row.get(prev)));
             let target = next.copied().map(View::List)
-                .or_else(|| self.projects.section.and_then(Route::view)).unwrap_or(View::Inbox);
+                .or_else(|| self.projects.section.and_then(Route::view))
+                .or_else(|| self.projects.smart.first().and_then(|route| route.view()))
+                .unwrap_or(View::Inbox);
             self.select_view(target, window, cx);
         }
         self.refresh_project_shortcuts(cx);
-        self.tab_notice(Notice::Closed(id), cx);
+        self.tab_notice(Notice::Closed(Route::Project(id)), cx);
     }
 
     // A tab close is a navigation event. Never replace the task editor's own undo entry.
     fn tab_notice(&mut self, id: Notice, cx: &mut Context<Self>) {
+        if matches!(id, Notice::Closed(Route::Project(_)) | Notice::Group(_)) {
+            self.projects.last_closed_section = None;
+        }
         let timer = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(6)).await;
             this.update(cx, |this, cx| {
@@ -534,8 +548,10 @@ impl TodoView {
         }
         if key.key == "t" && mods.secondary() {
             if mods.shift {
-                let Some(&id) = self.projects.closed.first() else { return };
-                self.open_project_tab(id, window, cx);
+                let last = self.projects.last_closed_section.map(|(route, _)| route)
+                    .or_else(|| self.projects.closed.first().copied().map(Route::Project));
+                let Some(route) = last else { return };
+                self.select_route(route, window, cx);
             } else if self.uses_task_header() {
                 self.show_project_menu(Menu::Open, window, cx);
             } else {
@@ -591,8 +607,7 @@ impl TodoView {
                 "enter" | "space" => self.show_project_menu(Menu::Open, window, cx),
                 "down" => self.show_project_menu(Menu::Tabs, window, cx),
                 "delete" | "backspace" => {
-                    let Route::Project(id) = current else { return };
-                    self.close_project_tab(id, window, cx);
+                    self.close_route(current, window, cx);
                     let focus = if self.uses_tab_bar() { &self.projects.tab_focus } else { &self.list_focus };
                     window.focus(focus, cx);
                 }

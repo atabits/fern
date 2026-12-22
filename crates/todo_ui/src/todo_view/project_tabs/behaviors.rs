@@ -761,3 +761,71 @@ fn project_tabs_plain_heading_stays_usable_at_small_widths(cx: &mut TestAppConte
         app.run_until_parked();
     }
 }
+
+#[gpui::test]
+fn project_tabs_explicit_sections_can_close_on_either_side_and_reopen(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let project = db.create_list("Project").unwrap().id;
+    let filter = fern_core::SmartFilter { name: "Saved view".into(), ..Default::default() };
+    db.save_filter(&filter).unwrap();
+    let cursor = db.changes_since(0).unwrap().1;
+    {
+        let (view, app) = cx.add_window_view(|window, cx| TodoView::new(db.clone(), window, cx));
+        app.simulate_resize(size(px(1240.), px(760.)));
+        app.run_until_parked();
+        click(app, "project-tabs-add");
+        click(app, "project-choice-today");
+        app.update(|_, cx| {
+            let v = view.read(cx);
+            assert_eq!(v.view, View::Today);
+            assert_eq!(v.tab_routes(), [Route::Inbox, Route::Today]);
+        });
+        click(app, "section-close-today");
+        assert!(app.debug_bounds("task-single-title").is_some());
+        app.update(|_, cx| assert_eq!(view.read(cx).view, View::Inbox));
+        click(app, "tab-undo");
+        click(app, "section-close-inbox");
+        assert!(app.debug_bounds("project-tabs").is_none());
+        app.update(|_, cx| assert_eq!(view.read(cx).view, View::Today));
+        click(app, "tab-undo");
+        app.update(|_, cx| assert_eq!(view.read(cx).tab_routes(), [Route::Inbox, Route::Today]));
+        click(app, "section-close-inbox");
+        click(app, "lists-item-view-Inbox");
+        assert!(app.debug_bounds("project-tabs").is_none());
+        let row = app.debug_bounds("lists-item-view-Today").unwrap().center();
+        app.simulate_mouse_down(row, MouseButton::Middle, Modifiers::default());
+        app.simulate_mouse_up(row, MouseButton::Middle, Modifiers::default());
+        app.run_until_parked();
+        click(app, "project-tabs-add");
+        click(app, &format!("project-choice-filter:{}", filter.id));
+        app.update(|_, cx| {
+            let v = view.read(cx);
+            assert_eq!(v.tab_routes(), [Route::Inbox, Route::Today, Route::Filter(filter.id)]);
+            v.save_tab_session();
+        });
+    }
+    let (view, app) = cx.add_window_view(|window, cx| TodoView::new(db.clone(), window, cx));
+    app.simulate_resize(size(px(1240.), px(760.)));
+    app.run_until_parked();
+    app.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.view, View::Filter(filter.id));
+        assert_eq!(v.tab_routes(), [Route::Inbox, Route::Today, Route::Filter(filter.id)]);
+    });
+    context(app, "tab-today");
+    click(app, "tab-close");
+    click(app, &format!("section-close-filter:{}", filter.id));
+    assert!(app.debug_bounds("project-tabs").is_none());
+    click(app, "project-tabs-add");
+    click(app, &format!("project-choice-{project}"));
+    click(app, "section-close-inbox");
+    app.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.view, View::List(project));
+        assert_eq!(v.tab_routes(), [Route::Project(project)]);
+    });
+    assert!(app.debug_bounds("task-single-title").is_some());
+    assert!(!db.setting("project_tabs:session:v1").unwrap().unwrap().contains("Saved view"));
+    assert!(db.changes_since(cursor).unwrap().0.is_empty());
+}

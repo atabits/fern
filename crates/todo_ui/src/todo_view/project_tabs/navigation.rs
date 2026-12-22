@@ -130,7 +130,7 @@ impl TodoView {
             TabBarMode::Always => true,
             TabBarMode::Never => false,
             TabBarMode::Automatic => !nav.pins.is_empty() || !nav.smart.is_empty()
-                || nav.tabs.len() + usize::from(nav.section.is_some()) > 1,
+                || nav.page_count() > 1,
         }
     }
 
@@ -141,7 +141,7 @@ impl TodoView {
         let nav = &self.projects;
         if self.preferences.tab_bar != TabBarMode::Automatic || nav.opening_tab
             || !nav.pins.is_empty() || !nav.smart.is_empty()
-            || nav.tabs.len() + usize::from(nav.section.is_some()) != 1
+            || nav.page_count() != 1
             || Route::current(target) == Route::Current
         {
             return None;
@@ -178,9 +178,35 @@ impl TodoView {
         {
             return;
         }
+        // Opening another section from the one on screen must not replace
+        // the source with the destination. Ordinary sidebar visits still
+        // reuse the most recent unpinned section when switching projects.
+        let dest = Route::current(&target);
+        let nav = &self.projects;
+        let restore = nav.last_closed_section.filter(|(route, _)| *route == dest);
+        let keep = nav.section.filter(|source| {
+            *source != dest && dest.available(&self.filters)
+                && !nav.smart.contains(&dest) && !nav.kept_sections.contains(&dest)
+                && (Route::current(&self.view).available(&self.filters)
+                    || restore.is_some() || !nav.kept_sections.is_empty())
+        });
         self.projects.opening_tab = true;
         self.select_view(target, window, cx);
         self.projects.opening_tab = false;
+        if let Some(source) = keep
+            && self.load_error.is_none() && self.projects.section == Some(dest)
+            && source.available(&self.filters) && !self.projects.smart.contains(&source)
+        {
+            let nav = &mut self.projects;
+            if let Some((_, slot)) = restore && slot <= nav.kept_sections.len() {
+                nav.kept_sections.insert(slot, dest);
+                nav.section = Some(source);
+            } else {
+                nav.kept_sections.push(source);
+            }
+            nav.reveal.set(None);
+            cx.notify();
+        }
     }
 
     pub(in crate::todo_view) fn sync_tab_bar_mode(&mut self, previous: TabBarMode, cx: &mut Context<Self>) {
@@ -215,15 +241,25 @@ impl TodoView {
         // pins, hide missing destinations without erasing their local order.
         nav.smart.clear();
         nav.smart.extend(nav.saved_smart.iter().copied().filter(|r| r.available(&self.filters)));
+        nav.kept_sections.retain(|r| r.available(&self.filters) && !nav.smart.contains(r));
         if self.preferences.tab_bar != TabBarMode::Never
             && current.available(&self.filters) && !nav.smart.contains(&current)
+            && !nav.kept_sections.contains(&current)
         {
             nav.section = Some(current);
         } else if nav.section.is_some_and(|r| !r.available(&self.filters) || nav.smart.contains(&r)) {
             nav.section = None;
         }
+        if nav.section.is_none() {
+            nav.section = nav.kept_sections.pop();
+        }
+        if nav.last_closed_section.is_some_and(|(r, _)| !r.available(&self.filters)
+            || nav.section == Some(r) || nav.smart.contains(&r) || nav.kept_sections.contains(&r))
+        {
+            nav.last_closed_section = None;
+        }
         if let Some(Menu::Smart(route)) = nav.menu
-            && !nav.smart.contains(&route) && nav.section != Some(route)
+            && !nav.smart.contains(&route) && nav.section != Some(route) && !nav.kept_sections.contains(&route)
         {
             nav.reset();
         }
@@ -235,6 +271,7 @@ impl TodoView {
         let pin_count = nav.pins.len();
         let mut tabs = nav.smart.clone();
         tabs.extend(nav.tabs.iter().take(pin_count).copied().map(Route::Project));
+        tabs.extend(nav.kept_sections.iter().copied());
         tabs.extend(nav.section);
         if current == Route::Current {
             tabs.push(current);
@@ -255,6 +292,42 @@ impl TodoView {
             }
             self.select_tab_destination(view, window, cx);
         }
+    }
+
+    pub(super) fn can_close_section(&self, route: Route) -> bool {
+        let nav = &self.projects;
+        nav.page_count() > 1 && (nav.section == Some(route) || nav.kept_sections.contains(&route))
+    }
+
+    pub(super) fn close_route(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
+        if let Route::Project(id) = route {
+            self.close_project_tab(id, window, cx);
+            return;
+        }
+        if !self.can_close_section(route) {
+            return;
+        }
+        self.close_project_menu(window, cx);
+        if Route::current(&self.view) == route {
+            let routes = self.tab_routes();
+            let Some(slot) = routes.iter().position(|r| *r == route) else { return };
+            let next = routes[slot + 1..].iter().chain(routes[..slot].iter().rev()).find_map(|r| r.view());
+            let Some(target) = next else { return };
+            self.select_view(target, window, cx);
+            if self.load_error.is_some() || Route::current(&self.view) == route {
+                return;
+            }
+        }
+        let slot = self.projects.kept_sections.iter().position(|&r| r == route)
+            .unwrap_or(self.projects.kept_sections.len());
+        if self.projects.section == Some(route) {
+            self.projects.section = None;
+        }
+        self.projects.kept_sections.retain(|&r| r != route);
+        self.projects.reveal.set(None);
+        self.refresh_project_shortcuts(cx);
+        self.projects.last_closed_section = Some((route, slot));
+        self.tab_notice(Notice::Closed(route), cx);
     }
 
     pub(super) fn change_smart_pin(&mut self, route: Route, shift: Option<isize>, cx: &mut Context<Self>) {
@@ -375,7 +448,7 @@ impl TodoView {
     pub(super) fn undo_tab_notice(&mut self, notice: Notice, window: &mut Window, cx: &mut Context<Self>) {
         self.projects.notice = None;
         match notice {
-            Notice::Closed(id) => self.open_project_tab(id, window, cx),
+            Notice::Closed(route) => self.select_route(route, window, cx),
             Notice::Group(previous) => {
                 let valid = self.lists.iter().map(|l| l.id).filter(|id| !self.is_list_archived(*id)).collect();
                 if self.projects.saved.undo_close_many(&self.store, &valid).is_err() {

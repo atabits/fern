@@ -105,6 +105,11 @@ def run_clean(stream):
         click(550, 27, 2)
         capture('clean-start')
         assert clean_state()[1] == []
+        click(145, 103, 2)
+        capture('auto-sections')
+        click(550, 27, 2)
+        capture('auto-section-back')
+        assert clean_state()[1] == []
         click(145, 317)
         capture('auto-one')
         click(145, 354)

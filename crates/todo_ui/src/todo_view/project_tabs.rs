@@ -422,7 +422,7 @@ impl TodoView {
             .on_click(|_, _, cx| cx.stop_propagation())
             // Let a click on the trigger toggle the existing popover before dismissing it.
             // Closing it on left mouse-down would reopen it on that same click.
-            .on_mouse_down_out(cx.listener(|this, event, window, cx| {
+            .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                 if event.button != MouseButton::Left {
                     this.close_project_menu(window, cx);
                 }

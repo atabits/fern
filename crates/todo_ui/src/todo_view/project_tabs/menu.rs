@@ -128,7 +128,7 @@ impl TodoView {
         let commands = self.project_commands(menu, i18n::t(cx), cx);
         let title = match menu {
             Menu::Actions(id) => self.projects.paths.get(&id).cloned(),
-            Menu::Smart(route) => Some(route.name(i18n::t(cx)).to_owned()),
+            Menu::Smart(route) => Some(route.name(i18n::t(cx), &self.filters)),
             _ => None,
         };
         popover(cx)

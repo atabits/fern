@@ -1080,6 +1080,8 @@ pub const PL: Strings = Strings {
     project_tabs_right: "Przenieś w prawo",
     project_tabs_dismissed: "Zamknięto kartę",
     project_tabs_smart: "Widoki",
+    project_tabs_keep_short: "Zachowaj",
+    project_tabs_more: "Jeszcze {n}",
     project_tabs_keep: "Zachowaj kartę",
     project_tabs_preview: "Podgląd · kliknij dwukrotnie, aby zachować",
     project_tabs_draft: "Niewysłana wersja robocza",

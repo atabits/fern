@@ -1076,6 +1076,8 @@ pub static ZH_CN: Strings = Strings {
     project_tabs_right: "向右移动标签页",
     project_tabs_dismissed: "标签页已关闭",
     project_tabs_smart: "视图",
+    project_tabs_keep_short: "保留",
+    project_tabs_more: "另有 {n} 个",
     project_tabs_keep: "保留标签页",
     project_tabs_preview: "预览 · 双击保留",
     project_tabs_draft: "未提交的草稿",

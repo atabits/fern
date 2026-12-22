@@ -1080,6 +1080,8 @@ pub const ES: Strings = Strings {
     project_tabs_right: "Mover a la derecha",
     project_tabs_dismissed: "Pestaña cerrada",
     project_tabs_smart: "Vistas",
+    project_tabs_keep_short: "Mantener",
+    project_tabs_more: "{n} más",
     project_tabs_keep: "Mantener pestaña",
     project_tabs_preview: "Vista previa · doble clic para mantenerla",
     project_tabs_draft: "Borrador sin enviar",

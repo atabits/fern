@@ -1080,6 +1080,8 @@ pub const JA: Strings = Strings {
     project_tabs_right: "タブを右に移動",
     project_tabs_dismissed: "タブを閉じました",
     project_tabs_smart: "ビュー",
+    project_tabs_keep_short: "残す",
+    project_tabs_more: "他 {n} 件",
     project_tabs_keep: "タブを保持",
     project_tabs_preview: "プレビュー · ダブルクリックで保持",
     project_tabs_draft: "未送信の下書き",

@@ -1255,6 +1255,8 @@ pub struct Strings {
     pub project_tabs_right: &'static str,
     pub project_tabs_dismissed: &'static str,
     pub project_tabs_smart: &'static str,
+    pub project_tabs_keep_short: &'static str,
+    pub project_tabs_more: &'static str,
     pub project_tabs_keep: &'static str,
     pub project_tabs_preview: &'static str,
     pub project_tabs_draft: &'static str,

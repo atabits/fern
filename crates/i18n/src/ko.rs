@@ -1080,6 +1080,8 @@ pub const KO: Strings = Strings {
     project_tabs_right: "탭을 오른쪽으로 이동",
     project_tabs_dismissed: "탭을 닫았습니다",
     project_tabs_smart: "보기",
+    project_tabs_keep_short: "유지",
+    project_tabs_more: "{n}개 더",
     project_tabs_keep: "탭 유지",
     project_tabs_preview: "미리보기 · 두 번 클릭하여 유지",
     project_tabs_draft: "보내지 않은 초안",

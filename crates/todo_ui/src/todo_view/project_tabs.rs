@@ -55,6 +55,7 @@ pub(super) struct ProjectNav {
     closed: Vec<Id>,
     notice: Option<(Option<Id>, gpui::Task<()>)>,
     strip_scroll: gpui::ScrollHandle,
+    fixed_width: std::cell::Cell<Pixels>,
     // Only reveal the active tab after a switch, resize or reorder, never on each frame.
     reveal: std::cell::Cell<Option<(Id, usize, usize, i32)>>,
     paths: HashMap<Id, String>,
@@ -112,6 +113,7 @@ impl TodoView {
             closed: Vec::new(),
             notice: None,
             strip_scroll: gpui::ScrollHandle::new(),
+            fixed_width: std::cell::Cell::new(px(0.)),
             reveal: std::cell::Cell::new(None),
             paths: HashMap::new(),
             input,
@@ -930,5 +932,22 @@ mod tests {
             assert_eq!(view.read(cx).view, View::List(list));
             assert_eq!(view.read(cx).projects.tabs, [board, list, other]);
         });
+
+        // Two regular slots next to one pin. Revealing a third title must not expose
+        // a detached close button from the hidden first title or move the pin.
+        let fourth = store.create_list("A long fourth project").unwrap().id;
+        cx.update(|window, cx| view.update(cx, |v, cx| {
+            v.toggle_project_pin(board, window, cx);
+            v.select_view(View::List(fourth), window, cx);
+        }));
+        cx.simulate_resize(gpui::size(px(640.), px(700.)));
+        cx.run_until_parked();
+        let strip = cx.debug_bounds("project-tabs").unwrap();
+        let pin = cx.debug_bounds(format!("project-tab-{board}").leak()).unwrap();
+        let active = cx.debug_bounds(format!("project-tab-{fourth}").leak()).unwrap();
+        let hidden_close = cx.debug_bounds(format!("project-close-{list}").leak()).unwrap();
+        assert_eq!(pin.left(), strip.left());
+        assert!(active.right() <= strip.right() && active.left() >= pin.right());
+        assert!(hidden_close.right() <= pin.right(), "{hidden_close:?} overlaps {strip:?}");
     }
 }

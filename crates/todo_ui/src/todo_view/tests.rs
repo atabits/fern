@@ -6345,6 +6345,8 @@ fn project_tabs_narrow_pane_preserves_current_tab_and_header_actions(cx: &mut Te
         cx.simulate_resize(gpui::size(px(402.), px(660.)));
         cx.run_until_parked();
         let tab = cx.debug_bounds(format!("project-tab-{current}").leak()).unwrap();
+        let strip = cx.debug_bounds("project-tabs").expect("tab strip");
+        assert!(tab.left() >= strip.left() && tab.right() <= strip.right(), "{code}: {tab:?} outside {strip:?}");
         let more = cx.debug_bounds("project-tabs-more").unwrap();
         let sort = cx.debug_bounds("task-sort-menu-trigger").unwrap();
         let actions = cx.debug_bounds("todo-header-more").unwrap();
@@ -6357,5 +6359,10 @@ fn project_tabs_narrow_pane_preserves_current_tab_and_header_actions(cx: &mut Te
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         cx.update(|_, cx| assert_eq!(view.read(cx).view, View::List(current)));
+        cx.simulate_resize(gpui::size(px(1320.), px(700.)));
+        cx.run_until_parked();
+        let wide = cx.debug_bounds("project-tabs").unwrap();
+        let current_tab = cx.debug_bounds(format!("project-tab-{current}").leak()).unwrap();
+        assert!(current_tab.left() >= wide.left() && current_tab.right() <= wide.right());
     }
 }

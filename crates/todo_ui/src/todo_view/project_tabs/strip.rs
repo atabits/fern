@@ -57,7 +57,7 @@ impl TodoView {
         let mut tab = h_flex()
             .id(SharedString::from(format!("project-tab-{id}")))
             .debug_selector(move || format!("project-tab-{id}"))
-            .role(gpui::Role::Button).aria_label(hint.clone()).aria_selected(selected)
+            .role(gpui::Role::Tab).aria_label(hint.clone()).aria_selected(selected)
             .relative().flex_none().w(px(if pinned { PIN } else { width })).h(px(43.))
             .rounded_t(px(10.)).cursor_pointer()
             .when(selected, |el| el.bg(colors.background)
@@ -155,6 +155,9 @@ impl TodoView {
         h_flex().id(id).debug_selector(move || id.to_owned())
             .role(gpui::Role::Button).aria_label(hint).aria_expanded(open).tab_index(0)
             .relative().size(px(32.)).flex_none().justify_center().rounded(px(8.)).cursor_pointer()
+            .when(menu == Menu::Open, |el| el.aria_keyshortcuts(
+                if cfg!(target_os = "macos") { "Meta+T" } else { "Control+T" },
+            ))
             .when(open, |el| el.bg(colors.element_selected))
             .when(self.projects.menu.is_none(), |el| el.tooltip(Tooltip::text(tooltip)))
             .hover(|s| s.bg(colors.ghost_element_hover))
@@ -184,6 +187,8 @@ impl TodoView {
         let (tab_width, viewport) = tab_sizes(nav.tabs.len(), nav.pins.len(), width);
         let projects: HashMap<_, _> = self.lists.iter().map(|item| (item.id, item)).collect();
         let mut row = h_flex().id("project-tabs").debug_selector(|| "project-tabs".to_owned())
+            .role(gpui::Role::TabList).aria_label(i18n::t(cx).project_tabs_active)
+            .aria_orientation(gpui::Orientation::Horizontal)
             .flex_shrink(1.).min_w_0().w(px(viewport)).h(px(43.))
             .overflow_x_scroll().track_scroll(&nav.strip_scroll);
         for (ix, &id) in nav.tabs.iter().enumerate() {
@@ -194,7 +199,15 @@ impl TodoView {
         if let Some(ix) = nav.tabs.iter().position(|&id| id == current) {
             let key = (current, ix, nav.tabs.len(), viewport as i32);
             if nav.reveal.replace(Some(key)) != Some(key) {
-                nav.strip_scroll.scroll_to_item(ix);
+                // GPUI's scroll_to_item reads the preceding frame's viewport. Use the
+                // measured widths of the new row even on its first frame after a resize.
+                let left = PIN * ix.min(nav.pins.len()) as f32
+                    + tab_width * ix.saturating_sub(nav.pins.len()) as f32;
+                let item_width = if ix < nav.pins.len() { PIN } else { tab_width };
+                let current = -f32::from(nav.strip_scroll.offset().x);
+                let start = (left + item_width - viewport).max(0.).min(left);
+                let offset = current.clamp(start, left);
+                nav.strip_scroll.set_offset(gpui::point(px(-offset), px(0.)));
             }
         }
         h_flex().flex_1().min_w_0().h(px(43.))

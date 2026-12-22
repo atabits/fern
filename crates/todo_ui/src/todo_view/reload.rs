@@ -282,6 +282,7 @@ impl TodoView {
         self.filters = snapshot.filters;
         self.refresh_list_colors();
         self.refresh_archived_list_ids();
+        self.refresh_project_shortcuts(cx);
         if switched {
             self.active_inline_project = None;
         } else if let Some(active_sub) = self.active_inline_project {
@@ -482,6 +483,9 @@ impl TodoView {
             self.timeline_visibility_changed(cx);
         }
         self.sync_kanban_column_state(cx);
+        if switched {
+            self.restore_project_position(cx);
+        }
         self.refresh.mark_clean(cx);
         cx.notify();
     }

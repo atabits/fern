@@ -79,6 +79,7 @@ mod list_render;
 mod menus;
 mod panel_dnd;
 mod panel_dnd_moves;
+mod project_tabs;
 mod quick_add;
 mod quick_add_popovers;
 mod reload;
@@ -261,6 +262,7 @@ pub struct TodoView {
     collapsed_tags: HashSet<String>,
     tags_collapsed: bool,
     search_input: Entity<TextInput>,
+    projects: project_tabs::ProjectNav,
     closed_range: ClosedRange,
     closed_lists: Option<Vec<Option<Id>>>,
     show_details: bool,
@@ -378,6 +380,7 @@ impl TodoView {
         cx.observe_global::<CurrentLocale>(|this, cx| {
             let strings = i18n::t(cx);
             this.sync_input_placeholder(cx);
+            this.project_locale_changed(strings, cx);
             this.search_input.update(cx, |input, cx| input.set_placeholder(strings.search_placeholder, cx));
             for (_, input) in this.kanban.quick_adds.values() {
                 input.update(cx, |input, cx| input.set_placeholder(strings.add_task, cx));
@@ -451,8 +454,10 @@ impl TodoView {
         let detail_width = width("detail_width", DETAIL_WIDTH).max(DETAIL_MIN_WIDTH);
         let narrow_viewport = window.viewport_size().width < px(NARROW_WINDOW);
         let window_handle = window.window_handle();
+        let projects = Self::new_project_nav(&store, window, cx);
         let mut this = Self {
             window_handle,
+            projects,
             store,
             view: View::Inbox,
             tasks: Vec::new(),
@@ -983,7 +988,10 @@ impl Render for TodoView {
             (empty, None)
         };
 
+        let pane_width = view_width - if self.show_lists { lists_width } else { 0. }
+            - if detail_open { detail_width } else { 0. };
         let list = self.render_list_pane(
+            pane_width,
             board,
             kanban_view,
             kanban_only,

@@ -173,6 +173,7 @@ impl TodoView {
         }
         if self.quick_add.input.focus_handle(cx).is_focused(window)
             || self.overlays.tag_menu.focused(window, cx)
+            || self.project_input_focused(window, cx)
             || self.search_input.focus_handle(cx).is_focused(window)
             || self.timeline.tz_input.focus_handle(cx).is_focused(window)
         {
@@ -336,6 +337,7 @@ impl TodoView {
     }
 
     pub(super) fn reset_view_transients(&mut self, cx: &mut Context<Self>) {
+        self.projects.reset();
         self.multi_selected.clear();
         self.selection_anchor = None;
         self.batch_menu = None;
@@ -388,9 +390,11 @@ impl TodoView {
         self.list_activity = None;
         if self.view != view {
             self.finish_title_edit(true, cx);
+            self.remember_project_position(cx);
             self.reset_view_transients(cx);
             self.view = view;
             self.reload_inner(true, false, cx);
+            self.note_project_visit(cx);
         } else if self.refresh.is_dirty() {
             self.reload_inner(true, false, cx);
         }
@@ -402,6 +406,7 @@ impl TodoView {
         self.list_activity = None;
         if self.view != View::All {
             self.finish_title_edit(true, cx);
+            self.remember_project_position(cx);
             self.reset_view_transients(cx);
             self.view = View::All;
             self.list_state = Self::new_list_state();

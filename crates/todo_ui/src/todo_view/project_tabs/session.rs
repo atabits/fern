@@ -1,0 +1,165 @@
+//! Only local navigation metadata crosses a restart. No task content, search
+//! queries, pending inputs, attachments or order changes are written to the feed.
+use super::*;
+use serde_json::{Value, json};
+
+const SESSION: &str = "project_tabs:session:v1";
+
+fn key(view: &View) -> Option<String> {
+    Some(match view {
+        View::List(id) => format!("list:{id}"),
+        View::Inbox => "inbox".into(),
+        View::Today => "today".into(),
+        View::Tomorrow => "tomorrow".into(),
+        View::Next7Days => "week".into(),
+        View::All => "all".into(),
+        View::Filter(id) => format!("filter:{id}"),
+        View::Day(date) => format!("day:{date}"),
+        _ => return None,
+    })
+}
+
+fn offset(handle: &gpui::ScrollHandle) -> [f32; 2] {
+    let p = handle.offset();
+    [p.x.into(), p.y.into()]
+}
+
+fn read_handle(value: &Value) -> gpui::ScrollHandle {
+    let handle = gpui::ScrollHandle::new();
+    let pixel = |v: &Value| px(v.as_f64().unwrap_or_default().clamp(-10_000_000., 0.) as f32);
+    handle.set_offset(gpui::point(pixel(&value[0]), pixel(&value[1])));
+    handle
+}
+
+impl Position {
+    fn encode(&self) -> Option<Value> {
+        let view = key(&self.view)?;
+        let columns: serde_json::Map<_, _> = self.columns.iter()
+            .filter(|(k, h)| !k.starts_with("tag:") && offset(h) != [0., 0.])
+            .take(128)
+            .map(|(k, h)| (k.clone(), json!(offset(h)))).collect();
+        Some(json!({
+            "view": view,
+            "selected": self.selected.map(|id| id.to_string()),
+            "board": offset(&self.board),
+            "timeline": offset(&self.timeline),
+            "columns": columns,
+            "list": self.list.as_ref().map(|top| (top.item_ix, f32::from(top.offset_in_item))),
+        }))
+    }
+
+    fn decode(view: View, data: &Value) -> Self {
+        let columns = data["columns"].as_object().into_iter().flatten()
+            .filter(|(key, _)| key.len() <= 96)
+            .take(128).map(|(k, v)| (k.clone(), read_handle(v))).collect();
+        let list = data["list"][0].as_u64().map(|ix| gpui::ListOffset {
+            item_ix: ix.min(10_000_000) as usize,
+            offset_in_item: px(data["list"][1].as_f64().unwrap_or_default().clamp(0., 8192.) as f32),
+        });
+        Self {
+            view,
+            selected: data["selected"].as_str().and_then(|s| s.parse().ok()),
+            board: read_handle(&data["board"]),
+            timeline: read_handle(&data["timeline"]),
+            columns,
+            list,
+        }
+    }
+}
+
+impl TodoView {
+    pub(super) fn resumable(view: &View) -> bool {
+        !matches!(view, View::Summary | View::Search(_) | View::Completed | View::Trash | View::WontDo)
+    }
+
+    pub(super) fn current_tab_position(&self) -> Position {
+        Position {
+            view: self.view.clone(),
+            selected: self.selected.filter(|_| !self.is_multi_selecting()),
+            board: self.kanban.scroll.clone(),
+            timeline: self.timeline.scroll.clone(),
+            columns: self.kanban.col_scrolls.clone(),
+            list: (!self.uses_board_layout()).then(|| self.list_state.logical_scroll_top()),
+        }
+    }
+
+    /// Called from normal close, quit and update/restart, never on every scroll event.
+    pub fn save_tab_session(&self) {
+        if self.load_error.is_some() || self.loaded_view.as_ref() != Some(&self.view) {
+            return;
+        }
+        let current = self.current_tab_position();
+        let positions: Vec<_> = std::iter::once(&current).chain(self.projects.positions.iter())
+            .filter(|position| !matches!(position.view, View::List(id) if !self.projects.tabs.contains(&id) || self.is_list_archived(id)))
+            .filter_map(Position::encode)
+            .take(POSITION_HISTORY)
+            .collect();
+        let data = json!({
+            "active": positions.first().map(|p| &p["view"]),
+            "sidebar": self.show_lists,
+            "preview": self.projects.saved.preview_id().map(|id| id.to_string()),
+            "positions": positions,
+        });
+        if let Err(err) = self.store.set_setting(SESSION, &data.to_string()) {
+            desktop_common::logging::log_warn("project_tabs", format!("cannot save session: {err:#}"));
+        }
+    }
+
+    fn session_view(&self, value: &Value) -> Option<View> {
+        let name = value.as_str()?;
+        match name {
+            "inbox" => Some(View::Inbox),
+            "today" => Some(View::Today),
+            "tomorrow" => Some(View::Tomorrow),
+            "week" => Some(View::Next7Days),
+            "all" => Some(View::All),
+            _ => {
+                let (kind, value) = name.split_once(':')?;
+                match kind {
+                    "day" => Some(View::Day(value.parse().ok()?)),
+                    "list" => {
+                        let id = value.parse().ok()?;
+                        self.projects.tabs.contains(&id).then_some(View::List(id))
+                    }
+                    "filter" => {
+                        let id = value.parse().ok()?;
+                        self.filters.iter().any(|(filter, _)| filter.id == id).then_some(View::Filter(id))
+                    }
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Validate against the first real snapshot. Missing projects may be temporarily
+    /// unavailable during sync. Ignore their session position without pruning OPEN.
+    pub(in crate::todo_view) fn restore_tab_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.load_error.is_some() {
+            return;
+        }
+        let Some(data) = self.store.setting(SESSION).ok().flatten()
+            .filter(|s| s.len() <= 1_048_576)
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .filter(|v| v.is_object()) else { return };
+        if let Some(show) = data["sidebar"].as_bool() {
+            self.show_lists = show;
+        }
+        if let Some(id) = data["preview"].as_str().and_then(|s| s.parse().ok())
+            && !self.is_list_archived(id) && self.lists.iter().any(|l| l.id == id)
+            && !self.projects.tabs.contains(&id)
+        {
+            self.projects.saved.resume_preview(id);
+            self.refresh_project_shortcuts(cx);
+        }
+        let mut seen = HashSet::new();
+        self.projects.positions = data["positions"].as_array().into_iter().flatten().take(POSITION_HISTORY)
+            .filter_map(|item| {
+                let view = self.session_view(&item["view"])?;
+                seen.insert(view.clone()).then(|| Position::decode(view, item))
+            }).collect();
+        let Some(active) = self.session_view(&data["active"]) else { return };
+        self.view = active;
+        self.reload_inner(true, false, cx);
+        window.focus(&self.list_focus, cx);
+    }
+}

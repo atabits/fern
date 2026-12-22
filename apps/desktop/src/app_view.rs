@@ -151,7 +151,7 @@ impl AppView {
                     crate::tray::restore_main_window();
                     window.activate_window();
                 } else {
-                    view.flush_window_state();
+                    view.flush_window_state(cx);
                     view.unmount_all_plugin_views(cx);
                     view.close_settings(cx);
                 }
@@ -513,7 +513,8 @@ impl AppView {
         }));
     }
 
-    fn flush_window_state(&mut self) {
+    fn flush_window_state(&mut self, cx: &App) {
+        self.todo.read(cx).save_tab_session();
         self.window_bounds_save_task = None;
         if let Some(state) = &self.last_window_state {
             desktop_common::window_state::save(&self.store, state);
@@ -522,7 +523,7 @@ impl AppView {
 
     fn shutdown_for_main_window_close(&mut self, cx: &mut Context<Self>) {
         self.stop_cloud_realtime(cx);
-        self.flush_window_state();
+        self.flush_window_state(cx);
         self.unmount_all_plugin_views(cx);
         self.close_settings(cx);
         PluginHost::shutdown(cx);

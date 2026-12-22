@@ -130,6 +130,14 @@ impl ListDialog {
         }
     }
 
+    /// Carry the user's project search into a new project without saving it.
+    pub fn suggest_name(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.editing.is_none() && self.name.read(cx).text().is_empty() {
+            self.name.update(cx, |field, cx| field.set_text(name, cx));
+            cx.notify();
+        }
+    }
+
     fn save(&mut self, cx: &mut Context<Self>) {
         self.draft.name = self.name.read(cx).text().trim().to_owned();
         if self.draft.name.is_empty() {

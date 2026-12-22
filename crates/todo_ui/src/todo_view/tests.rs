@@ -5783,10 +5783,10 @@ fn list_pane_header_quick_add_and_rows_share_vertical_alignment(cx: &mut gpui::T
         assert_eq!(toggle.left() + px(4.), expected_left, "{label}: header sidebar icon aligns with column edge");
         assert_eq!(qa_box.right(), expected_right, "{label}: quick-add right edge");
         assert_eq!(row.right(), expected_right, "{label}: row right edge must match quick-add");
-        // The project strip spans both panes. Other headers stay inside the list pane.
+        // The tab strip spans both panes, including smart views with open projects.
         let header = cx.debug_bounds("todo-task-header").expect("header rendered");
         let header_right = cx.update(|window, cx| {
-            if matches!(view.read(cx).view, View::List(_)) {
+            if view.read(cx).uses_tab_bar() {
                 window.viewport_size().width
             } else {
                 pane.right()
@@ -6241,7 +6241,7 @@ fn project_tabs_open_pin_search_and_switch_without_reopening_sidebar(cx: &mut Te
         cx.simulate_click(center, Modifiers::default());
         cx.run_until_parked();
     };
-    click(cx, "project-switch-button".into());
+    click(cx, "project-tabs-add".into());
     assert!(cx.debug_bounds("project-switcher").is_some());
     assert!(cx.debug_bounds(format!("project-choice-{archived}").leak()).is_none());
     click(cx, format!("project-pin-{work}"));

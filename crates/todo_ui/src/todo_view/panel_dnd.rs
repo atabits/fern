@@ -85,6 +85,7 @@ impl TodoView {
     pub(super) fn panel_event(&mut self, event: lists_panel::PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
         use lists_panel::PanelEvent;
         match event {
+            PanelEvent::OpenProject { id, keep } => return self.select_sidebar_project(id, keep, window, cx),
             PanelEvent::ToggleFolder(id) => {
                 if !self.collapsed_folders.remove(&id) {
                     self.collapsed_folders.insert(id);

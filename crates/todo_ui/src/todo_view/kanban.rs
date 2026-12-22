@@ -634,6 +634,7 @@ impl TodoView {
             let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.add_task, cx));
             let key_for_sub = key.clone();
             cx.subscribe(&input, |this, input, _: &Changed, cx| {
+                this.track_tab_input(cx);
                 let text = input.read(cx).text().to_owned();
                 let list_names = fern_core::quick_add::list_match_candidates(&this.lists);
                 let parsed = fern_core::parse_quick_add_with_horizons(
@@ -673,6 +674,7 @@ impl TodoView {
         let strings = i18n::t(cx);
         let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.add_task, cx));
         cx.subscribe(&input, |this, input, _: &Changed, cx| {
+            this.track_tab_input(cx);
             let text = input.read(cx).text().to_owned();
             let list_names = fern_core::quick_add::list_match_candidates(&this.lists);
             let parsed = fern_core::parse_quick_add_with_horizons(

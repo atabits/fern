@@ -1,5 +1,5 @@
 //! Session-only inputs. Text, tags, attachments and date choices never enter tab settings.
-//! Other smart lists share their original input and each project gets an independent draft.
+//! An Inbox draft must never appear in Today or inherit another tab's target.
 use super::*;
 
 #[derive(Default)]
@@ -17,35 +17,29 @@ struct ColumnAdd {
 
 #[derive(Default)]
 pub(super) struct Drafts {
-    owner: Option<Id>,
+    owner: Option<View>,
     pub(super) inline: Option<Id>,
-    lists: HashMap<Option<Id>, PendingAdd>,
-    columns: HashMap<Id, ColumnAdd>,
-}
-
-fn owner(view: &View) -> Option<Id> {
-    match view {
-        View::List(id) => Some(*id),
-        _ => None,
-    }
+    lists: HashMap<View, PendingAdd>,
+    columns: HashMap<View, ColumnAdd>,
 }
 
 impl TodoView {
     // Called only after a successful snapshot, including a redirect after a remote delete.
     pub(in crate::todo_view) fn sync_project_input(&mut self, cx: &mut Context<Self>) {
-        let next = owner(&self.view);
+        let next = self.view.clone();
         let saved = &mut self.projects.pending;
-        if saved.owner == next {
+        if saved.owner.as_ref() == Some(&next) {
             return;
         }
         let text = self.quick_add.input.read(cx).text().to_owned();
         let draft = std::mem::take(&mut self.quick_add.draft);
         let inline = saved.inline.take();
         let editing = !text.is_empty();
-        if editing || draft != AddDraft::default() {
-            saved.lists.insert(saved.owner, PendingAdd { text, draft, inline });
+        if let Some(previous) = saved.owner.replace(next.clone())
+            && (editing || draft != AddDraft::default())
+        {
+            saved.lists.insert(previous, PendingAdd { text, draft, inline });
         }
-        saved.owner = next;
         let pending = saved.lists.remove(&next).unwrap_or_default();
         self.quick_add.draft = pending.draft;
         self.quick_add.templates_open = false;
@@ -59,7 +53,7 @@ impl TodoView {
             self.quick_add.input.update(cx, |input, cx| input.set_text(pending.text, cx));
             self.update_quick_add_hint(cx);
         }
-        if let (Some(root), Some(child)) = (next, pending.inline)
+        if let (View::List(root), Some(child)) = (next, pending.inline)
             && self.preferences.show_subprojects_in_list
             && !self.is_list_archived(root)
             && fern_core::ListTree::build(&self.lists).active_descendants(root).iter().any(|l| l.id == child)
@@ -72,33 +66,45 @@ impl TodoView {
     /// A plugin may finish adding a task after a switch, even when both tabs contain
     /// identical text. Consume only the submitted draft in the originating tab.
     pub(in crate::todo_view) fn finish_background_add(&mut self, view: &View, text: &str, draft: &AddDraft) -> bool {
-        let source = owner(view);
         let saved = &mut self.projects.pending;
-        if saved.owner == source {
+        if saved.owner.as_ref() == Some(view) {
             return false;
         }
-        if saved.lists.get(&source).is_some_and(|item| item.text == text && &item.draft == draft) {
-            saved.lists.remove(&source);
+        if saved.lists.get(view).is_some_and(|item| item.text == text && &item.draft == draft) {
+            saved.lists.remove(view);
         }
         true
     }
 
-    pub(super) fn stash_column_input(&mut self, id: Id, cx: &App) {
+    pub(super) fn has_tab_draft(&self, view: &View, cx: &App) -> bool {
+        let pending = &self.projects.pending;
+        let typed = |input: &Entity<TextInput>| !input.read(cx).text().is_empty();
+        let live = self.view == *view && (
+            typed(&self.quick_add.input) || self.quick_add.draft != AddDraft::default()
+            || self.kanban.column_add.as_ref().is_some_and(|(_, _, input)| typed(input))
+            || self.kanban.quick_adds.values().any(|(_, input)| typed(input))
+        );
+        live || pending.lists.contains_key(view)
+            || pending.columns.get(view).is_some_and(|column| typed(&column.input))
+            || self.projects.drafts.contains_key(view)
+    }
+
+    pub(super) fn stash_column_input(&mut self, cx: &App) {
         if let Some((key, target, input)) = self.kanban.column_add.take()
             && !input.read(cx).text().is_empty()
         {
-            self.projects.pending.columns.insert(id, ColumnAdd { key, target, input });
+            self.projects.pending.columns.insert(self.view.clone(), ColumnAdd { key, target, input });
         }
     }
 
-    pub(super) fn restore_column_input(&mut self, id: Id, cx: &App) {
+    pub(super) fn restore_column_input(&mut self, cx: &App) {
         if !self.kanban.enabled || self.kanban.quick_add || self.kanban.column_add.is_some() {
             return;
         }
-        let Some(pending) = self.projects.pending.columns.get(&id) else { return };
+        let Some(pending) = self.projects.pending.columns.get(&self.view) else { return };
         let columns = self.board_columns(i18n::t(cx), cx);
         if columns.iter().any(|c| c.key == pending.key && c.drop.as_ref() == Some(&pending.target))
-            && let Some(saved) = self.projects.pending.columns.remove(&id)
+            && let Some(saved) = self.projects.pending.columns.remove(&self.view)
         {
             self.kanban.column_add = Some((saved.key, saved.target, saved.input));
         }

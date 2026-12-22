@@ -21,6 +21,8 @@ pub struct ProjectTabs {
     open: Vec<Id>,
     // Closing a tab never deletes or archives its project. Undo is window-local.
     closed: Vec<(Id, usize)>,
+    preview: Option<Id>,
+    last_batch: Vec<(Id, usize)>,
 }
 
 impl ProjectTabs {
@@ -35,7 +37,7 @@ impl ProjectTabs {
         };
         let mut recent = read(RECENT);
         recent.truncate(HISTORY);
-        Ok(Self { pins: read(PINS), recent, open: read(OPEN), closed: Vec::new() })
+        Ok(Self { pins: read(PINS), recent, open: read(OPEN), ..Default::default() })
     }
 
     fn save(store: &Store, key: &str, ids: &[Id]) -> Result<()> {
@@ -78,14 +80,47 @@ impl ProjectTabs {
         }
         Self::save(store, PINS, &pins)?;
         self.pins = pins;
+        if self.preview == Some(id) {
+            self.preview = None;
+        }
         self.closed.retain(|item| item.0 != id);
         Ok(())
     }
 
-    pub fn visit(&mut self, store: &Store, id: Id) -> Result<()> {
+    pub fn resume_preview(&mut self, id: Id) {
+        if !self.pins.contains(&id) && !self.open.contains(&id) {
+            self.preview = Some(id);
+            self.closed.retain(|entry| entry.0 != id);
+        }
+    }
+
+    pub fn preview_id(&self) -> Option<Id> {
+        self.preview
+    }
+
+    /// Only ordinary sidebar navigation can replace this transient slot. Neither
+    /// the old OPEN key nor pinned tabs ever contain transient projects.
+    pub fn preview(&mut self, store: &Store, id: Id) -> Result<()> {
+        self.resume_preview(id);
+        self.record_visit(store, id)
+    }
+
+    pub fn keep(&mut self, store: &Store, id: Id) -> Result<()> {
         if !self.pins.contains(&id) {
             self.ensure_open(store, id)?;
         }
+        if self.preview == Some(id) {
+            self.preview = None;
+        }
+        Ok(())
+    }
+
+    pub fn visit(&mut self, store: &Store, id: Id) -> Result<()> {
+        self.keep(store, id)?;
+        self.record_visit(store, id)
+    }
+
+    fn record_visit(&mut self, store: &Store, id: Id) -> Result<()> {
         if self.recent.first() == Some(&id) {
             return Ok(());
         }
@@ -100,18 +135,51 @@ impl ProjectTabs {
 
     /// Pinned projects cannot be accidentally closed with the middle button or Delete.
     pub fn close(&mut self, store: &Store, id: Id) -> Result<bool> {
-        let saved = Self::load(store)?;
-        if saved.pins.contains(&id) {
-            return Ok(false);
+        Ok(self.close_many(store, &[id])? != 0)
+    }
+
+    /// Only touch the exact visible IDs the caller selected. Preserve hidden
+    /// slots and re-check pins against disk. A failed write closes nothing.
+    pub fn close_many(&mut self, store: &Store, ids: &[Id]) -> Result<usize> {
+        let mut saved = Self::load(store)?;
+        let targets: HashSet<_> = ids.iter().filter(|id| !saved.pins.contains(id)).copied().collect();
+        let mut removed: Vec<_> = saved.open.iter().enumerate()
+            .filter(|(_, id)| targets.contains(*id))
+            .map(|(index, &id)| (id, index)).collect();
+        let remove_preview = self.preview.filter(|id| targets.contains(id));
+        if let Some(id) = remove_preview && !saved.open.contains(&id) {
+            removed.push((id, saved.open.len()));
         }
-        let mut open = saved.open;
-        let Some(slot) = open.iter().position(|&item| item == id) else { return Ok(false) };
-        open.remove(slot);
-        self.save_open(store, open)?;
-        self.closed.retain(|item| item.0 != id);
-        self.closed.insert(0, (id, slot));
+        if removed.is_empty() {
+            return Ok(0);
+        }
+        saved.open.retain(|id| !targets.contains(id));
+        self.save_open(store, saved.open)?;
+        if remove_preview.is_some() {
+            self.preview = None;
+        }
+        self.closed.retain(|entry| !targets.contains(&entry.0));
+        // Reopen left-to-right so each subsequent insertion has its original index.
+        self.closed.splice(0..0, removed.iter().copied());
         self.closed.truncate(HISTORY);
-        Ok(true)
+        self.last_batch = removed;
+        Ok(self.last_batch.len())
+    }
+
+    /// One Undo reopens the entire most recent group, including groups larger
+    /// than the bounded history. Never re-open deleted or archived projects.
+    pub fn undo_close_many(&mut self, store: &Store, active: &HashSet<Id>) -> Result<()> {
+        let saved = Self::load(store)?;
+        let mut open = saved.open;
+        for &(id, slot) in &self.last_batch {
+            if active.contains(&id) && !saved.pins.contains(&id) && !open.contains(&id) && self.preview != Some(id) {
+                open.insert(slot.min(open.len()), id);
+            }
+        }
+        self.save_open(store, open)?;
+        self.closed.retain(|(id, _)| !self.open.contains(id));
+        self.last_batch.clear();
+        Ok(())
     }
 
     /// Dragging or moving to the adjacent tab never crosses the pinned boundary.
@@ -146,6 +214,7 @@ impl ProjectTabs {
     pub fn strip(&self, lists: &[List], archived: &HashSet<Id>) -> (Vec<Id>, Vec<Id>) {
         let active: HashSet<_> = lists.iter().map(|l| l.id).filter(|id| !archived.contains(id)).collect();
         let tabs = self.pins.iter().chain(self.open.iter().filter(|id| !self.pins.contains(id)))
+            .chain(self.preview.iter().filter(|id| !self.open.contains(id) && !self.pins.contains(id)))
             .copied().filter(|id| active.contains(id)).collect();
         let closed = self.closed.iter().map(|item| item.0).filter(|id| active.contains(id)).collect();
         (tabs, closed)
@@ -268,6 +337,36 @@ mod tests {
         tabs.visit(&db, b)?;
         assert_eq!(row(&tabs), (vec![d, b, c, a], vec![]));
         assert_eq!(row(&ProjectTabs::load(&db)?), row(&tabs));
+        assert!(db.changes_since(cursor)?.0.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn project_tabs_preview_and_bulk_undo_are_local_and_keep_hidden_slots() -> Result<()> {
+        let db = Store::open_in_memory()?;
+        let ids: Vec<_> = (0..18).map(|i| db.create_list(&format!("P{i}")).map(|list| list.id)).collect::<Result<_>>()?;
+        let cursor = db.changes_since(0)?.1;
+        let mut tabs = ProjectTabs::load(&db)?;
+        for id in &ids[..16] {
+            tabs.visit(&db, *id)?;
+        }
+        tabs.toggle_pin(&db, ids[0])?;
+        tabs.preview(&db, ids[16])?;
+        tabs.preview(&db, ids[17])?;
+        tabs.preview(&db, ids[2])?;
+        assert_eq!(tabs.preview_id(), Some(ids[17]));
+        assert_eq!(ProjectTabs::load(&db)?.open, &ids[..16]);
+        let archived = HashSet::from([ids[5]]);
+        let row = tabs.strip(&db.lists()?, &archived).0;
+        assert_eq!(tabs.close_many(&db, &row)?, 15);
+        assert_eq!(tabs.strip(&db.lists()?, &archived).0, [ids[0]]);
+        assert_eq!(tabs.open, [ids[0], ids[5]]);
+        let mut active: HashSet<_> = ids.iter().copied().collect();
+        active.remove(&ids[9]);
+        tabs.undo_close_many(&db, &active)?;
+        let expected: Vec<_> = ids.iter().copied().filter(|id| ![ids[9], ids[16]].contains(id)).collect();
+        assert_eq!(tabs.open, expected);
+        assert!(tabs.closed.is_empty());
         assert!(db.changes_since(cursor)?.0.is_empty());
         Ok(())
     }

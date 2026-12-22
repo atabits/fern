@@ -78,7 +78,7 @@ impl Route {
 impl TodoView {
     pub(in crate::todo_view) fn uses_tab_bar(&self) -> bool {
         !matches!(self.view, View::Summary | View::Search(_))
-            && (matches!(self.view, View::List(_)) || !self.show_lists
+            && (Self::resumable(&self.view) || !self.show_lists
                 || !self.projects.tabs.is_empty() || !self.projects.smart.is_empty()
                 || self.projects.menu.is_some_and(Menu::searchable))
     }
@@ -103,6 +103,9 @@ impl TodoView {
             self.close_project_menu(window, cx);
             self.projects.notice = None;
             self.projects.reveal.set(None);
+            if self.view == view {
+                window.focus(&self.list_focus, cx);
+            }
             self.select_view(view, window, cx);
         }
     }

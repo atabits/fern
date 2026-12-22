@@ -346,12 +346,11 @@ impl TodoView {
         let rows = smart.into_iter().enumerate().map(|(i, route)| Entry {
             route, label: route.name(strings).to_owned(), group: Group::Smart, heading: query.is_empty() && i == 0,
         }).collect::<Vec<_>>();
-        if all_tabs {
-            nav.entries.splice(0..0, rows);
-        } else {
-            nav.entries.extend(rows);
-        }
-        nav.selected = nav.entries.iter().position(|item| Some(item.route) == selected).unwrap_or(0);
+        // Keep smart views discoverable even in a workspace with hundreds of projects.
+        // Enter on an empty + menu still opens the first project suggestion.
+        let first = if !all_tabs && query.is_empty() && !nav.entries.is_empty() { rows.len() } else { 0 };
+        nav.entries.splice(0..0, rows);
+        nav.selected = nav.entries.iter().position(|item| Some(item.route) == selected).unwrap_or(first);
         nav.scroll.reset(nav.entries.len());
         if !nav.entries.is_empty() {
             nav.scroll.scroll_to_reveal_item(nav.selected);
@@ -399,7 +398,9 @@ impl TodoView {
             if self.view != View::List(id) {
                 self.select_view(View::List(id), window, cx);
             } else {
-                // Re-selecting the active project in All tabs reveals it after a manual scroll.
+                // Re-selecting an active tab also restores keyboard navigation after
+                // the focused editor or the global search overlay has disappeared.
+                window.focus(&self.list_focus, cx);
                 cx.notify();
             }
         }

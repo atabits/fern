@@ -198,7 +198,9 @@ fn project_tabs_search_miss_offers_a_prefilled_dialog_and_never_creates_on_cance
     });
     let cursor = db.changes_since(0).unwrap().1;
     click(cx, "project-tabs-add");
-    cx.simulate_input("Coral studio");
+    cx.simulate_input("Coral");
+    cx.simulate_keystrokes("space");
+    cx.simulate_input("studio");
     cx.run_until_parked();
     click(cx, "create-from-tab");
     cx.update(|_, cx| assert!(view.read(cx).overlays.list_dialog.is_some()));
@@ -316,4 +318,41 @@ fn project_tabs_reopen_after_move_archive_delete_and_invalid_local_state(cx: &mu
     db.set_setting("project_tabs:smart:v1", "unknown\ntoday\ntoday\ninvalid").unwrap();
     check(cx, View::Inbox, true);
     assert_eq!(Route::load_pins(&db), [Route::Today]);
+}
+
+#[gpui::test]
+fn project_tabs_typing_in_a_temporary_kanban_column_keeps_it_without_sidebar_autosubmit(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let board = db.create_list("Kanban").unwrap().id;
+    let other = db.create_list("Other").unwrap().id;
+    db.set_setting(&format!("kanban:list:{board}"), "1").unwrap();
+    db.set_setting(&format!("kanban_workflow:list:{board}"), "1").unwrap();
+    db.set_setting("kanban:quick_add", "0").unwrap();
+    let cursor = db.changes_since(0).unwrap().1;
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(db.clone(), window, cx));
+    cx.simulate_resize(size(px(1460.), px(850.)));
+    cx.run_until_parked();
+    click(cx, &format!("lists-item-list-{board}"));
+    cx.update(|window, cx| view.update(cx, |v, cx| {
+        assert_eq!(v.projects.saved.preview_id(), Some(board));
+        v.focus_new_task(window, cx);
+    }));
+    cx.run_until_parked();
+    cx.simulate_input("Send only on Enter");
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.projects.saved.preview_id(), None);
+        assert!(v.has_tab_draft(&View::List(board), cx));
+    });
+    click(cx, &format!("lists-item-list-{other}"));
+    assert!(cx.debug_bounds(format!("tab-status-{board}").leak()).is_some());
+    click(cx, &format!("project-tab-{board}"));
+    cx.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.kanban.column_add.as_ref().unwrap().2.read(cx).text(), "Send only on Enter");
+        assert!(v.tasks.is_empty());
+    });
+    assert!(db.changes_since(cursor).unwrap().0.is_empty());
 }

@@ -9,7 +9,7 @@ const CONTROLS: f32 = 68.;
 
 #[derive(Clone)]
 struct DraggedTab {
-    id: Id,
+    route: Route,
     index: usize,
     label: String,
     color: Hsla,
@@ -51,10 +51,18 @@ fn tab_sizes(total: usize, pins: usize, available: f32) -> (usize, f32, f32) {
 
 impl TodoView {
     pub(in crate::todo_view) fn is_tab_navigation(&self, position: Point<Pixels>) -> bool {
+        // A sidebar click changes the same destination as a tab click. In the
+        // temporary Kanban editor it must never mean "submit this task".
+        let sidebar = self.panel_dnd.lists_scroll.bounds();
+        if self.show_lists && position.x >= sidebar.left() && position.x <= sidebar.right()
+            && position.y >= sidebar.top() && position.y <= sidebar.bottom()
+        {
+            return true;
+        }
         let bounds = self.projects.strip_scroll.bounds();
         self.uses_tab_bar() && (self.projects.menu.is_some()
             || (position.y >= bounds.top() && position.y <= bounds.bottom()
-                && position.x >= bounds.left() - self.projects.fixed_width.get()
+                && position.x >= bounds.left() - self.projects.fixed_width.get() - px(32.)
                 && position.x <= bounds.right() + px(CONTROLS)))
     }
 
@@ -70,6 +78,8 @@ impl TodoView {
         if pinned { hint.push_str(&format!(" · {}", strings.group_pinned)); }
         if draft { hint.push_str(&format!(" · {}", strings.project_tabs_draft)); }
         let menu = Menu::Smart(route);
+        let accent = colors.accent;
+        let position = self.projects.smart.iter().position(|item| *item == route);
         h_flex().id(SharedString::from(format!("tab-{}", route.slug())))
             .debug_selector(move || format!("tab-{}", route.slug()))
             .role(gpui::Role::Tab).aria_label(hint.clone()).aria_selected(selected)
@@ -87,6 +97,26 @@ impl TodoView {
                 cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.show_project_menu(menu, window, cx);
+                })))
+            .when_some(position, |el, index| el
+                .on_drag(DraggedTab { route, index, label: title.clone(), color: accent, pinned },
+                    |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                .drag_over::<DraggedTab>(move |s, dragged, _, _| {
+                    if dragged.route == route || matches!(dragged.route, Route::Project(_)) {
+                        s
+                    } else if dragged.index < index {
+                        s.border_r_2().border_color(accent)
+                    } else {
+                        s.border_l_2().border_color(accent)
+                    }
+                })
+                .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                    if dragged.route != route
+                        && let Some(old) = this.projects.smart.iter().position(|item| *item == dragged.route)
+                        && let Some(new) = this.projects.smart.iter().position(|item| *item == route)
+                    {
+                        this.change_smart_pin(dragged.route, Some(new as isize - old as isize), cx);
+                    }
                 })))
             .when(pinned || width >= 94., |el| el.child(
                 Icon::new(route.icon()).size(IconSize::Small).color(if selected { Color::Accent } else { Color::Icon })))
@@ -151,10 +181,10 @@ impl TodoView {
                     cx.stop_propagation();
                     this.show_project_menu(actions, window, cx);
                 }))
-                .on_drag(DraggedTab { id, index, label: label.clone(), color, pinned },
+                .on_drag(DraggedTab { route: Route::Project(id), index, label: label.clone(), color, pinned },
                     |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                 .drag_over::<DraggedTab>(move |s, dragged, _, _| {
-                    if dragged.id == id || dragged.pinned != pinned {
+                    if !matches!(dragged.route, Route::Project(source) if source != id) || dragged.pinned != pinned {
                         s
                     } else if dragged.index < index {
                         s.border_r_2().border_color(accent)
@@ -163,8 +193,10 @@ impl TodoView {
                     }
                 })
                 .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
-                    if dragged.id != id && dragged.pinned == pinned {
-                        this.move_project_tab(dragged.id, id, cx);
+                    if let Route::Project(source) = dragged.route
+                        && source != id && dragged.pinned == pinned
+                    {
+                        this.move_project_tab(source, id, cx);
                     }
                 })));
         if pinned {
@@ -203,7 +235,7 @@ impl TodoView {
                         h_flex().id(SharedString::from(format!("project-close-{id}")))
                             .debug_selector(move || format!("project-close-{id}"))
                             .role(gpui::Role::Button).aria_label(close.clone())
-                            .when(!selected, |el| el.opacity(0.).group_hover(group, |s| s.opacity(1.)))
+                            .when(!selected && !crate::touch::active(), |el| el.opacity(0.).group_hover(group, |s| s.opacity(1.)))
                             .flex_none().size(px(23.)).justify_center().rounded(px(6.)).cursor_pointer()
                             .hover(|s| s.bg(colors.text_muted.opacity(0.18)))
                             .tooltip(Tooltip::text(close))
@@ -250,7 +282,9 @@ impl TodoView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, window, cx| this.show_project_menu(menu, window, cx)))
             .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
+                // The popup editor is a child of the trigger. Its space and enter
+                // keystrokes must never toggle the trigger while entering a name.
+                if !open && matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
                     this.show_project_menu(menu, window, cx);
                     cx.stop_propagation();
                 }

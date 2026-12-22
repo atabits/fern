@@ -72,11 +72,16 @@ impl StripLayout {
         let left = (self.x(from) + delta).clamp(start, end);
         let middle = |i| self.x(i) + self.width(i) * 0.5;
         let mut to = from;
-        while to > first && left < middle(to - 1) {
-            to -= 1;
-        }
-        while to < last && left + width > middle(to + 1) {
-            to += 1;
+        // Only the leading edge can cross a neighbour. A wide, expanded pin
+        // can cover both centres at once: its trailing edge must not undo the move.
+        if delta < 0. {
+            while to > first && left < middle(to - 1) {
+                to -= 1;
+            }
+        } else {
+            while to < last && left + width > middle(to + 1) {
+                to += 1;
+            }
         }
         (left, to)
     }
@@ -305,5 +310,14 @@ mod tests {
         assert_eq!(layout.project(6, 1, -3000.), (0., 0));
         assert_eq!(layout.project(6, 4, -3000.), (0., 2));
         assert_eq!(layout.project(6, 2, 3000.).1, 5);
+        let wide = StripLayout::new(7, 3, 1190., Some(2), false);
+        assert!(wide.width(2) > 2. * PIN);
+        assert_eq!(wide.project(7, 2, -PIN * 0.49).1, 2);
+        assert_eq!(wide.project(7, 2, -PIN * 0.51).1, 1);
+        assert_eq!(wide.project(7, 2, -200.).1, 0);
+        let preview = StripLayout::new(3, 0, 840., Some(1), true);
+        assert!(preview.width(1) > preview.width(0));
+        assert_eq!(preview.project(3, 1, -MAX_TAB * 0.51).1, 0);
+        assert_eq!(preview.project(3, 1, MAX_TAB * 0.51).1, 2);
     }
 }

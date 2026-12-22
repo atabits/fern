@@ -450,6 +450,14 @@ impl TodoView {
         let pins = nav.smart.len() + nav.pins.len();
         let active = routes.iter().position(|&route| route == current);
         let preview = matches!(current, Route::Project(id) if nav.saved.preview_id() == Some(id));
+        // Today adds a 32pt toolbar action. Budget for it while it is among the
+        // closable tabs, otherwise closing its left neighbour moves every cross
+        // at the very moment Today takes focus.
+        let width = if current != Route::Today && routes[pins..].contains(&Route::Today) {
+            (width - 32.).max(width.min(CONTROLS + MIN_TAB))
+        } else {
+            width
+        };
         let hold = nav.strip.held(&routes, width, pins);
         let layout = hold.map(|(layout, _)| layout)
             .unwrap_or_else(|| StripLayout::new(routes.len(), pins, width, active, preview));

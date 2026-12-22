@@ -74,6 +74,33 @@ fn project_tabs_cross_has_one_anchor_and_does_not_jump_during_repeated_close(cx:
 }
 
 #[gpui::test]
+fn project_tabs_close_anchor_survives_today_toolbar_appearing_and_disappearing(cx: &mut TestAppContext) {
+    init(cx);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let ids = ["A", "B", "C", "D"].map(|s| store.create_list(s).unwrap().id);
+    let (view, app) = cx.add_window_view(|win, cx| {
+        let mut v = TodoView::new(store, win, cx);
+        v.toggle_lists(cx);
+        v.select_tab_destination(View::Today, win, cx);
+        for id in ids { v.select_tab_destination(View::List(id), win, cx); }
+        v.select_route(Route::Inbox, win, cx);
+        v
+    });
+    app.simulate_resize(size(px(1130.), px(720.)));
+    app.run_until_parked();
+    let target = bounds(app, "section-close-inbox").center();
+    app.simulate_mouse_move(target, None, Modifiers::default());
+    app.simulate_click(target, Modifiers::default());
+    app.run_until_parked();
+    app.update(|_, cx| assert_eq!(view.read(cx).view, View::Today));
+    assert_eq!(bounds(app, "section-close-today").center(), target);
+    app.simulate_click(target, Modifiers::default());
+    app.run_until_parked();
+    app.update(|_, cx| assert_eq!(view.read(cx).view, View::List(ids[0])));
+    assert_eq!(bounds(app, &format!("project-close-{}", ids[0])).center(), target);
+}
+
+#[gpui::test]
 fn project_tabs_live_drag_uses_the_original_tab_and_cancels_without_side_effects(cx: &mut TestAppContext) {
     init(cx);
     let store = Rc::new(Store::open_in_memory().unwrap());
@@ -232,6 +259,44 @@ fn project_tabs_reorder_pins_only_within_their_lane_and_reject_a_stale_drop(cx: 
     app.update(|_, cx| view.update(cx, |v, cx| v.reload_inner(false, false, cx)));
     app.run_until_parked();
     app.update(|_, cx| assert_eq!(view.read(cx).tab_routes(), ordered));
+}
+
+#[gpui::test]
+fn project_tabs_drag_active_expanded_pin_across_two_short_pins_and_back(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let a = db.create_list("Work").unwrap().id;
+    let b = db.create_list("Personal").unwrap().id;
+    db.set_setting("project_tabs:smart:v1", "inbox\ntoday").unwrap();
+    db.set_setting("project_tabs:pins:v1", &a.to_string()).unwrap();
+    let (view, app) = cx.add_window_view(|win, cx| {
+        let mut v = TodoView::new(db, win, cx);
+        v.select_tab_destination(View::List(b), win, cx);
+        v.select_tab_destination(View::List(a), win, cx);
+        v
+    });
+    app.simulate_resize(size(px(1460.), px(710.)));
+    app.run_until_parked();
+    let project = format!("project-tab-{a}");
+    let expanded = bounds(app, &project);
+    let first = bounds(app, "tab-inbox");
+    assert!(expanded.size.width > first.size.width * 2.);
+    begin(app, expanded.center(), first.center());
+    release(app, first.center());
+    assert_eq!(bounds(app, &project).left(), first.left());
+    app.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.view, View::List(a));
+        assert_eq!(v.tab_routes(), [Route::Project(a), Route::Inbox, Route::Today, Route::Project(b)]);
+    });
+    let from = bounds(app, &project).center();
+    let to = bounds(app, "tab-today").center();
+    begin(app, from, to);
+    release(app, to);
+    assert_eq!(bounds(app, &project), expanded);
+    app.update(|_, cx| assert_eq!(
+        view.read(cx).tab_routes(), [Route::Inbox, Route::Today, Route::Project(a), Route::Project(b)]
+    ));
 }
 
 #[gpui::test]

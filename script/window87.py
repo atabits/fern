@@ -245,6 +245,58 @@ def run_focus(stream):
         xdo('key', 'ctrl+q')
         assert proc.wait(timeout=15) == 0
         print('Verified real board, single-page replacement, two tabs, collapse, reopen, narrow window and one pin')
+
+        # One expanded pin is wider than two compact pins together. Move it
+        # through both, restart the native application and reverse the move.
+        with sqlite3.connect(profile) as db:
+            settings = [('project_tabs:smart:v1', 'inbox\ntoday'),
+                        ('project_tabs:session:v1', json.dumps({'sidebar': False, 'active': 'list:' + work}))]
+            db.executemany('INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)', settings)
+        def shift_pin(start, end, name, expected):
+            launch()
+            capture(name + '-before')
+            xdo('mousemove', '--window', wid, start, 28)
+            time.sleep(0.25)
+            xdo('mousedown', '1')
+            try:
+                for step in range(1, 16):
+                    xdo('mousemove', '--window', wid, round(start + (end-start) * step / 15), 28)
+                    time.sleep(0.065)
+            finally:
+                xdo('mouseup', '1')
+            xdo('mousemove', '--window', wid, 1130, 690)
+            capture(name + '-after')
+            xdo('key', 'ctrl+q')
+            assert proc.wait(timeout=15) == 0
+            prefs = inspect([work])
+            saved = json.loads(prefs['project_tabs:session:v1'])
+            assert saved['layout']['pinned'] == expected, saved
+            assert saved['active'] == 'list:' + work and prefs['project_tabs:pins:v1'] == work
+        shift_pin(271, 123, 'pin-left', ['list:' + work, 'inbox', 'today'])
+        shift_pin(171, 319, 'pin-right', ['inbox', 'today', 'list:' + work])
+        print('Verified native expanded pin through both compact pins, restart and reverse')
+
+        # One stationary pointer closes Inbox, Today and Work. Navigating to
+        # Today and back changes the toolbar actions but must leave X in place.
+        with sqlite3.connect(profile) as db:
+            db.execute("DELETE FROM settings WHERE key LIKE 'project_tabs:%'")
+            state = {'sidebar': False, 'active': 'inbox', 'section': 'today', 'kept_sections': ['inbox']}
+            db.execute("INSERT INTO settings(key, value) VALUES('project_tabs:open:v1', ?)", ('\n'.join(initial_tabs),))
+            db.execute("INSERT INTO settings(key, value) VALUES('project_tabs:session:v1', ?)", (json.dumps(state),))
+        launch()
+        xdo('windowsize', wid, 1340, 720)
+        time.sleep(0.8)
+        xdo('mousemove', '--window', wid, 236, 28)
+        capture('close-inbox')
+        for name in ('close-today', 'close-work', 'close-personal'):
+            xdo('click', '1')
+            capture(name)
+        inspect(initial_tabs[1:])
+        xdo('key', 'ctrl+q')
+        assert proc.wait(timeout=15) == 0
+        saved = json.loads(inspect(initial_tabs[1:])['project_tabs:session:v1'])
+        assert saved['active'] == 'list:' + personal and not saved['section'] and not saved['kept_sections'], saved
+        print('Verified three repeated native closes at the same pointer coordinates through Today')
     finally:
         if proc.poll() is None:
             proc.terminate()

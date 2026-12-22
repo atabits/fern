@@ -1427,3 +1427,102 @@ fn active_alert_blocks_click_through_while_leaving_rest_of_window_interactive(
         "reminder alerts must remain non-blocking for the rest of the window"
     );
 }
+
+#[gpui::test]
+fn project_tabs_native_close_and_quit_return_to_inactive_draft_without_submitting(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let source = store.create_list("Source").unwrap().id;
+    let other = store.create_list("Other").unwrap().id;
+    let cursor = store.changes_since(0).unwrap().1;
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let mut v = AppView::new(store.clone(), false, window, cx);
+        v.show_view(fern_core::View::List(source), window, cx);
+        v.todo.update(cx, |todo, cx| todo.focus_new_task(window, cx));
+        v
+    });
+    cx.update(|window, cx| AppView::register_window_actions(window.window_handle().downcast().unwrap(), cx));
+    cx.simulate_resize(gpui::size(px(960.), px(640.)));
+    cx.simulate_input("Local draft");
+    cx.run_until_parked();
+    cx.update(|window, cx| app.update(cx, |app, cx| app.show_view(fern_core::View::List(other), window, cx)));
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("draft-exit-body").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("draft-exit-body").is_none());
+    cx.update(|window, cx| window.dispatch_action(Box::new(Quit), cx));
+    cx.run_until_parked();
+    let back = cx.debug_bounds("draft-return").unwrap().center();
+    cx.simulate_click(back, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("draft-exit-body").is_none());
+    cx.update(|window, cx| app.update(cx, |app, cx| {
+        assert!(app.todo.focus_handle(cx).is_focused(window));
+        assert!(!app.prepare_update_exit(window, cx));
+    }));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("draft-exit-body").is_none());
+    assert!(store.tasks().unwrap().is_empty());
+    assert!(store.changes_since(cursor).unwrap().0.is_empty());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let tasks = store.tasks().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].title, "Local draft");
+    assert_eq!(tasks[0].list_id, Some(source));
+    cx.update(|win, cx| app.update(cx, |v, cx| assert!(v.prepare_update_exit(win, cx))));
+}
+
+#[gpui::test]
+fn project_tabs_exit_prompt_click_never_commits_a_temporary_column(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        theme::init(cx);
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let board = store.create_list("Board").unwrap().id;
+    store.set_setting(&format!("kanban:list:{board}"), "1").unwrap();
+    store.set_setting(&format!("kanban_workflow:list:{board}"), "1").unwrap();
+    store.set_setting("kanban:quick_add", "0").unwrap();
+    let (app, cx) = cx.add_window_view(|win, cx| {
+        let mut v = AppView::new(store.clone(), false, win, cx);
+        v.show_view(fern_core::View::List(board), win, cx);
+        v.todo.update(cx, |todo, cx| todo.focus_new_task(win, cx));
+        v
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(720.)));
+    cx.run_until_parked();
+    cx.simulate_input("Only after submit");
+    cx.run_until_parked();
+    cx.simulate_click(gpui::point(px(210.), px(4.)), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(store.tasks().unwrap().is_empty(), "window controls cannot submit a task");
+    let (tx, rx) = futures::channel::mpsc::unbounded();
+    cx.update(|window, cx| crate::tray::connect(rx, window.window_handle().downcast().unwrap(), store.clone(), cx));
+    tx.unbounded_send(crate::tray::TrayAction::Quit).unwrap();
+    cx.run_until_parked();
+    let back = cx.debug_bounds("draft-return").unwrap().center();
+    cx.simulate_click(back, gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(store.tasks().unwrap().is_empty());
+    cx.update(|window, cx| app.update(cx, |v, cx| {
+        assert!(!v.prepare_exit(ExitIntent::Close, window, cx));
+        assert!(!v.prepare_exit(ExitIntent::Quit, window, cx));
+    }));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("draft-exit-body").is_some());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(store.tasks().unwrap().is_empty());
+    assert!(cx.debug_bounds("draft-exit-body").is_none());
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(store.tasks().unwrap()[0].title, "Only after submit");
+}

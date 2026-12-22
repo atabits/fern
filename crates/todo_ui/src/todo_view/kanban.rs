@@ -1134,10 +1134,15 @@ impl TodoView {
                             })
                             .when(!focused, |el| el.hover(|s| s.border_color(theme.colors().border_variant)))
                             .when(is_temp_add, |el| {
-                                el.on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                                    if !this.is_tab_navigation(event.position) {
-                                        this.commit_column_add(cx);
+                                el.on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                                    // GPUI captures the outside press before a title-bar close
+                                    // or restart button can ask about the unsent task.
+                                    if event.position.y < desktop_common::layout::title_bar_height(window, cx)
+                                        || this.draft_exit_open() || this.is_tab_navigation(event.position)
+                                    {
+                                        return;
                                     }
+                                    this.commit_column_add(cx);
                                 }))
                             })
                             .on_mouse_down(MouseButton::Left, move |_, window, cx| {

@@ -3,7 +3,7 @@
 use super::*;
 
 const PIN: f32 = 50.;
-const MIN_TAB: f32 = 116.;
+const MIN_TAB: f32 = 108.;
 const MAX_TAB: f32 = 158.;
 const CONTROLS: f32 = 68.;
 
@@ -30,12 +30,22 @@ fn dot(color: Hsla) -> Div {
     div().size(px(9.)).rounded(px(5.)).flex_none().bg(color)
 }
 
-fn tab_sizes(total: usize, pins: usize, available: f32) -> (f32, f32) {
+// Keep pins fixed while one readable title still fits. When the pinned group itself
+// overflows we scroll the entire set, so a project can never get stranded behind it.
+// Size the viewport in whole tabs: revealing the last tab shouldn't leave just the
+// close button of an otherwise hidden project at the leading edge.
+fn tab_sizes(total: usize, pins: usize, available: f32) -> (usize, f32, f32) {
     let regular = total.saturating_sub(pins);
     let space = (available - CONTROLS).max(0.);
-    let width = ((space - PIN * pins as f32) / regular.max(1) as f32)
-        .clamp(MIN_TAB.min(space.max(70.)), MAX_TAB).floor();
-    (width, (width * regular as f32 + PIN * pins as f32).min(space))
+    if regular == 0 {
+        let count = (space / PIN).floor().max(1.).min(pins as f32);
+        return (0, 0., (count * PIN).min(space));
+    }
+    let fixed = if space >= PIN * pins as f32 + MIN_TAB { pins } else { 0 };
+    let room = space - PIN * fixed as f32;
+    let count = (room / MIN_TAB).floor().max(1.).min((total - fixed) as f32);
+    let width = (room / count).clamp(70., MAX_TAB).floor();
+    (fixed, width, (width * count).min(room))
 }
 
 impl TodoView {
@@ -43,7 +53,8 @@ impl TodoView {
         let bounds = self.projects.strip_scroll.bounds();
         matches!(self.view, View::List(_)) && (self.projects.menu.is_some()
             || (position.y >= bounds.top() && position.y <= bounds.bottom()
-                && position.x >= bounds.left() && position.x <= bounds.right() + px(CONTROLS)))
+                && position.x >= bounds.left() - self.projects.fixed_width.get()
+                && position.x <= bounds.right() + px(CONTROLS)))
     }
 
     fn render_browser_tab(&self, project: &List, width: f32, divider: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -111,9 +122,12 @@ impl TodoView {
                     .bg(colors.background).p(px(1.))
                     .child(Icon::new(IconName::Pin).size(IconSize::XSmall).color(Color::Muted)));
         } else {
-            tab = tab.pl(px(if width < 102. { 7. } else { 13. })).pr(px(6.)).gap(px(7.))
+            let compact = width < 134.;
+            tab = tab.pl(px(if compact { 7. } else { 13. }))
+                .pr(px(if compact { 4. } else { 6. })).gap(px(if compact { 4. } else { 7. }))
                 .when(width >= 94., |el| el.child(dot(color)))
                 .child(div().min_w_0().flex_1().child(Label::new(project.name.clone())
+                    .when(compact, |label| label.size(LabelSize::Small))
                     .when(selected, |label| label.weight(FontWeight::SEMIBOLD))
                     .when(!selected, |label| label.color(Color::Muted))
                     .truncate()))
@@ -191,34 +205,48 @@ impl TodoView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let nav = &self.projects;
-        let (tab_width, viewport) = tab_sizes(nav.tabs.len(), nav.pins.len(), width);
+        let (fixed, tab_width, viewport) = tab_sizes(nav.tabs.len(), nav.pins.len(), width);
+        let fixed_width = PIN * fixed as f32;
+        nav.fixed_width.set(px(fixed_width));
         let projects: HashMap<_, _> = self.lists.iter().map(|item| (item.id, item)).collect();
-        let mut row = h_flex().id("project-tabs").debug_selector(|| "project-tabs".to_owned())
+        let mut strip = h_flex().id("project-tabs").debug_selector(|| "project-tabs".to_owned())
             .role(gpui::Role::TabList).aria_label(i18n::t(cx).project_tabs_active)
             .aria_orientation(gpui::Orientation::Horizontal)
+            .flex_shrink(1.).min_w_0().w(px(fixed_width + viewport)).h(px(43.));
+        let mut row = h_flex().id("project-tab-scroll")
             .flex_shrink(1.).min_w_0().w(px(viewport)).h(px(43.))
             .overflow_x_scroll().track_scroll(&nav.strip_scroll);
         for (ix, &id) in nav.tabs.iter().enumerate() {
             let Some(project) = projects.get(&id) else { continue };
             let divider = ix > 0 && id != current && nav.tabs[ix - 1] != current;
-            row = row.child(self.render_browser_tab(project, tab_width, divider, cx));
+            let tab = self.render_browser_tab(project, tab_width, divider, cx);
+            if ix < fixed {
+                strip = strip.child(tab);
+            } else {
+                row = row.child(tab);
+            }
         }
         if let Some(ix) = nav.tabs.iter().position(|&id| id == current) {
-            let key = (current, ix, nav.tabs.len(), viewport as i32);
+            let key = (current, ix, nav.tabs.len(), width as i32);
             if nav.reveal.replace(Some(key)) != Some(key) {
                 // GPUI's scroll_to_item reads the preceding frame's viewport. Use the
                 // measured widths of the new row even on its first frame after a resize.
-                let left = PIN * ix.min(nav.pins.len()) as f32
-                    + tab_width * ix.saturating_sub(nav.pins.len()) as f32;
                 let item_width = if ix < nav.pins.len() { PIN } else { tab_width };
-                let current = -f32::from(nav.strip_scroll.offset().x);
-                let start = (left + item_width - viewport).max(0.).min(left);
-                let offset = current.clamp(start, left);
+                let mut offset = -f32::from(nav.strip_scroll.offset().x);
+                if fixed == nav.pins.len() && tab_width > 0. {
+                    offset = (offset / tab_width).round() * tab_width;
+                }
+                if ix >= fixed {
+                    let left = PIN * (ix.min(nav.pins.len()) - fixed) as f32
+                        + tab_width * ix.saturating_sub(nav.pins.len()) as f32;
+                    let start = (left + item_width - viewport).max(0.).min(left);
+                    offset = offset.clamp(start, left);
+                }
                 nav.strip_scroll.set_offset(gpui::point(px(-offset), px(0.)));
             }
         }
         h_flex().flex_1().min_w_0().h(px(43.))
-            .child(row)
+            .child(strip.child(row))
             .child(h_flex().flex_none().ml(px(4.)).pb(px(4.)).gap(px(0.))
                 .child(self.project_menu_button(Menu::Open, window, cx))
                 .child(self.project_menu_button(Menu::Tabs, window, cx)))
@@ -269,10 +297,17 @@ mod tests {
 
     #[test]
     fn project_tabs_fit_without_shrinking_hit_targets_into_each_other() {
-        assert_eq!(tab_sizes(4, 1, 800.), (158., 524.));
-        assert_eq!(tab_sizes(4, 1, 508.), (130., 440.));
-        assert_eq!(tab_sizes(12, 3, 382.), (116., 314.));
-        assert_eq!(tab_sizes(5, 5, 180.).1, 112.);
-        assert_eq!(tab_sizes(7, 6, 150.), (82., 82.));
+        assert_eq!(tab_sizes(4, 1, 800.), (1, 158., 474.));
+        assert_eq!(tab_sizes(4, 1, 508.), (1, 130., 390.));
+        assert_eq!(tab_sizes(4, 1, 344.), (1, 113., 226.));
+        assert_eq!(tab_sizes(12, 3, 382.), (3, 158., 158.));
+        assert_eq!(tab_sizes(5, 5, 180.), (0, 0., 100.));
+        assert_eq!(tab_sizes(7, 6, 150.), (0, 82., 82.));
+        for pixels in 150..1600 {
+            let (pins, width, viewport) = tab_sizes(18, 2, pixels as f32);
+            assert!(pins as f32 * PIN + viewport + CONTROLS <= pixels as f32);
+            assert!(viewport >= width);
+            assert_eq!(viewport % width, 0., "partial tab at {pixels} px");
+        }
     }
 }

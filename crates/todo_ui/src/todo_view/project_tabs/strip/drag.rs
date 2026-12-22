@@ -189,12 +189,18 @@ impl Interaction {
 }
 
 impl TodoView {
-    pub(super) fn draggable_tab<E: gpui::StatefulInteractiveElement>(&self, tab: E, route: Route, cx: &mut Context<Self>) -> E {
-        let view = cx.weak_entity();
-        tab.on_mouse_down(MouseButton::Left, cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+    pub(super) fn draggable_tab<E: gpui::StatefulInteractiveElement>(
+        &self, tab: E, route: Route, cx: &Context<Self>,
+    ) -> E {
+        let tab = tab.on_mouse_down(MouseButton::Left, cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
             this.projects.strip.down = event.position;
             cx.stop_propagation();
-        })).when(route != Route::Current, |tab| tab.on_drag(MovingTab, move |_, _, _, cx| {
+        }));
+        if route == Route::Current {
+            return tab;
+        }
+        let view = cx.weak_entity();
+        tab.on_drag(MovingTab, move |_, _, _, cx| {
             let _ = view.update(cx, |this, cx| {
                 let routes = this.tab_routes();
                 let Some(from) = routes.iter().position(|&r| r == route) else { return };
@@ -202,16 +208,19 @@ impl TodoView {
                 let Some(mut frame) = state.frame.get() else { return };
                 frame.offset = -f32::from(this.projects.strip_scroll.offset().x);
                 let now = cx.background_executor().now();
-                let tracks = routes.iter().enumerate().map(|(i, &r)| (r, Track::at([frame.layout.x(i)], now))).collect();
+                let tracks = routes.iter().enumerate()
+                    .map(|(i, &r)| (r, Track::at([frame.layout.x(i)], now))).collect();
                 *state.motion.get_mut() = Some(Motion { source: route, tracks });
                 state.drag = Some(Gesture { frame, routes, from, press: state.down, last: Cell::new(now) });
                 cx.notify();
             });
             cx.new(|_| MovingTab)
-        }))
+        })
     }
 
-    pub(super) fn watch_strip<E: gpui::StatefulInteractiveElement>(&self, strip: E, cx: &mut Context<Self>) -> E {
+    pub(super) fn watch_strip<E: gpui::StatefulInteractiveElement>(
+        &self, strip: E, cx: &Context<Self>,
+    ) -> E {
         strip.on_drag_move(cx.listener(|_, _: &gpui::DragMoveEvent<MovingTab>, window, cx| {
             if cx.active_drag_cursor_style() != Some(gpui::CursorStyle::ClosedHand) {
                 cx.set_active_drag_cursor_style(gpui::CursorStyle::ClosedHand, window);

@@ -292,26 +292,28 @@ impl TodoView {
         cx.stop_propagation();
     }
 
-    fn project_menu_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.projects.entries.len();
-        if count == 0 {
-            return;
-        }
+    fn move_project_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
         let nav = &mut self.projects;
-        match event.keystroke.key.as_str() {
-            "up" => nav.selected = (nav.selected + count - 1) % count,
-            "down" => nav.selected = (nav.selected + 1) % count,
-            "enter" if event.keystroke.modifiers.alt => {
-                let id = nav.entries[nav.selected].id;
-                self.toggle_project_pin(id, window, cx);
-                cx.stop_propagation();
-                return;
-            }
-            _ => return,
+        if !nav.entries.is_empty() {
+            nav.selected = (nav.selected as isize + delta).rem_euclid(nav.entries.len() as isize) as usize;
+            nav.scroll.scroll_to_reveal_item(nav.selected);
+            cx.notify();
         }
-        nav.scroll.scroll_to_reveal_item(nav.selected);
         cx.stop_propagation();
-        cx.notify();
+    }
+
+    fn project_menu_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "up" => self.move_project_selection(-1, cx),
+            "down" => self.move_project_selection(1, cx),
+            "enter" if event.keystroke.modifiers.alt => {
+                if let Some(id) = self.projects.selected_id() {
+                    self.toggle_project_pin(id, window, cx);
+                }
+                cx.stop_propagation();
+            }
+            _ => {}
+        }
     }
 }
 
@@ -432,6 +434,10 @@ impl TodoView {
                     this.close_project_menu(window, cx);
                 });
             }))
+            // GPUI dispatches keymap actions before key-down listeners. Capture the
+            // single-line editor's arrow actions, and keep raw keys for custom keymaps.
+            .capture_action(cx.listener(|this, _: &crate::text_input::Up, _, cx| this.move_project_selection(-1, cx)))
+            .capture_action(cx.listener(|this, _: &crate::text_input::Down, _, cx| this.move_project_selection(1, cx)))
             .capture_key_down(cx.listener(Self::project_menu_keys))
             .child(
                 h_flex().px_3().gap_2().h(px(44.)).border_b_1().border_color(theme.colors().border)

@@ -442,7 +442,10 @@ fn unified_menu_and_create_task_buttons_stay_bounded_and_dispatch_actions(
 
 #[gpui::test]
 fn project_tabs_empty_search_shows_shortcuts_without_overriding_typed_results(cx: &mut gpui::TestAppContext) {
-    cx.update(theme::init);
+    cx.update(|cx| {
+        theme::init(cx);
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+    });
     let store = Rc::new(Store::open_in_memory().unwrap());
     let pinned = store.create_list("Studio").unwrap().id;
     let recent = store.create_list("Home").unwrap().id;
@@ -472,8 +475,13 @@ fn project_tabs_empty_search_shows_shortcuts_without_overriding_typed_results(cx
         m.set_filter(Filter::Tasks, cx);
         assert!(m.visible_events().is_empty());
         m.set_filter(Filter::All, cx);
-        m.move_selection(1, cx);
-        m.open_selected(cx);
+    }));
+    cx.update(|window, cx| window.focus(&modal.focus_handle(cx), cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert_eq!(*opened.borrow(), [recent]);
+    cx.update(|_, cx| modal.update(cx, |m, cx| {
         m.input.update(cx, |input, cx| input.set_text("Arrange", cx));
         m.schedule_refresh(cx);
         m.open_selected(cx);

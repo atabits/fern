@@ -1481,7 +1481,19 @@ impl Render for SearchModal {
                     .px_1()
                     .h(px(36.))
                     .child(Icon::new(IconName::Search).size(IconSize::Large))
-                    .child(div().flex_1().text_size(px(15.)).child(self.input.clone()))
+                    .child(
+                        div().flex_1().text_size(px(15.))
+                            .when(self.menu.is_none(), |el| el
+                                .capture_action(cx.listener(|this, _: &crate::text_input::Up, _, cx| {
+                                    this.move_selection(-1, cx);
+                                    cx.stop_propagation();
+                                }))
+                                .capture_action(cx.listener(|this, _: &crate::text_input::Down, _, cx| {
+                                    this.move_selection(1, cx);
+                                    cx.stop_propagation();
+                                })))
+                            .child(self.input.clone()),
+                    )
                     // As the original's: a round clear button once something is typed.
                     .when(has_query, |el| {
                         el.child(

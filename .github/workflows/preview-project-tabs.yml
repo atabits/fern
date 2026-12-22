@@ -31,6 +31,8 @@ jobs:
           toolchain: 1.99.1
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo check --workspace --bins --locked
       - run: cargo test -p todo_ui -p task_ui --locked project_tabs
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings

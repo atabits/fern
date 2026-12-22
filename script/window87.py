@@ -288,6 +288,55 @@ with log.open('w') as stream:
         xdo('windowfocus', wid)
         xdo('mousemove', '--window', wid, 1100, 645)
         capture('board')
+
+        def move(x, y=28):
+            xdo('mousemove', '--window', wid, x, y)
+            time.sleep(0.12)
+
+        def drag(start, end, cancel=None, shots=False):
+            move(start)
+            xdo('mousedown', '1')
+            try:
+                direction = 1 if end > start else -1
+                move(start + direction * 9)
+                for i in range(1, 13):
+                    move(round(start + (end - start) * i / 12), 28 + i % 4)
+                    if shots and i in (2, 5, 10):
+                        capture(f'drag-{i:02d}')
+                assert snapshot() == (initial_tasks, initial_tabs), 'reorder was written before drop'
+                if cancel == 'escape':
+                    xdo('key', 'Escape')
+                    time.sleep(0.35)
+                if cancel == 'outside':
+                    move(end, 235)
+            finally:
+                xdo('mouseup', '1')
+            time.sleep(0.6)
+            move(1100, 645)
+
+        drag(319, 630, cancel='escape')
+        capture('drag-cancel')
+        assert snapshot() == (initial_tasks, initial_tabs), 'Escape changed the order'
+        drag(319, 630, cancel='outside')
+        assert snapshot() == (initial_tasks, initial_tabs), 'release in the board changed the order'
+        drag(319, 630, shots=True)
+        capture('drag-drop')
+        assert snapshot() == (initial_tasks, initial_tabs[1:] + initial_tabs[:1]), 'wrong rightward drop'
+        move(454)
+        capture('cross-hover')
+        # Use a separate gesture to restore the original order.
+        move(634)
+        xdo('mousedown', '1')
+        try:
+            for x in range(626, 305, -28):
+                move(x)
+        finally:
+            xdo('mouseup', '1')
+        time.sleep(0.65)
+        move(1100, 645)
+        capture('drag-back')
+        assert snapshot() == (initial_tasks, initial_tabs), 'wrong leftward drop'
+        print('Verified real pointer motion, two-way drops, Escape and outside cancellation in the native window')
         click(738)
         capture('menu')
         xdo('type', '--delay', '40', 'Design room')

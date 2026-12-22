@@ -189,7 +189,7 @@ impl Interaction {
 }
 
 impl TodoView {
-    pub(super) fn draggable_tab(&self, tab: gpui::Stateful<Div>, route: Route, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn draggable_tab<E: gpui::StatefulInteractiveElement>(&self, tab: E, route: Route, cx: &mut Context<Self>) -> E {
         let view = cx.weak_entity();
         tab.on_mouse_down(MouseButton::Left, cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
             this.projects.strip.down = event.position;
@@ -211,7 +211,7 @@ impl TodoView {
         }))
     }
 
-    pub(super) fn watch_strip(&self, strip: gpui::Stateful<Div>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn watch_strip<E: gpui::StatefulInteractiveElement>(&self, strip: E, cx: &mut Context<Self>) -> E {
         strip.on_drag_move(cx.listener(|_, _: &gpui::DragMoveEvent<MovingTab>, window, cx| {
             if cx.active_drag_cursor_style() != Some(gpui::CursorStyle::ClosedHand) {
                 cx.set_active_drag_cursor_style(gpui::CursorStyle::ClosedHand, window);

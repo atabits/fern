@@ -345,7 +345,10 @@ impl TodoView {
         .detach();
         // As the user types, the recognized date, tags and list are highlighted and the date is
         // shown at the end of the field, as in the original.
-        cx.subscribe(&input, |this, _, _: &Changed, cx| this.update_quick_add_hint(cx)).detach();
+        cx.subscribe(&input, |this, _, _: &Changed, cx| {
+            this.update_quick_add_hint(cx);
+            this.track_tab_input(cx);
+        }).detach();
         if initial_active {
             window.focus(&input.focus_handle(cx), cx);
         }
@@ -646,6 +649,7 @@ impl TodoView {
         };
         if initial_active {
             this.reload_inner(false, false, cx);
+            this.restore_tab_session(window, cx);
             #[cfg(debug_assertions)]
             this.apply_dev_state(window, cx);
         } else {
@@ -989,7 +993,7 @@ impl Render for TodoView {
         };
 
         let header_width = view_width - if self.show_lists { lists_width } else { 0. };
-        let project_header = (matches!(self.view, View::List(_)) && self.loaded_view.as_ref() == Some(&self.view))
+        let project_header = (self.uses_tab_bar() && self.loaded_view.as_ref() == Some(&self.view))
             .then(|| self.render_task_header(header_width, kanban_only, closed_header, window, cx));
         let list = self.render_list_pane(
             board,

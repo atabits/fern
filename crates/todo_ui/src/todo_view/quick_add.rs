@@ -358,6 +358,9 @@ impl TodoView {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        if let View::List(id) = self.view {
+            self.keep_tab(id, cx);
+        }
         let input = column.as_ref().map_or_else(|| self.quick_add.input.clone(), |c| c.input.clone());
         // A column has an independent text field. Do not consume pending files
         // or date-picker choices from a different, hidden Quick Add draft.

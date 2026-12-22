@@ -229,6 +229,8 @@ pub struct Props<'a> {
 /// What the lists column asks of the view, besides selecting a view.
 #[derive(Clone, Debug)]
 pub enum PanelEvent {
+    /// A primary click previews the project, a double-click or platform modifier keeps it.
+    OpenProject { id: Id, keep: bool },
     /// The Tags heading: its "+", its "…" menu (at that point) and folding the section.
     AddTag,
     TagsMenu(Point<Pixels>),
@@ -326,6 +328,7 @@ pub fn render(
         let on_select = on_select.clone();
         let on_panel = on_panel.clone();
         let on_secondary = on_panel.clone();
+        let on_project = on_panel.clone();
         let group = SharedString::from(format!("row-{id}"));
         let on_drop_task = on_drop_task.clone();
         let drop_view = view.clone();
@@ -402,7 +405,15 @@ pub fn render(
                         )
                     }),
             )
-            .on_click(move |_, window, cx| on_select(view.clone(), window, cx));
+            .on_click(move |event, window, cx| {
+                if let View::List(id) = view {
+                    on_project(PanelEvent::OpenProject {
+                        id, keep: event.click_count() >= 2 || event.modifiers().secondary(),
+                    }, window, cx);
+                } else {
+                    on_select(view.clone(), window, cx);
+                }
+            });
         let selector_id = id.clone();
         let accepts_task_drop = !matches!(drop_view, View::All | View::Summary | View::Filter(_) | View::Search(_))
             && !matches!(drop_view, View::List(list_id) if index.archived_list_ids.contains(&list_id));

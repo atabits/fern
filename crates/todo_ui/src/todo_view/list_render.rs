@@ -1526,7 +1526,8 @@ impl TodoView {
     ) -> gpui::Div {
         let theme = cx.theme().clone();
         let strings = i18n::t(cx);
-        let browser = matches!(self.view, View::List(_));
+        let browser = self.uses_tab_bar();
+        let layout_button = browser && self.view != View::Trash && !closed_header;
         let compact = width < 564.;
         let mut band = theme.colors().background;
         band.l = (band.l - if theme.is_dark() { 0.045 } else { 0.052 }).max(0.);
@@ -1547,10 +1548,6 @@ impl TodoView {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_lists(cx))),
                     ),
             )
-            .when(!self.show_lists && !self.lists.is_empty()
-                && !matches!(self.view, View::List(_) | View::Search(_) | View::Trash | View::Completed | View::WontDo), |el| {
-                    el.child(self.project_switch_button(window, cx))
-                })
             .child(if matches!(self.view, View::Search(_)) {
                 div()
                     .flex_1()
@@ -1566,13 +1563,15 @@ impl TodoView {
                             .child(self.search_input.clone()),
                     )
                     .into_any_element()
-            } else if let View::List(list_id) = self.view {
-                // Account for fixed toolbar controls only. Task details never resize this row.
-                let tab_width = width - 2. * HEADER_INSET - 3. * 26. - 4. * 6.
-                    - if compact { 32. } else { 112. };
+            } else if browser {
+                // Title, view controls and the pinned row share one line across both panes.
+                let controls = if !layout_button { 2. } else if self.view == View::Today { 4. } else { 3. };
+                let layout_width = if !layout_button { 0. } else if compact { 32. } else { 112. };
+                let tab_width = width - 2. * HEADER_INSET - controls * 32.
+                    - if layout_button { layout_width + 6. } else { 0. };
                 desktop_common::window_chrome::macos_window_drag_area(
                     div().id("todo-header-drag").flex().flex_row().items_center().flex_1().min_w_0().h(px(43.))
-                        .child(self.render_project_tabs(list_id, tab_width, window, cx)),
+                        .child(self.render_project_tabs(tab_width, window, cx)),
                 ).into_any_element()
             } else {
                 desktop_common::window_chrome::macos_window_drag_area(
@@ -1623,7 +1622,7 @@ impl TodoView {
             })
             // The Completed and Won't Do views have only Print, as the original's.
             .when(closed_header, |el| el.child(IconButton::new("print-closed", IconName::Printer).tooltip(Tooltip::text(strings.print)).on_click(cx.listener(|this, _, _, cx| this.print_list(cx)))))
-            .when(browser, |el| el.child(self.project_layout_switch(compact, cx)))
+            .when(layout_button, |el| el.child(self.project_layout_switch(compact, cx)))
             .when(kanban_only && !browser, |el| {
                 let workflow_on = self.kanban.workflow;
                 el.child(
@@ -1807,11 +1806,11 @@ impl TodoView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .when(!matches!(self.view, View::List(_)), |el| {
+            .when(!self.uses_tab_bar(), |el| {
                 el.child(self.render_task_header(0., kanban_only, closed_header, window, cx))
             })
             .children(self.render_project_metadata(strings, cx))
-            .when(matches!(self.view, View::List(_)), |el| el.pt(px(6.)))
+            .when(self.uses_tab_bar(), |el| el.pt(px(6.)))
             .when(matches!(self.view, View::Completed | View::WontDo), |el| {
                 el.child(self.render_closed_filters(strings, cx))
             })

@@ -5,6 +5,9 @@ use super::*;
 #[derive(Clone, Copy)]
 enum Action {
     TogglePin(Id),
+    Smart(Route, Option<isize>),
+    Keep(Id),
+    CloseGroup(Id, bool),
     Move(Id, Id),
     Close(Id),
     Reopen(Id),
@@ -21,13 +24,29 @@ struct Command {
 }
 
 impl TodoView {
-    fn project_commands(&self, menu: Menu, strings: &'static Strings) -> Vec<Command> {
+    fn project_commands(&self, menu: Menu, strings: &'static Strings, cx: &App) -> Vec<Command> {
         let mut commands = Vec::new();
         let mut add = |id, label, icon, checked, action| {
             commands.push(Command { id, label, icon, checked, action });
         };
         match menu {
+            Menu::Smart(route) => {
+                let index = self.projects.smart.iter().position(|r| *r == route);
+                add("tab-smart-pin", if index.is_some() { strings.unpin } else { strings.pin },
+                    IconName::Pin, false, Action::Smart(route, None));
+                if let Some(i) = index {
+                    if i > 0 {
+                        add("tab-left", strings.project_tabs_left, IconName::ChevronLeft, false, Action::Smart(route, Some(-1)));
+                    }
+                    if i + 1 < self.projects.smart.len() {
+                        add("tab-right", strings.project_tabs_right, IconName::ChevronRight, false, Action::Smart(route, Some(1)));
+                    }
+                }
+            }
             Menu::Actions(id) => {
+                if self.projects.saved.preview_id() == Some(id) {
+                    add("tab-keep", strings.project_tabs_keep, IconName::Check, false, Action::Keep(id));
+                }
                 let pinned = self.projects.pins.contains(&id);
                 add("tab-pin", if pinned { strings.unpin } else { strings.pin },
                     IconName::Pin, false, Action::TogglePin(id));
@@ -39,6 +58,12 @@ impl TodoView {
                 }
                 if !pinned {
                     add("tab-close", strings.project_tabs_close, IconName::X, false, Action::Close(id));
+                }
+                if self.can_close_group(id, false, cx) {
+                    add("tab-close-others", strings.project_tabs_close_others, IconName::X, false, Action::CloseGroup(id, false));
+                }
+                if self.can_close_group(id, true, cx) {
+                    add("tab-close-right", strings.project_tabs_close_right, IconName::ChevronRight, false, Action::CloseGroup(id, true));
                 }
                 if let Some(&last) = self.projects.closed.first() {
                     add("tab-reopen", strings.project_tabs_reopen, IconName::RotateCcw, false, Action::Reopen(last));
@@ -63,6 +88,9 @@ impl TodoView {
         self.close_project_menu(window, cx);
         match action {
             Action::TogglePin(id) => self.toggle_project_pin(id, window, cx),
+            Action::Smart(route, shift) => self.change_smart_pin(route, shift, cx),
+            Action::Keep(id) => { self.keep_tab(id, cx); }
+            Action::CloseGroup(anchor, right) => self.close_tab_group(anchor, right, window, cx),
             Action::Move(id, target) => self.move_project_tab(id, target, cx),
             Action::Close(id) => self.close_project_tab(id, window, cx),
             Action::Reopen(id) => self.open_project_tab(id, window, cx),
@@ -77,7 +105,7 @@ impl TodoView {
 
     fn command_keys(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.projects.menu else { return };
-        let commands = self.project_commands(menu, i18n::t(cx));
+        let commands = self.project_commands(menu, i18n::t(cx), cx);
         if commands.is_empty() {
             return;
         }
@@ -97,9 +125,10 @@ impl TodoView {
     pub(super) fn render_project_commands(&self, menu: Menu, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let colors = theme.colors();
-        let commands = self.project_commands(menu, i18n::t(cx));
+        let commands = self.project_commands(menu, i18n::t(cx), cx);
         let title = match menu {
             Menu::Actions(id) => self.projects.paths.get(&id).cloned(),
+            Menu::Smart(route) => Some(route.name(i18n::t(cx)).to_owned()),
             _ => None,
         };
         popover(cx)
@@ -150,9 +179,8 @@ impl TodoView {
     }
 
     pub(in crate::todo_view) fn render_tab_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (id, _) = self.projects.notice.as_ref()?;
-        let id = *id;
-        if id.is_some_and(|id| !self.projects.closed.contains(&id)) {
+        let &(notice, _) = self.projects.notice.as_ref()?;
+        if matches!(notice, Notice::Closed(id) if !self.projects.closed.contains(&id)) {
             return None;
         }
         let strings = i18n::t(cx);
@@ -161,18 +189,22 @@ impl TodoView {
         if self.undo.is_some() || self.is_multi_selecting() {
             return None;
         }
-        let message = if id.is_some() { strings.project_tabs_dismissed } else { strings.project_tabs_save_failed };
+        let message = match notice {
+            Notice::Closed(_) => strings.project_tabs_dismissed,
+            Notice::Group(_) => strings.project_tabs_group_closed,
+            Notice::Error => strings.project_tabs_save_failed,
+        };
         Some(div().absolute().bottom(px(22.)).left_0().right_0().flex().justify_center()
             .child(h_flex().occlude().rounded(px(10.)).px_3().h(px(42.)).gap_3().shadow_lg()
                 .bg(theme.colors().elevated_surface_background)
                 .border_1().border_color(theme.colors().border)
                 .child(Label::new(message).size(LabelSize::Small))
-                .when_some(id, |el, id| el.child(
+                .when(!matches!(notice, Notice::Error), |el| el.child(
                     h_flex().id("tab-undo").debug_selector(|| "tab-undo".to_owned())
-                        .role(gpui::Role::Button).aria_label(strings.project_tabs_reopen)
+                        .role(gpui::Role::Button).aria_label(strings.restore)
                         .cursor_pointer().rounded(px(5.)).px_2().h(px(28.))
                         .hover(|s| s.bg(theme.colors().ghost_element_hover))
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_project_tab(id, window, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.undo_tab_notice(notice, window, cx)))
                         .child(Label::new(strings.restore).color(Color::Accent).weight(FontWeight::SEMIBOLD)),
                 ))
                 .child(IconButton::new("tab-notice-dismiss", IconName::X).aria_label(strings.close)

@@ -355,8 +355,8 @@ impl TodoView {
         let mut rows = Vec::new();
         for route in sections {
             let label = route.name(strings, &self.filters);
-            if !label.to_lowercase().contains(&needle)
-                && !(route == Route::Week && strings.next_7_days.to_lowercase().contains(&needle))
+            if !(label.to_lowercase().contains(&needle)
+                || route == Route::Week && strings.next_7_days.to_lowercase().contains(&needle))
             {
                 continue;
             }
@@ -374,7 +374,7 @@ impl TodoView {
         nav.entries.splice(0..0, rows);
         let selected = selected.or_else(|| (all_tabs && query.is_empty()).then(|| Route::current(&self.view)));
         nav.selected = nav.entries.iter().position(|item| Some(item.route) == selected)
-            .or_else(|| (!query.is_empty()).then(|| nav.entries.iter().position(|e| e.label.to_lowercase() == needle)).flatten())
+            .or_else(|| nav.entries.iter().position(|e| !needle.is_empty() && e.label.to_lowercase() == needle))
             .unwrap_or(first);
         nav.scroll.reset(nav.entries.len());
         if !nav.entries.is_empty() {

@@ -1532,7 +1532,8 @@ impl TodoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let compact_workflow = matches!(self.view, View::List(_)) && pane_width < 650.;
+        let layout_switch = self.has_project_tabs() && !self.uses_timeline_layout() && pane_width >= 660.;
+        let compact_workflow = matches!(self.view, View::List(_)) && (pane_width < 660. || layout_switch);
         let focused = ui::motion::value("quick-add-focused", f32::from(add_focused), ui::motion::FAST, window, cx);
         let detailed = ui::motion::value("quick-add-style", f32::from(self.preferences.detailed_input), ui::motion::NORMAL, window, cx);
         v_flex()
@@ -1585,7 +1586,9 @@ impl TodoView {
                         let deadline = list.and_then(|l| l.deadline);
                         // Reserve the sidebar, sort and action buttons, and any trailing badges.
                         let workflow_width = if !kanban_only { 0. } else if compact_workflow { 40. } else { 158. };
-                        let tab_width = pane_width - 146. - workflow_width - if deadline.is_some() { 112. } else { 0. };
+                        let tab_width = pane_width - 146. - workflow_width
+                            - if layout_switch { 112. } else { 0. }
+                            - if deadline.is_some() { 112. } else { 0. };
                         let today = Self::today();
                         desktop_common::window_chrome::macos_window_drag_area(
                             v_flex()
@@ -1738,6 +1741,7 @@ impl TodoView {
                     })
                     // The Completed and Won't Do views have only Print, as the original's.
                     .when(closed_header, |el| el.child(IconButton::new("print-closed", IconName::Printer).tooltip(Tooltip::text(strings.print)).on_click(cx.listener(|this, _, _, cx| this.print_list(cx)))))
+                    .when(layout_switch, |el| el.child(self.project_layout_switch(cx)))
                     .when(kanban_only, |el| {
                         let workflow_on = self.kanban.workflow;
                         el.child(
@@ -1748,11 +1752,11 @@ impl TodoView {
                                 .gap_1()
                                 .rounded(px(6.))
                                 .cursor_pointer()
-                                .when(workflow_on, |el| el.bg(theme.colors().element_selected))
+                                .when(workflow_on && !layout_switch, |el| el.bg(theme.colors().element_selected))
                                 .hover(|s| s.bg(theme.colors().ghost_element_hover))
                                 .child(
-                                    Icon::new(IconName::Kanban)
-                                        .size(IconSize::XSmall)
+                                    Icon::new(if layout_switch { IconName::ListChecks } else { IconName::Kanban })
+                                        .size(if layout_switch { IconSize::Small } else { IconSize::XSmall })
                                         .color(if workflow_on { Color::Accent } else { Color::Muted }),
                                 )
                                 .role(gpui::Role::Button).aria_label(strings.kanban_workflow)

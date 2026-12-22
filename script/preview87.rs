@@ -3,6 +3,8 @@ fn preview_projects(store: &Store) -> Result<fern_core::Id> {
     let today = chrono::Local::now().date_naive();
     store.set_setting("locale", "ru")?;
     store.set_setting("theme", "dark")?;
+    store.set_setting("theme.dark", "darkgreen")?;
+    store.set_setting("kanban:column_size", "l")?;
     store.set_setting("plugins_safe_mode", "1")?;
     let mut tabs = task_ui::project_tabs::ProjectTabs::load(store)?;
     let mut ids = Vec::new();
@@ -19,6 +21,7 @@ fn preview_projects(store: &Store) -> Result<fern_core::Id> {
         if !matches!(index, 1 | 4 | 7) {
             store.set_setting(&format!("kanban:list:{id}"), "1")?;
             store.set_setting(&format!("kanban_workflow:list:{id}"), "1")?;
+            store.set_setting(&format!("kanban:hide_new_section:list:{id}"), "1")?;
         }
         ids.push(id);
     }

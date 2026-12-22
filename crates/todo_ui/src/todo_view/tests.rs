@@ -6242,6 +6242,10 @@ fn project_tabs_open_pin_search_and_switch_without_reopening_sidebar(cx: &mut Te
         assert_eq!(v.view, View::List(work));
         assert!(v.kanban.enabled && !v.show_lists);
     });
+    click(cx, "project-layout-switch".into());
+    cx.update(|_, cx| assert!(!view.read(cx).kanban.enabled));
+    click(cx, "project-layout-switch".into());
+    cx.update(|_, cx| assert!(view.read(cx).kanban.enabled));
     click(cx, format!("project-tab-{home}"));
     cx.update(|_, cx| {
         let v = view.read(cx);
@@ -6302,6 +6306,12 @@ fn project_tabs_keep_board_scroll_and_quick_add_drafts_with_their_project(cx: &m
         v.select_view(View::List(a), window, cx);
         assert_eq!(v.kanban.scroll.offset().x, px(-123.));
         assert_eq!(v.kanban.col_scrolls[&key].offset().y, px(-47.));
+        assert_eq!(v.kanban.quick_adds[&key].1.read(cx).text(), "A draft");
+        v.set_layout(false, false, cx);
+        v.select_view(View::List(b), window, cx);
+        v.select_view(View::List(a), window, cx);
+        assert!(!v.kanban.enabled);
+        v.set_layout(true, false, cx);
         assert_eq!(v.kanban.quick_adds[&key].1.read(cx).text(), "A draft");
     }));
 }

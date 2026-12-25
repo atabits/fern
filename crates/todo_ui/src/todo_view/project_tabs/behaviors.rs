@@ -737,6 +737,62 @@ fn project_tabs_never_keeps_order_and_pins_across_navigation_and_restart(cx: &mu
 }
 
 #[gpui::test]
+fn project_header_aligns_breadcrumb_and_title_controls(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    db.update_preferences(|p| p.tab_bar = TabBarMode::Never).unwrap();
+    let (view, app) = cx.add_window_view(|window, cx| TodoView::new(db.clone(), window, cx));
+    for progress in [false, true] {
+        let root = db.create_list(if progress { "Active" } else { "Empty" }).unwrap().id;
+        let child = db.add_list(&fern_core::ListDraft {
+            name: "Child".into(), parent_id: Some(root), ..Default::default()
+        }).unwrap().id;
+        if progress {
+            // The root includes its child's progress.
+            for done in [false, true] {
+                let task = db.add_task("Work").unwrap();
+                db.set_list(task.id, Some(child)).unwrap();
+                db.set_completed(task.id, done).unwrap();
+            }
+        }
+        app.update(|_, cx| view.update(cx, |v, cx| v.reload(cx)));
+        let crumb: &str = format!("breadcrumb-{root}").leak();
+        for id in [root, child] {
+            app.update(|window, cx| view.update(cx, |v, cx| v.select_view(View::List(id), window, cx)));
+            for scale in [1., 1.5] {
+                app.simulate_resize(size(px(1200. / scale), px(900. / scale)));
+                app.simulate_scale_factor_change(scale);
+                for theme in [theme::Theme::light(), theme::Theme::dark()] {
+                    app.update(|_, cx| {
+                        theme::set(theme, cx);
+                        cx.refresh_windows();
+                    });
+                    app.run_until_parked();
+                    let title = app.debug_bounds("task-title-text").unwrap();
+                    let toggle = app.debug_bounds("todo-header-toggle-sidebar").unwrap();
+                    assert_eq!(toggle.size, size(px(26.), px(26.)));
+                    assert!((toggle.center().y - title.center().y).abs() <= px(0.5));
+                    let ring = app.debug_bounds("task-title-ring");
+                    assert_eq!(ring.is_some(), progress);
+                    if let Some(ring) = ring {
+                        assert!((ring.center().y - title.center().y).abs() <= px(0.5));
+                        assert!(toggle.right() < ring.left() && ring.right() < title.left());
+                    }
+                    if id == child {
+                        let link = app.debug_bounds(crumb).unwrap();
+                        // GPUI snaps the link edge to device pixels. At 1.5x its 3px inset is 4.5 device pixels.
+                        let delta = (link.left() + px(3.) - title.left()).abs();
+                        assert!(delta <= px(0.501 / scale), "breadcrumb offset {delta:?} at {scale}x");
+                    } else {
+                        assert!(app.debug_bounds("project-breadcrumbs").is_none());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn project_tabs_plain_heading_stays_usable_at_small_widths(cx: &mut TestAppContext) {
     init(cx);
     let db = Rc::new(Store::open_in_memory().unwrap());

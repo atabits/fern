@@ -1544,7 +1544,7 @@ impl TodoView {
             .px(px(HEADER_INSET))
             // Paint behind the transparent caption strip. Its drag region and
             // window controls stay above the tabs, including in fullscreen.
-            .when(browser, |el| el.bg(band).pt(desktop_common::layout::title_bar_height(window, cx)).gap(px(6.)))
+            .when(browser, |el| el.bg(band).pt(desktop_common::layout::title_bar_height(window, cx)).gap(px(project_tabs::HEADER_GAP)))
             .when(!browser, |el| el.mt(crate::title_bar::header_inset(window, cx)).min_h(px(60.)).py(px(6.)).gap_2())
             .child(
                 div()
@@ -1552,6 +1552,7 @@ impl TodoView {
                     .when(cfg!(test), |el| el.debug_selector(|| "todo-header-toggle-sidebar".to_owned()))
                     .child(
                         IconButton::new("toggle-sidebar", IconName::PanelLeft)
+                            .size(px(project_tabs::TOGGLE_SIZE))
                             .tooltip(Tooltip::text(strings.toggle_sidebar))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_lists(cx))),
                     ),
@@ -1705,8 +1706,14 @@ impl TodoView {
         let today = Self::today();
         Some(h_flex().mx(px(HEADER_INSET)).min_w_0().flex_none().gap_2().h(px(28.))
             .when(!segments.is_empty(), |el| {
+                use project_tabs::{HEADER_GAP, TITLE_PADDING, TITLE_RING, TOGGLE_SIZE};
+                const CRUMB_PADDING: f32 = 3.;
                 let count = segments.len();
-                el.child(
+                el.when(!self.uses_tab_bar(), |row| {
+                    // Align the text while retaining the first link's full hover and click area.
+                    let ring = if self.title_ring_project().is_some() { TITLE_RING + HEADER_GAP } else { 0. };
+                    row.pl(px(TOGGLE_SIZE + HEADER_GAP + TITLE_PADDING + ring - CRUMB_PADDING))
+                }).child(
                     h_flex()
                         .id("project-breadcrumbs")
                         .debug_selector(|| "project-breadcrumbs".to_owned())
@@ -1731,7 +1738,7 @@ impl TodoView {
                                         .overflow_hidden()
                                         .cursor_pointer()
                                         .rounded(px(4.))
-                                        .px(px(3.))
+                                        .px(px(CRUMB_PADDING))
                                         .hover(|s| s.bg(theme.colors().ghost_element_hover))
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                         .on_click(cx.listener(move |this, _, _, cx| {

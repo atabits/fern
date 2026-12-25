@@ -437,8 +437,14 @@ impl TodoView {
             let title = self.view_title(i18n::t(cx), cx);
             return h_flex().flex_1().min_w_0().h(px(TAB_HEIGHT)).gap(px(6.))
                 .child(div().id("task-single-title").debug_selector(|| "task-single-title".to_owned())
-                    .flex_1().min_w_0().pl(px(4.)).truncate().text_size(px(18.))
-                    .font_weight(FontWeight::SEMIBOLD).child(title)
+                    .flex_1().min_w_0().pl(px(TITLE_PADDING)).flex().items_center().gap(px(HEADER_GAP))
+                    .when_some(self.title_ring_project(), |row, project| {
+                        row.child(div().flex_none().debug_selector(|| "task-title-ring".to_owned())
+                            .child(self.project_ring(project, TITLE_RING, cx)))
+                    })
+                    .child(div().min_w_0().truncate().text_size(px(18.))
+                        .debug_selector(|| "task-title-text".to_owned())
+                        .font_weight(FontWeight::SEMIBOLD).child(title))
                     .on_click(cx.listener(|this, _, window, cx| window.focus(&this.list_focus, cx))))
                 .when(self.preferences.tab_bar == TabBarMode::Automatic, |row| {
                     row.child(self.project_menu_button(Menu::Open, 0, 0., window, cx))

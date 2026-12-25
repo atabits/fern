@@ -18,6 +18,10 @@ use task_ui::project_picker::{active_project_options, filter_project_options};
 use task_ui::project_tabs::ProjectTabs;
 
 pub(super) const TAB_HEIGHT: f32 = 42.;
+pub(super) const TOGGLE_SIZE: f32 = 26.;
+pub(super) const HEADER_GAP: f32 = 6.;
+pub(super) const TITLE_PADDING: f32 = 4.;
+pub(super) const TITLE_RING: f32 = 18.;
 const POSITION_HISTORY: usize = 32;
 const ROW: f32 = 36.;
 const HEADING: f32 = 24.;
@@ -651,6 +655,14 @@ impl TodoView {
 }
 
 impl TodoView {
+    pub(super) fn title_ring_project(&self) -> Option<&List> {
+        let View::List(id) = self.view else { return None };
+        if self.project_progress.get(&id)?.total == 0 {
+            return None;
+        }
+        self.lists.iter().find(|list| list.id == id)
+    }
+
     fn project_ring(&self, project: &List, size: f32, cx: &App) -> ui::ProjectRing {
         let progress = self.project_progress.get(&project.id).copied().unwrap_or_default();
         let color = lists_panel::parse_color(project.color.as_deref()).unwrap_or(cx.theme().colors().accent);

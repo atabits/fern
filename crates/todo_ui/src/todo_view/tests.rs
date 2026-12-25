@@ -5723,6 +5723,15 @@ fn reload_inner_batches_view_kanban_timeline_and_section_color_settings(cx: &mut
     });
 }
 
+#[test]
+fn quick_add_plus_stays_upright_during_focus_changes() {
+    // The alignment test sees the slot's bounds, which don't change when the SVG rotates.
+    let (_, after_slot) = include_str!("list_render.rs").split_once("\"quick-add-plus\"").unwrap();
+    let (icon, _) = after_slot.split_once("self.render_add_input").unwrap();
+    assert!(icon.contains("IconName::Plus"));
+    assert!(!icon.contains(".rotate"), "focus must not tilt the quick-add plus");
+}
+
 #[gpui::test]
 fn list_pane_header_quick_add_and_rows_share_vertical_alignment(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {

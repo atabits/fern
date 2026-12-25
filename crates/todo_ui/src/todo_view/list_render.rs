@@ -1848,7 +1848,7 @@ impl TodoView {
                             .self_start()
                             .h(px(36.))
                             .when(cfg!(test), |el| el.debug_selector(|| "quick-add-plus".to_owned()))
-                            .child(Icon::new(IconName::Plus).rotate(-0.16 * (1. - focused))),
+                            .child(Icon::new(IconName::Plus)),
                     )
                     .child(self.render_add_input(strings, cx).flex_1().py(px(6.)))
                     .child(

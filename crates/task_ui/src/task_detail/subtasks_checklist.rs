@@ -9,7 +9,28 @@ use crate::text_input::{Changed, Mode, TextInput};
 
 use super::{ChecklistRow, FocusTarget, OpenTask, StickyPaletteTokens, TaskDetail, sticky_checkbox};
 
+#[derive(Clone)]
+struct StickySubtaskDrag {
+    parent: Id,
+    id: Id,
+}
+
 impl TaskDetail {
+    fn drop_sticky_subtask(&mut self, drag: &StickySubtaskDrag, target: Id, after: bool, cx: &mut Context<Self>) {
+        if self.task_id() != Some(drag.parent) || self.sticky_tokens().is_none() || !self.can_add_subtask() {
+            return;
+        }
+        // Recheck membership at drop time. Completed rows are ordered by completion time.
+        let Ok(rows) = self.session.store.subtasks_in_task_order(drag.parent) else { return };
+        let index = |id| rows.iter().position(|row| row.id == id && !row.is_completed());
+        let (Some(from), Some(to)) = (index(drag.id), index(target)) else { return };
+        let gap = to + usize::from(after);
+        if gap == from || gap == from + 1 {
+            return;
+        }
+        self.save(cx, |store, _| store.move_task(drag.id, target, after));
+    }
+
     pub(super) fn sync_subtasks(&mut self) {
         self.session.subtasks = match self.task_id() {
             Some(id) => self.session.store.subtasks_in_task_order(id).unwrap_or_default(),
@@ -435,6 +456,7 @@ impl TaskDetail {
             .children(self.session.subtasks.iter().map(|subtask| {
                 let id = subtask.id;
                 let done = subtask.is_completed();
+                let draggable = subtask.parent_id.filter(|_| sticky.is_some() && can_add && !done);
                 let group_name = SharedString::from(format!("subtask-row-{id}"));
                 let deadline_badge = task_rows::deadline_badge_with(subtask, today, countdown_dates, done, strings);
                 let merge_same_day = subtask.due_date.is_some()
@@ -494,6 +516,13 @@ impl TaskDetail {
                             div()
                                 .flex_1()
                                 .min_w_0()
+                                .id(SharedString::from(format!("subtask-title-{id}")))
+                                .when_some(draggable, |el, parent| {
+                                    let preview = crate::drag::DraggedTask { id, title: subtask.title.clone().into() };
+                                    el.cursor_grab().on_drag(StickySubtaskDrag { parent, id }, move |_, grip, _, cx| {
+                                        cx.new(|_| preview.preview(grip))
+                                    })
+                                })
                                 .when(done, |el| el.line_through())
                                 .child(
                                     Label::new(if subtask.title.is_empty() {
@@ -572,6 +601,25 @@ impl TaskDetail {
                             cx.emit(OpenTask(id));
                         })),
                 )
+                .when_some(sticky.filter(|_| draggable.is_some()), |row, tokens| {
+                    row.relative().children([false, true].map(|after| {
+                        div()
+                            .id(SharedString::from(format!("subtask-drop-{id}-{after}")))
+                            .absolute()
+                            .left_0()
+                            .w_full()
+                            .h(px(15.))
+                            .when(after, |el| el.bottom_0())
+                            .when(!after, |el| el.top_0())
+                            .drag_over::<StickySubtaskDrag>(move |style, _, _, _| {
+                                let style = if after { style.border_b_2() } else { style.border_t_2() };
+                                style.border_color(tokens.accent)
+                            })
+                            .on_drop(cx.listener(move |this, drag: &StickySubtaskDrag, _, cx| {
+                                this.drop_sticky_subtask(drag, id, after, cx);
+                            }))
+                    }))
+                })
             }))
             .when(can_add, |el| {
                 el.child(

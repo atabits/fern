@@ -669,6 +669,13 @@ impl Render for StickyNote {
                 this.forget(cx);
                 window.defer(cx, |window, _| window.remove_window());
             }))
+            .capture_key_down(cx.listener(|_, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && cx.has_active_drag() {
+                    cx.stop_active_drag(window);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &DismissTransient, window, cx| {
                 this.dismiss_transients(window, cx);
             }))

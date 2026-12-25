@@ -944,3 +944,81 @@ fn open_sticky_follows_manual_subtask_order_after_an_external_move(cx: &mut Test
     cx.run_until_parked();
     assert!(row(cx, a) < row(cx, b));
 }
+
+#[cfg(debug_assertions)]
+fn drag_subtask(cx: &mut gpui::VisualTestContext, from: Id, to: Id, offset: f32, cancel: bool) {
+    let row = |cx: &mut gpui::VisualTestContext, id| {
+        cx.debug_bounds(format!("subtask-row-{id}").leak()).unwrap().center()
+    };
+    let start = row(cx, from);
+    let mut end = row(cx, to);
+    end.y += px(offset);
+    let mods = Modifiers::default();
+    cx.simulate_mouse_move(start, None, mods);
+    cx.simulate_mouse_down(start, MouseButton::Left, mods);
+    cx.simulate_mouse_move(point(start.x + px(9.), start.y), Some(MouseButton::Left), mods);
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), mods);
+    assert!(cx.update(|_, cx| cx.has_active_drag()));
+    if cancel {
+        cx.simulate_keystrokes("escape");
+    }
+    cx.simulate_mouse_up(end, MouseButton::Left, mods);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn sticky_subtask_drag_updates_manual_order_and_peers(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let root = store.add_task("Trip").unwrap().id;
+    let a = store.add_subtask(root, "First").unwrap().id;
+    let b = store.add_subtask(root, "Second").unwrap().id;
+    let done = store.add_subtask(root, "Packed").unwrap().id;
+    store.set_completed(done, true).unwrap();
+    cx.update(theme::init);
+    {
+        let (_, note) = cx.add_window_view(|window, cx| new_note(store.clone(), root, window, cx));
+        note.simulate_resize(size(px(360.), px(600.)));
+        note.run_until_parked();
+        let before = note.update(|_, cx| DataVersion::snapshot(cx));
+        drag_subtask(note, a, b, -7., false);
+        assert_ne!(before, note.update(|_, cx| DataVersion::snapshot(cx)));
+        let children = store.subtasks_in_task_order(root).unwrap();
+        assert_eq!(children.iter().map(|t| t.id).collect::<Vec<_>>(), [a, b, done]);
+        assert!(children[2].is_completed());
+        let ranks = store.manual_task_ranks(&children).unwrap();
+        assert!(ranks[&a] < ranks[&b]);
+    }
+    let (_, note) = cx.add_window_view(|window, cx| new_note(store.clone(), root, window, cx));
+    note.simulate_resize(size(px(360.), px(600.)));
+    note.run_until_parked();
+    let first = note.debug_bounds(format!("subtask-row-{a}").leak()).unwrap();
+    let second = note.debug_bounds(format!("subtask-row-{b}").leak()).unwrap();
+    assert!(first.top() < second.top());
+    drag_subtask(note, a, b, 7., false);
+    assert_eq!(store.subtasks_in_task_order(root).unwrap()[0].id, b);
+}
+
+#[gpui::test]
+#[cfg(debug_assertions)]
+fn sticky_subtask_drag_cancel_and_no_ops_are_silent(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let root = store.add_task("Trip").unwrap().id;
+    let a = store.add_subtask(root, "First").unwrap().id;
+    let b = store.add_subtask(root, "Second").unwrap().id;
+    cx.update(theme::init);
+    let (_, cx) = cx.add_window_view(|window, cx| new_note(store.clone(), root, window, cx));
+    cx.simulate_resize(size(px(360.), px(600.)));
+    cx.run_until_parked();
+    let before = cx.update(|_, cx| DataVersion::snapshot(cx));
+    drag_subtask(cx, a, b, -7., true);
+    drag_subtask(cx, b, b, 7., false);
+    drag_subtask(cx, a, b, 7., false);
+    // The rendered row can outlive its membership until the next refresh.
+    let other = store.add_task("Other").unwrap().id;
+    store.link_parent(a, other).unwrap();
+    drag_subtask(cx, a, b, -7., false);
+    assert_eq!(store.task(a).unwrap().unwrap().parent_id, Some(other));
+    assert_eq!(before, cx.update(|_, cx| DataVersion::snapshot(cx)));
+    assert_eq!(store.subtasks_in_task_order(root).unwrap()[0].id, b);
+}

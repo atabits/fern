@@ -124,6 +124,50 @@ fn devices_sync_through_the_server() {
 }
 
 #[test]
+fn cursor_reset_replays_offline_deletes_but_keeps_an_unseen_subtask() -> Result<()> {
+    let mut server = Server::open_in_memory()?;
+    let phone = Store::open_in_memory()?;
+    let desktop = Store::open_in_memory()?;
+    let list = phone.create_list("Project")?;
+    let section = phone.add_list_section(Some(list.id), "Next")?;
+    let parent = phone.add_task("Parent")?;
+    phone.set_list(parent.id, Some(list.id))?;
+    phone.set_section(parent.id, Some(section.id))?;
+    let separate = phone.add_task("Delete directly")?;
+    sync(&mut server, &phone);
+    sync(&mut server, &desktop);
+
+    // The phone goes offline before the child exists.
+    let child = desktop.add_subtask(parent.id, "Keep")?;
+    desktop.set_tags(child.id, &["important".into()])?;
+    let item = desktop.add_checklist_item(child.id, "Step", None)?;
+    sync(&mut server, &desktop);
+
+    phone.purge_task(separate.id)?;
+    phone.delete_list(list.id)?;
+    phone.reset_sync_cursors(true)?;
+    sync(&mut server, &phone);
+    sync(&mut server, &desktop);
+    assert!(!desktop.has_unsent_changes()?);
+
+    // A replay by the child's author must still leave it live on the server.
+    desktop.reset_sync_cursors(true)?;
+    sync(&mut server, &desktop);
+    let reader = Store::open_in_memory()?;
+    sync(&mut server, &reader);
+    for store in [&phone, &desktop, &reader] {
+        assert!(store.list_name_and_archived(list.id)?.is_none());
+        assert!(store.task(separate.id)?.is_none());
+        assert!(store.task(parent.id)?.is_none());
+        let task = store.task(child.id)?.expect("unseen subtask should survive");
+        assert_eq!((task.list_id, task.section_id, task.parent_id), (None, None, None));
+        assert_eq!(task.tags, ["important"]);
+        assert_eq!(store.checklist(child.id)?, std::slice::from_ref(&item));
+    }
+    Ok(())
+}
+
+#[test]
 fn an_older_change_does_not_replace_a_newer_one() {
     let mut server = Server::open_in_memory().unwrap();
     let change = |at: i64, title: &str| json!({ "entity": "tasks", "key": "t1", "at": at, "row": { "id": "t1", "title": title } });

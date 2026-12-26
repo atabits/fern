@@ -47,7 +47,7 @@ OPTIONS:
     -p, --priority <LEVEL>  Priority: none|low|medium|high (or 0|3|2|1)
     -d, --due <DATE>        Due date (YYYY-MM-DD, today, tomorrow, ...)
     -t, --tag <TAG>         Add tag (repeatable)
-    -n, --notes <TEXT>      Task notes
+    -n, --notes <TEXT>      Task notes ('-' reads stdin)
     -k, --kind <KIND>       task (default) or note; items added to a note list are notes
     --notes-file <PATH>     Read notes/Markdown body from a file ('-' reads stdin)
     --no-parse              Keep text literal without smart quick-add parsing
@@ -105,7 +105,7 @@ Changes only the given fields; everything else is kept.
 
 OPTIONS:
     --title <TEXT>          New title (taken literally, no quick-add parsing)
-    -n, --notes <TEXT>      Replace notes/Markdown body
+    -n, --notes <TEXT>      Replace notes/Markdown body ('-' reads stdin)
     --notes-file <PATH>     Replace notes from a file ('-' reads stdin)
     -l, --list <NAME>       Move to list name/path (or 'inbox')
     --add-tag <TAG>         Add a tag (repeatable)
@@ -309,6 +309,28 @@ fn notes_file_input(raw: String) -> NotesInput {
     if raw == "-" { NotesInput::Stdin } else { NotesInput::File(PathBuf::from(raw)) }
 }
 
+fn notes_text_input(raw: String, inline: Option<&str>) -> NotesInput {
+    // Separate `--notes -` reads stdin; `--notes=-` stays a literal hyphen.
+    if inline.is_none() && raw == "-" { NotesInput::Stdin } else { NotesInput::Text(raw) }
+}
+
+fn clean_tag_flag(
+    raw: &str,
+    flag: &str,
+    usage: Option<&'static str>,
+) -> Result<String, CliError> {
+    let filtered: String = raw.chars().filter(|c| !c.is_ascii_control()).collect();
+    let cleaned = filtered.trim().trim_start_matches('#').trim();
+    if cleaned.is_empty() {
+        let message = format!("{flag} cannot be empty");
+        return Err(match usage {
+            Some(usage) => usage_error_with(message, usage),
+            None => usage_error(message),
+        });
+    }
+    Ok(cleaned.to_owned())
+}
+
 fn set_notes_input(
     slot: &mut Option<NotesInput>,
     input: NotesInput,
@@ -504,14 +526,11 @@ fn parse_add(
             "-d" | "--due" => due = Some(take_value(flag, inline, &mut iter)?),
             "-t" | "--tag" => {
                 let raw = take_value(flag, inline, &mut iter)?;
-                let cleaned = raw.trim().trim_start_matches('#');
-                if cleaned.is_empty() {
-                    return Err(usage_error("--tag cannot be empty"));
-                }
-                tags.push(cleaned.to_owned());
+                tags.push(clean_tag_flag(&raw, "--tag", None)?);
             }
             "-n" | "--notes" => {
-                let input = NotesInput::Text(take_value(flag, inline, &mut iter)?);
+                let raw = take_value(flag, inline, &mut iter)?;
+                let input = notes_text_input(raw, inline);
                 set_notes_input(&mut notes, input, ADD_USAGE)?;
             }
             "--notes-file" => {
@@ -585,11 +604,7 @@ fn parse_list(
             }
             "-t" | "--tag" => {
                 let raw = take_value(flag, inline, &mut iter)?;
-                let cleaned = raw.trim().trim_start_matches('#');
-                if cleaned.is_empty() {
-                    return Err(usage_error("--tag cannot be empty"));
-                }
-                tag = Some(cleaned.to_owned());
+                tag = Some(clean_tag_flag(&raw, "--tag", None)?);
             }
             "-k" | "--kind" => {
                 let raw = take_value(flag, inline, &mut iter)?;
@@ -852,7 +867,8 @@ fn parse_update(
                 title = Some(raw);
             }
             "-n" | "--notes" => {
-                let input = NotesInput::Text(take_value(flag, inline, &mut iter)?);
+                let raw = take_value(flag, inline, &mut iter)?;
+                let input = notes_text_input(raw, inline);
                 set_notes_input(&mut notes, input, UPDATE_USAGE)?;
             }
             "--notes-file" => {
@@ -862,19 +878,11 @@ fn parse_update(
             "-l" | "--list" => list = Some(take_value(flag, inline, &mut iter)?),
             "--add-tag" => {
                 let raw = take_value(flag, inline, &mut iter)?;
-                let cleaned = raw.trim().trim_start_matches('#');
-                if cleaned.is_empty() {
-                    return Err(usage_error_with("--add-tag cannot be empty", UPDATE_USAGE));
-                }
-                add_tags.push(cleaned.to_owned());
+                add_tags.push(clean_tag_flag(&raw, "--add-tag", Some(UPDATE_USAGE))?);
             }
             "--remove-tag" => {
                 let raw = take_value(flag, inline, &mut iter)?;
-                let cleaned = raw.trim().trim_start_matches('#');
-                if cleaned.is_empty() {
-                    return Err(usage_error_with("--remove-tag cannot be empty", UPDATE_USAGE));
-                }
-                remove_tags.push(cleaned.to_owned());
+                remove_tags.push(clean_tag_flag(&raw, "--remove-tag", Some(UPDATE_USAGE))?);
             }
             "--clear-tags" => {
                 reject_flag_value(flag, inline, Some(UPDATE_USAGE))?;
@@ -1304,5 +1312,42 @@ mod tests {
                 "args={args:?}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn parse_notes_dash_reads_stdin_and_control_only_tags_are_rejected() {
+        let update = parse_args(["update", "abc", "--notes", "-"]).unwrap();
+        assert!(matches!(
+            update.command,
+            Command::Update(UpdateOptions { notes: Some(NotesInput::Stdin), .. })
+        ));
+        let literal = parse_args(["update", "abc", "--notes=-"]).unwrap();
+        assert!(matches!(
+            literal.command,
+            Command::Update(UpdateOptions { notes: Some(NotesInput::Text(ref text)), .. })
+            if text == "-"
+        ));
+        let add = parse_args(["add", "--no-parse", "--notes", "-", "Title"]).unwrap();
+        assert!(matches!(
+            add.command,
+            Command::Add(AddOptions { notes: Some(NotesInput::Stdin), .. })
+        ));
+        let add_literal = parse_args(["add", "--no-parse", "--notes=-", "Title"]).unwrap();
+        assert!(matches!(
+            add_literal.command,
+            Command::Add(AddOptions { notes: Some(NotesInput::Text(ref text)), .. })
+            if text == "-"
+        ));
+
+        let err = parse_args(["update", "abc", "--clear-tags", "--add-tag", "\u{0007}"])
+            .unwrap_err();
+        let CliError::Usage { message, usage } = err else {
+            panic!("expected usage error");
+        };
+        assert!(message.contains("--add-tag cannot be empty"), "unexpected message: {message}");
+        assert_eq!(usage, Some(UPDATE_USAGE));
+
+        let err = parse_args(["add", "--tag", "\u{0007}", "Title"]).unwrap_err();
+        assert!(err.to_string().contains("--tag cannot be empty"), "unexpected error: {err}");
     }
 }

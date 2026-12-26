@@ -1195,3 +1195,102 @@ fn update_due_shifts_a_ranged_task_preserving_its_span() {
     assert_eq!(updated["due_date"], "2026-12-30");
     assert_eq!(updated["end_date"], "2027-01-04");
 }
+
+#[test]
+fn update_noop_does_not_change_modified_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let added = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["add", "--no-parse", "--priority", "none", "--json", "Plan"],
+    ));
+    let id = added["id"].as_str().unwrap().to_owned();
+    let edited = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["update", &id, "--title", "Plan edited", "--json"],
+    ));
+    let modified_at = edited["modified_at"].clone();
+    assert!(!modified_at.is_null());
+
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let unchanged = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["update", &id, "--priority", "none", "--json"],
+    ));
+    assert_eq!(unchanged["title"], "Plan edited");
+    assert_eq!(unchanged["priority"], "none");
+    assert_eq!(unchanged["modified_at"], modified_at);
+}
+
+#[test]
+fn update_with_out_of_range_due_is_a_structured_usage_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let added = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["add", "--no-parse", "--due", "2026-12-20", "--json", "Plan"],
+    ));
+    let id = added["id"].as_str().unwrap().to_owned();
+
+    for args in [
+        vec!["update", id.as_str(), "--due", "in 1000000000 days", "--json"],
+        vec!["add", "--no-parse", "--due", "in 1000000000 days", "--json", "Overflow"],
+    ] {
+        let out = run_cli(dir.path(), &args);
+        assert_eq!(out.status.code(), Some(2), "args={args:?}");
+        assert!(out.stdout.is_empty(), "JSON errors must not write stdout");
+        let value = parse_json_error_stderr(&out);
+        assert_eq!(value["error"]["code"], "usage", "args={args:?}");
+    }
+
+    let current = parse_json_stdout(&run_cli(dir.path(), &["get", &id, "--json"]));
+    assert_eq!(current["due_date"], "2026-12-20");
+    assert_eq!(current["title"], "Plan");
+    let tasks = Store::open(dir.path().join("tasks.db")).unwrap().tasks().unwrap();
+    assert_eq!(tasks.len(), 1, "failed add must not create a task");
+}
+
+#[test]
+fn notes_dash_reads_stdin_for_add_and_update_while_inline_dash_is_literal() {
+    let dir = tempfile::tempdir().unwrap();
+    let added = parse_json_stdout(&run_cli_stdin(
+        dir.path(),
+        &["add", "--no-parse", "--notes", "-", "--json", "Plan"],
+        b"first body\n",
+    ));
+    let id = added["id"].as_str().unwrap().to_owned();
+    assert_eq!(added["notes"], "first body\n");
+
+    let updated = parse_json_stdout(&run_cli_stdin(
+        dir.path(),
+        &["update", &id, "--notes", "-", "--json"],
+        b"second body\n",
+    ));
+    assert_eq!(updated["notes"], "second body\n");
+
+    let literal = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["update", &id, "--notes=-", "--json"],
+    ));
+    assert_eq!(literal["notes"], "-");
+}
+
+#[test]
+fn update_control_only_tag_is_usage_error_and_keeps_tags() {
+    let dir = tempfile::tempdir().unwrap();
+    let added = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["add", "--no-parse", "--tag", "keep", "--json", "Plan"],
+    ));
+    let id = added["id"].as_str().unwrap().to_owned();
+
+    let out = run_cli(
+        dir.path(),
+        &["update", &id, "--clear-tags", "--add-tag", "\u{0007}", "--json"],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let value = parse_json_error_stderr(&out);
+    assert_eq!(value["error"]["code"], "usage");
+
+    let current = parse_json_stdout(&run_cli(dir.path(), &["get", &id, "--json"]));
+    assert_eq!(current["tags"], serde_json::json!(["keep"]));
+}

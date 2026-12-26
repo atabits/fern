@@ -62,7 +62,7 @@ Global options: `--json`, `--data-dir <PATH>`, `-V`/`--version`, `-h`/`--help`. 
 
 A note is an item with `kind` set to `"note"` and a Markdown body in `notes`. Items added to a note list become notes unless you pass `--kind task`.
 
-Bodies are stored verbatim. Use `--notes-file PATH` or `--notes-file -` (stdin) for multi-line text.
+Bodies are stored verbatim. Use `--notes-file PATH`, `--notes-file -`, or `--notes -` for stdin; `--notes=-` stores a literal `-`.
 
 `delete` moves the item and its subtasks to the Trash. Restore it in the app.
 
@@ -73,7 +73,7 @@ Rules:
 - Always pass `--json`.
 - Read stdout only on exit code `0`.
 - On failure, parse the single JSON line on stderr.
-- The CLI never prompts and reads stdin only for `--notes-file -`.
+- The CLI never prompts and reads stdin only for `--notes-file -` or `--notes -`.
 - Use full ids returned by previous calls. Prefixes work, but fail with `ambiguous_id` when they match several items.
 
 Create a note from a heredoc:

@@ -40,6 +40,83 @@ fn two_devices_meet() -> Result<()> {
 }
 
 #[test]
+fn empty_trash_keeps_live_subtasks_after_sync() -> Result<()> {
+    check_live_subtasks_after_sync(|store, _| store.empty_trash())
+}
+
+#[test]
+fn purge_trashed_parent_keeps_live_subtasks_after_sync() -> Result<()> {
+    check_live_subtasks_after_sync(|store, parent| {
+        let unrelated = store.add_task("Other trash")?;
+        store.delete_task(unrelated.id)?;
+        store.purge_task(parent)?;
+        assert!(store.task(unrelated.id)?.unwrap().is_deleted());
+        Ok(())
+    })
+}
+
+fn check_live_subtasks_after_sync(purge: impl FnOnce(&Store, crate::Id) -> Result<()>) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let laptop = Store::open_in_memory()?;
+    let phone = Store::open_in_memory()?.with_attachments_dir(dir.path());
+    let parent = laptop.add_task("Parent")?;
+    let known = laptop.add_subtask(parent.id, "Known child")?;
+    let sent = relay(&laptop, 0, &phone);
+
+    // The laptop trashes only the tasks it knows about while the phone is offline.
+    let child = phone.add_subtask(parent.id, "New child")?;
+    let nested = phone.add_subtask(child.id, "Still nested")?;
+    let trashed = phone.add_subtask(child.id, "Trashed grandchild")?;
+    phone.delete_task(trashed.id)?;
+    let grandchild = phone.add_subtask(known.id, "New grandchild")?;
+    phone.set_tags(child.id, &["keep".into()])?;
+    let item = phone.add_checklist_item(child.id, "Step", None)?;
+    let source = dir.path().join("plan.txt");
+    std::fs::write(&source, "plan")?;
+    let file = phone.add_attachment(child.id, &source, dir.path())?;
+    phone.mark_files_synced(&[file.storage_name()])?;
+    phone.plugin_meta_set("p1", "task", &child.id.to_string(), "k", "keep")?;
+
+    laptop.delete_task(parent.id)?;
+    relay(&laptop, sent, &phone);
+    let before = relay(&phone, 0, &laptop);
+    assert!(phone.task(parent.id)?.unwrap().is_deleted());
+    assert_eq!(phone.task(child.id)?.unwrap().parent_id, Some(parent.id));
+
+    purge(&phone, parent.id)?;
+    let (changes, _) = phone.changes_since(before)?;
+    for id in [child.id, grandchild.id] {
+        let key = id.to_string();
+        let row = changes
+            .iter()
+            .find(|c| c.entity == "tasks" && c.key == key)
+            .and_then(|c| c.row.as_ref())
+            .expect("detaching a live child must sync an update");
+        assert!(row["parent_id"].is_null());
+        assert!(row["deleted_at"].is_null());
+    }
+    laptop.apply_changes(&changes)?;
+    for store in [&phone, &laptop] {
+        for id in [parent.id, known.id, trashed.id] {
+            assert!(store.task(id)?.is_none());
+        }
+        for id in [child.id, grandchild.id] {
+            let task = store.task(id)?.unwrap();
+            assert!(!task.is_deleted());
+            assert_eq!(task.parent_id, None);
+        }
+        assert_eq!(store.task(nested.id)?.unwrap().parent_id, Some(child.id));
+        assert_eq!(store.task(child.id)?.unwrap().tags, ["keep"]);
+        assert_eq!(store.checklist(child.id)?, std::slice::from_ref(&item));
+        assert_eq!(store.attachments(child.id)?, std::slice::from_ref(&file));
+    }
+    assert_eq!(std::fs::read_to_string(file.path(dir.path()))?, "plan");
+    assert_eq!(phone.files_to_sync(dir.path())?, (vec![], vec![]));
+    assert_eq!(phone.plugin_meta_get("p1", "task", &child.id.to_string(), "k")?.as_deref(), Some("keep"));
+    Ok(())
+}
+
+#[test]
 fn the_later_change_wins() -> Result<()> {
     let a = Store::open_in_memory()?;
     let b = Store::open_in_memory()?;

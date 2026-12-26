@@ -117,6 +117,31 @@ impl Store {
         Ok(tags)
     }
 
+    /// Tags in use as (name, open tasks, total items). Match the open task rule
+    /// of `lists()` even for tags on notes or tasks marked "Won't Do".
+    pub fn tag_item_counts(&self) -> Result<Vec<(String, usize, usize)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT tt.tag,
+                    COUNT(*) FILTER (WHERE t.completed_at IS NULL AND t.wont_do_at IS NULL AND t.kind != 'note'),
+                    COUNT(*)
+             FROM task_tags tt
+             JOIN tasks t ON t.id = tt.task_id
+             WHERE t.deleted_at IS NULL
+             GROUP BY tt.tag
+             ORDER BY tt.tag COLLATE NOCASE, tt.tag",
+        )?;
+        let counts = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get::<_, i64>(1)? as usize,
+                    row.get::<_, i64>(2)? as usize,
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(counts)
+    }
+
     pub fn set_tag_color(&self, name: &str, color: Option<&str>) -> Result<()> {
         self.conn.execute("UPDATE tags SET color = ?2 WHERE name = ?1", params![name, color])?;
         Ok(())
@@ -436,6 +461,22 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         Ok(lists)
+    }
+
+    /// Non-trashed tasks and notes directly in each nonempty list.
+    pub fn list_item_totals(&self) -> Result<HashMap<Id, usize>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT list_id, COUNT(*) FROM tasks
+             WHERE list_id IS NOT NULL AND deleted_at IS NULL
+             GROUP BY list_id",
+        )?;
+        let totals = stmt
+            .query_map([], |row| {
+                let id = parse_uuid(&row.get::<_, String>(0)?, 0)?;
+                Ok((id, row.get::<_, i64>(1)? as usize))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(totals)
     }
 
     pub fn create_list(&self, name: &str) -> Result<List> {

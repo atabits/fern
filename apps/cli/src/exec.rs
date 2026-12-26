@@ -9,7 +9,10 @@ use fern_core::quick_add::{Recognition, list_match_candidates, parse_quick_add_w
 use fern_core::{Id, Kind, List, Store, Task, TaskDraft, TaskPatch, View};
 
 use crate::args::{CliArgs, Command, NotesInput};
-use crate::dto::{DeleteResult, DoneResult, JSON_SCHEMA_VERSION, TaskSummary, VersionInfo};
+use crate::dto::{
+    DeleteResult, DoneResult, JSON_SCHEMA_VERSION, ListSummary, TagSummary, TaskSummary,
+    VersionInfo,
+};
 use crate::error::{CliError, IdCandidate};
 use crate::ipc;
 use crate::render::{MIN_DISPLAY_PREFIX_LEN, unique_display_prefix_len};
@@ -30,6 +33,8 @@ pub enum Output {
     Done(DoneResult),
     Deleted(DeleteResult),
     Items { items: Vec<TaskSummary>, short_id_len: usize },
+    Lists(Vec<ListSummary>),
+    Tags(Vec<TagSummary>),
 }
 
 fn items_output(store: Option<&Store>, items: Vec<TaskSummary>) -> Result<Output, CliError> {
@@ -454,6 +459,54 @@ pub fn execute(command: Command, ctx: &ExecContext) -> Result<Output, CliError> 
             let summaries: Vec<TaskSummary> =
                 tasks.iter().map(|t| TaskSummary::from_task(t, &list_names)).collect();
             items_output(Some(&store), summaries)
+        }
+        Command::Lists { include_archived } => {
+            let Some(store) = open_existing_store(data_dir)? else {
+                return Ok(Output::Lists(Vec::new()));
+            };
+            let (lists, totals) =
+                store.read_snapshot(|store| Ok((store.lists()?, store.list_item_totals()?)))?;
+            let tree = ListTree::build(&lists);
+            let archived_ids = tree.effectively_archived_ids();
+            let summaries = tree
+                .flatten_with_depth(|_| true)
+                .into_iter()
+                .filter_map(|(list, _)| {
+                    let archived = archived_ids.contains(&list.id);
+                    if archived && !include_archived {
+                        return None;
+                    }
+                    Some(ListSummary {
+                        id: list.id.to_string(),
+                        name: list.name.clone(),
+                        path: tree.path_label(list.id, "/"),
+                        kind: match list.kind {
+                            Kind::Task => "list",
+                            Kind::Note => "note_list",
+                        },
+                        parent_id: list.parent_id.map(|id| id.to_string()),
+                        archived,
+                        open_count: list.open_count,
+                        total_count: totals.get(&list.id).copied().unwrap_or_default(),
+                    })
+                })
+                .collect();
+            Ok(Output::Lists(summaries))
+        }
+        Command::Tags => {
+            let Some(store) = open_existing_store(data_dir)? else {
+                return Ok(Output::Tags(Vec::new()));
+            };
+            let summaries = store
+                .tag_item_counts()?
+                .into_iter()
+                .map(|(name, open_count, total_count)| TagSummary {
+                    name,
+                    open_count,
+                    total_count,
+                })
+                .collect();
+            Ok(Output::Tags(summaries))
         }
         Command::Today(opts) => {
             let Some(store) = open_existing_store(data_dir)? else {

@@ -13,8 +13,8 @@ pub use args::{
     SimpleListOptions, StatusFilter, UpdateOptions, parse_args, wants_json,
 };
 pub use dto::{
-    DeleteResult, DoneResult, ErrorBody, ErrorOutput, JSON_SCHEMA_VERSION, TaskSummary,
-    VersionInfo,
+    DeleteResult, DoneResult, ErrorBody, ErrorOutput, JSON_SCHEMA_VERSION, ListSummary, TagSummary,
+    TaskSummary, VersionInfo,
 };
 pub use error::{CliError, IdCandidate};
 pub use render::{write_error, write_output};

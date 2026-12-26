@@ -8,16 +8,18 @@ use crate::exec::Output;
 
 pub(crate) const MIN_DISPLAY_PREFIX_LEN: usize = 8;
 
-/// Computes a compact display ID prefix (at least 8 chars) that uniquely distinguishes every task
-/// in `tasks` even when multiple UUIDv7 IDs share the same millisecond timestamp prefix.
-pub(crate) fn unique_display_prefix_len(ids: &[String]) -> usize {
-    let Some(max_len) = ids.iter().map(String::len).max() else {
+/// Finds a compact unique prefix even when UUIDv7 IDs share a timestamp.
+pub(crate) fn unique_display_prefix_len(ids: &[impl AsRef<str>]) -> usize {
+    let Some(max_len) = ids.iter().map(|id| id.as_ref().len()).max() else {
         return MIN_DISPLAY_PREFIX_LEN;
     };
     let mut len = MIN_DISPLAY_PREFIX_LEN.min(max_len);
     while len < max_len {
         let mut seen = std::collections::HashSet::with_capacity(ids.len());
-        let all_unique = ids.iter().all(|id| seen.insert(&id[..len.min(id.len())]));
+        let all_unique = ids.iter().all(|id| {
+            let id = id.as_ref();
+            seen.insert(&id[..len.min(id.len())])
+        });
         if all_unique {
             break;
         }
@@ -155,6 +157,44 @@ pub fn write_output(output: &Output, json: bool, out: &mut impl Write) -> Result
             } else {
                 for task in items {
                     writeln!(out, "{}", format_task_line(task, *short_id_len))?;
+                }
+            }
+        }
+        Output::Lists(lists) => {
+            if json {
+                serde_json::to_writer_pretty(&mut *out, lists)?;
+                writeln!(out)?;
+            } else if lists.is_empty() {
+                writeln!(out, "No lists.")?;
+            } else {
+                let ids: Vec<_> = lists.iter().map(|list| list.id.as_str()).collect();
+                let len = unique_display_prefix_len(&ids);
+                for list in lists {
+                    let short_id = &list.id[..len.min(list.id.len())];
+                    let path = list.path.replace(['\r', '\n'], " ");
+                    let marker = if list.archived { "  [archived]" } else { "" };
+                    writeln!(
+                        out,
+                        "{short_id}  {path}  {}  {} open, {} total{marker}",
+                        list.kind, list.open_count, list.total_count
+                    )?;
+                }
+            }
+        }
+        Output::Tags(tags) => {
+            if json {
+                serde_json::to_writer_pretty(&mut *out, tags)?;
+                writeln!(out)?;
+            } else if tags.is_empty() {
+                writeln!(out, "No tags.")?;
+            } else {
+                for tag in tags {
+                    let name = tag.name.replace(['\r', '\n'], " ");
+                    writeln!(
+                        out,
+                        "#{name}  {} open, {} total",
+                        tag.open_count, tag.total_count
+                    )?;
                 }
             }
         }

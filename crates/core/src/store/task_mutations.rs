@@ -58,6 +58,54 @@ const INSERT_TASK_BASIC_TOP_SQL: &str =
 const INSERT_TASK_BASIC_BOTTOM_SQL: &str =
     insert_task_basic_sql!("(SELECT COALESCE(MAX(sort_order), 0) + 1024 FROM tasks)");
 
+/// Planned `(end_date, end_time)` after moving a task to a timed start.
+fn planned_datetime_end(
+    task: &Task,
+    date: NaiveDate,
+    time: NaiveTime,
+) -> Result<(Option<NaiveDate>, Option<NaiveTime>)> {
+    match (task.due_date, task.due_time, task.end_time) {
+        (Some(start_date), Some(start_time), Some(orig_end_time)) => {
+            let orig_end_date = task.end_date.unwrap_or(start_date).max(start_date);
+            let orig_start = start_date.and_time(start_time);
+            let orig_end = orig_end_date.and_time(orig_end_time);
+            if orig_end > orig_start {
+                let duration = orig_end - orig_start;
+                let new_end = date
+                    .and_time(time)
+                    .checked_add_signed(duration)
+                    .context("task duration is outside the calendar")?;
+                let stored_end_date = (new_end.date() > date).then_some(new_end.date());
+                Ok((stored_end_date, Some(new_end.time())))
+            } else {
+                Ok((None, None))
+            }
+        }
+        (Some(start_date), _, _) => {
+            let shifted_end = task
+                .end_date
+                .filter(|end| *end > start_date)
+                .map(|end| {
+                    end.checked_add_signed(date - start_date)
+                        .context("task duration is outside the calendar")
+                })
+                .transpose()?;
+            Ok((shifted_end, None))
+        }
+        (None, _, _) => Ok((None, None)),
+    }
+}
+
+/// Planned `end_date` after moving a task as an all-day task.
+fn planned_all_day_end(task: &Task, date: NaiveDate) -> Result<Option<NaiveDate>> {
+    match (task.due_date, task.end_date) {
+        (Some(start), Some(end)) if end > start => Ok(Some(
+            end.checked_add_signed(date - start).context("task duration is outside the calendar")?,
+        )),
+        _ => Ok(None),
+    }
+}
+
 impl Store {
     pub fn add_task(&self, title: &str) -> Result<Task> {
         self.add_task_at(title, true)
@@ -690,43 +738,117 @@ impl Store {
     }
 
     /// Applies `patch` in one transaction through the regular setters and tag-membership calls;
-    /// returns the updated task, or `None` when `id` does not exist. Any failure rolls back the
-    /// whole patch.
+    /// returns the updated task, or `None` when `id` does not exist. Read-only/deleted tasks are
+    /// rejected inside the transaction, fields whose value would not change are skipped, and any
+    /// failure rolls back the whole patch.
     pub fn update_task(&self, id: Id, patch: &TaskPatch) -> Result<Option<Task>> {
         self.in_tx(|| {
-            if self.task(id)?.is_none() {
+            let Some(task) = self.task(id)? else {
                 return Ok(None);
+            };
+            if self.is_task_read_only(id)? {
+                anyhow::bail!("task {id} is read-only");
             }
+            for tag in patch.remove_tags.iter().chain(&patch.add_tags) {
+                anyhow::ensure!(!Self::sanitize_tag_name(tag).is_empty(), "tag cannot be empty");
+            }
+
             if let Some(list_id) = patch.list_id {
                 self.set_list(id, list_id)?;
             }
-            if let Some(kind) = patch.kind {
+            if let Some(kind) = patch.kind
+                && task.kind != kind
+            {
                 self.set_kind(id, kind)?;
             }
-            if let Some(title) = patch.title.as_deref() {
+            if let Some(title) = patch.title.as_deref()
+                && task.title != title
+            {
                 self.set_title(id, title)?;
             }
-            if let Some(notes) = patch.notes.as_deref() {
+            if let Some(notes) = patch.notes.as_deref()
+                && task.notes != notes
+            {
                 self.set_notes(id, notes)?;
             }
-            if let Some(priority) = patch.priority {
+            if let Some(priority) = patch.priority
+                && task.priority != priority
+            {
                 self.set_priority(id, priority)?;
             }
             if let Some(due) = patch.due {
                 match due {
-                    None => self.set_due(id, None, None)?,
-                    Some((date, Some(time))) => self.move_to_datetime(id, date, time)?,
-                    Some((date, None)) => self.move_to_all_day(id, date)?,
+                    None => {
+                        if task.due_date.is_some()
+                            || task.due_time.is_some()
+                            || task.end_date.is_some()
+                            || task.end_time.is_some()
+                            || task.snoozed_until.is_some()
+                        {
+                            self.set_due(id, None, None)?;
+                        }
+                    }
+                    Some((date, Some(time))) => {
+                        let (end_date, end_time) = planned_datetime_end(&task, date, time)?;
+                        if task.due_date != Some(date)
+                            || task.due_time != Some(time)
+                            || task.end_date != end_date
+                            || task.end_time != end_time
+                            || task.snoozed_until.is_some()
+                            || task.horizon.is_some()
+                        {
+                            self.move_to_datetime(id, date, time)?;
+                        }
+                    }
+                    Some((date, None)) => {
+                        let end_date = planned_all_day_end(&task, date)?;
+                        if task.due_date != Some(date)
+                            || task.due_time.is_some()
+                            || task.end_date != end_date
+                            || task.end_time.is_some()
+                            || task.snoozed_until.is_some()
+                            || task.horizon.is_some()
+                        {
+                            self.move_to_all_day(id, date)?;
+                        }
+                    }
                 }
             }
-            if patch.clear_tags {
-                self.set_tags(id, &[])?;
+
+            let current_tags: HashSet<String> =
+                task.tags.iter().map(|tag| tag.to_lowercase()).collect();
+            let mut projected_tags: Vec<String> =
+                if patch.clear_tags { Vec::new() } else { task.tags.clone() };
+            for remove in &patch.remove_tags {
+                let needle = remove.to_lowercase();
+                projected_tags.retain(|tag| tag.to_lowercase() != needle);
             }
-            for tag in &patch.remove_tags {
-                self.set_task_tag(id, tag, false)?;
+            for add in &patch.add_tags {
+                let needle = add.to_lowercase();
+                if !projected_tags.iter().any(|tag| tag.to_lowercase() == needle) {
+                    projected_tags.push(add.clone());
+                }
             }
-            for tag in &patch.add_tags {
-                self.set_task_tag(id, tag, true)?;
+            let projected_lower: HashSet<String> =
+                projected_tags.iter().map(|tag| tag.to_lowercase()).collect();
+            if current_tags != projected_lower {
+                let mut working: HashSet<String> = current_tags;
+                if patch.clear_tags && !task.tags.is_empty() {
+                    self.set_tags(id, &[])?;
+                    working.clear();
+                }
+                for remove in &patch.remove_tags {
+                    if working.remove(&remove.to_lowercase())
+                        && !self.set_task_tag(id, remove, false)?
+                    {
+                        anyhow::bail!("failed to remove tag {remove:?} from task {id}");
+                    }
+                }
+                for add in &patch.add_tags {
+                    if working.insert(add.to_lowercase()) && !self.set_task_tag(id, add, true)? {
+                        anyhow::bail!("failed to add tag {add:?} to task {id}");
+                    }
+                }
             }
             self.task(id)
         })
@@ -824,36 +946,7 @@ impl Store {
     pub fn move_to_datetime(&self, id: Id, date: NaiveDate, time: NaiveTime) -> Result<()> {
         self.in_tx(|| {
             let task = self.task(id)?.context("task not found")?;
-            let (end_date, end_time) = match (task.due_date, task.due_time, task.end_time) {
-                (Some(start_date), Some(start_time), Some(orig_end_time)) => {
-                    let orig_end_date = task.end_date.unwrap_or(start_date).max(start_date);
-                    let orig_start = start_date.and_time(start_time);
-                    let orig_end = orig_end_date.and_time(orig_end_time);
-                    if orig_end > orig_start {
-                        let duration = orig_end - orig_start;
-                        let new_end = date
-                            .and_time(time)
-                            .checked_add_signed(duration)
-                            .context("task duration is outside the calendar")?;
-                        let stored_end_date = (new_end.date() > date).then_some(new_end.date());
-                        (stored_end_date, Some(new_end.time()))
-                    } else {
-                        (None, None)
-                    }
-                }
-                (Some(start_date), _, _) => {
-                    let shifted_end = task
-                        .end_date
-                        .filter(|end| *end > start_date)
-                        .map(|end| {
-                            end.checked_add_signed(date - start_date)
-                                .context("task duration is outside the calendar")
-                        })
-                        .transpose()?;
-                    (shifted_end, None)
-                }
-                (None, _, _) => (None, None),
-            };
+            let (end_date, end_time) = planned_datetime_end(&task, date, time)?;
             self.conn.execute(
                 "UPDATE tasks SET due_date = ?2, due_time = ?3, end_date = ?4, end_time = ?5, snoozed_until = NULL, horizon = NULL WHERE id = ?1",
                 params![
@@ -873,12 +966,7 @@ impl Store {
     pub fn move_to_all_day(&self, id: Id, date: NaiveDate) -> Result<()> {
         self.in_tx(|| {
             let task = self.task(id)?.context("task not found")?;
-            let end = match (task.due_date, task.end_date) {
-                (Some(start), Some(end)) if end > start => Some(
-                    end.checked_add_signed(date - start).context("task duration is outside the calendar")?,
-                ),
-                _ => None,
-            };
+            let end = planned_all_day_end(&task, date)?;
             self.conn.execute(
                 "UPDATE tasks SET due_date = ?2, due_time = NULL, end_date = ?3, end_time = NULL, snoozed_until = NULL, horizon = NULL WHERE id = ?1",
                 params![

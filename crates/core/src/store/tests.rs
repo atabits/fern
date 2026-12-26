@@ -3875,3 +3875,136 @@ fn update_task_moves_ranged_due_dates_and_edits_tags_incrementally() -> Result<(
     assert!(all_day.end_date >= all_day.due_date);
     Ok(())
 }
+
+#[test]
+fn update_task_skips_noop_fields_and_sync_log_writes() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let task = store.create_task(
+        TaskDraft {
+            title: "Keep".into(),
+            notes: "Body".into(),
+            priority: Priority::None,
+            due_date: Some(d(2026, 12, 20)),
+            due_time: NaiveTime::from_hms_opt(9, 0, 0),
+            tags: vec!["work".into()],
+            ..Default::default()
+        },
+        true,
+    )?;
+    store.conn.execute("DELETE FROM sync_log", [])?;
+
+    let unchanged = store
+        .update_task(
+            task.id,
+            &TaskPatch {
+                title: Some("Keep".into()),
+                notes: Some("Body".into()),
+                list_id: Some(None),
+                kind: Some(Kind::Task),
+                priority: Some(Priority::None),
+                due: Some(Some((d(2026, 12, 20), NaiveTime::from_hms_opt(9, 0, 0)))),
+                remove_tags: vec!["missing".into()],
+                add_tags: vec!["WORK".into()],
+                ..Default::default()
+            },
+        )?
+        .expect("task exists");
+    assert_eq!(unchanged.modified_at, task.modified_at);
+    let dirty: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM sync_log", [], |row| row.get(0))?;
+    assert_eq!(dirty, 0, "no-op update must not append to sync_log");
+
+    let changed = store
+        .update_task(
+            task.id,
+            &TaskPatch {
+                title: Some("Renamed".into()),
+                priority: Some(Priority::None),
+                ..Default::default()
+            },
+        )?
+        .expect("task exists");
+    assert_eq!(changed.title, "Renamed");
+    assert!(changed.modified_at.is_some());
+    let dirty: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM sync_log", [], |row| row.get(0))?;
+    assert!(dirty > 0, "changed title should dirty sync_log");
+    Ok(())
+}
+
+#[test]
+fn update_task_rejects_archived_and_deleted_tasks_inside_the_transaction() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let list = store.create_list("Archive")?;
+    let archived = store.create_task(
+        TaskDraft {
+            title: "Archived".into(),
+            list_id: Some(list.id),
+            ..Default::default()
+        },
+        true,
+    )?;
+    store.set_list_archived(list.id, true)?;
+    store.conn.execute("DELETE FROM sync_log", [])?;
+    let err = store
+        .update_task(
+            archived.id,
+            &TaskPatch {
+                title: Some("Changed".into()),
+                add_tags: vec!["new".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("read-only"), "unexpected error: {err}");
+    let after = store.task(archived.id)?.unwrap();
+    assert_eq!(after.title, "Archived");
+    assert!(after.tags.is_empty());
+    assert_eq!(after.modified_at, archived.modified_at);
+    let dirty: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM sync_log", [], |row| row.get(0))?;
+    assert_eq!(dirty, 0);
+
+    let deleted = store.add_task("Deleted")?;
+    store.delete_task(deleted.id)?;
+    store.conn.execute("DELETE FROM sync_log", [])?;
+    let err = store
+        .update_task(
+            deleted.id,
+            &TaskPatch { notes: Some("nope".into()), ..Default::default() },
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("read-only"), "unexpected error: {err}");
+    assert_eq!(store.task(deleted.id)?.unwrap().notes, "");
+    Ok(())
+}
+
+#[test]
+fn update_task_validates_tags_before_clearing_existing_ones() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let task = store.create_task(
+        TaskDraft { title: "Tags".into(), tags: vec!["keep".into()], ..Default::default() },
+        true,
+    )?;
+    store.conn.execute("DELETE FROM sync_log", [])?;
+    let err = store
+        .update_task(
+            task.id,
+            &TaskPatch {
+                clear_tags: true,
+                add_tags: vec!["\u{0007}".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("tag cannot be empty"), "unexpected error: {err}");
+    assert_eq!(store.task(task.id)?.unwrap().tags, vec!["keep".to_owned()]);
+    let dirty: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM sync_log", [], |row| row.get(0))?;
+    assert_eq!(dirty, 0);
+    Ok(())
+}

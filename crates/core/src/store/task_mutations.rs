@@ -689,8 +689,9 @@ impl Store {
         })
     }
 
-    /// Applies `patch` in one transaction through the regular setters; returns the updated task,
-    /// or `None` when `id` does not exist. Any failing setter rolls back the whole patch.
+    /// Applies `patch` in one transaction through the regular setters and tag-membership calls;
+    /// returns the updated task, or `None` when `id` does not exist. Any failure rolls back the
+    /// whole patch.
     pub fn update_task(&self, id: Id, patch: &TaskPatch) -> Result<Option<Task>> {
         self.in_tx(|| {
             if self.task(id)?.is_none() {
@@ -712,14 +713,20 @@ impl Store {
                 self.set_priority(id, priority)?;
             }
             if let Some(due) = patch.due {
-                let (date, time) = match due {
-                    Some((date, time)) => (Some(date), time),
-                    None => (None, None),
-                };
-                self.set_due(id, date, time)?;
+                match due {
+                    None => self.set_due(id, None, None)?,
+                    Some((date, Some(time))) => self.move_to_datetime(id, date, time)?,
+                    Some((date, None)) => self.move_to_all_day(id, date)?,
+                }
             }
-            if let Some(tags) = patch.tags.as_deref() {
-                self.set_tags(id, tags)?;
+            if patch.clear_tags {
+                self.set_tags(id, &[])?;
+            }
+            for tag in &patch.remove_tags {
+                self.set_task_tag(id, tag, false)?;
+            }
+            for tag in &patch.add_tags {
+                self.set_task_tag(id, tag, true)?;
             }
             self.task(id)
         })

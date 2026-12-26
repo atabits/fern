@@ -3828,3 +3828,50 @@ fn update_task_returns_none_for_missing_id() -> Result<()> {
     assert!(store.update_task(Uuid::now_v7(), &TaskPatch::default())?.is_none());
     Ok(())
 }
+
+#[test]
+fn update_task_moves_ranged_due_dates_and_edits_tags_incrementally() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let task = store.create_task(
+        TaskDraft {
+            title: "Timed range".into(),
+            due_date: Some(d(2026, 12, 20)),
+            due_time: NaiveTime::from_hms_opt(9, 0, 0),
+            end_date: Some(d(2026, 12, 21)),
+            end_time: NaiveTime::from_hms_opt(17, 0, 0),
+            tags: vec!["work".into(), "focus".into()],
+            ..Default::default()
+        },
+        true,
+    )?;
+
+    let moved = store
+        .update_task(
+            task.id,
+            &TaskPatch {
+                due: Some(Some((d(2026, 12, 22), NaiveTime::from_hms_opt(10, 30, 0)))),
+                add_tags: vec!["urgent".into()],
+                remove_tags: vec!["WORK".into()],
+                ..Default::default()
+            },
+        )?
+        .expect("task exists");
+    assert_eq!(moved.due_date, Some(d(2026, 12, 22)));
+    assert_eq!(moved.due_time, NaiveTime::from_hms_opt(10, 30, 0));
+    assert_eq!(moved.end_date, Some(d(2026, 12, 23)));
+    assert_eq!(moved.end_time, NaiveTime::from_hms_opt(18, 30, 0));
+    assert_eq!(moved.tags, vec!["focus".to_owned(), "urgent".to_owned()]);
+
+    let all_day = store
+        .update_task(
+            task.id,
+            &TaskPatch { due: Some(Some((d(2026, 12, 28), None))), ..Default::default() },
+        )?
+        .expect("task exists");
+    assert_eq!(all_day.due_date, Some(d(2026, 12, 28)));
+    assert_eq!(all_day.due_time, None);
+    assert_eq!(all_day.end_date, Some(d(2026, 12, 29)));
+    assert_eq!(all_day.end_time, None);
+    assert!(all_day.end_date >= all_day.due_date);
+    Ok(())
+}

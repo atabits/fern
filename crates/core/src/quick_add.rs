@@ -724,12 +724,16 @@ fn parse_date(words: &[String], today: NaiveDate) -> Option<(NaiveDate, usize)> 
     if let Some(stem) = first.strip_suffix("天后")
         && let Ok(n) = stem.parse::<u32>()
     {
-        return Some((today + Duration::days(n as i64), 1));
+        return today
+            .checked_add_signed(Duration::days(i64::from(n)))
+            .map(|date| (date, 1));
     }
     if let Some(stem) = first.strip_suffix("周后")
         && let Ok(n) = stem.parse::<u32>()
     {
-        return Some((today + Duration::weeks(n as i64), 1));
+        return today
+            .checked_add_signed(Duration::weeks(i64::from(n)))
+            .map(|date| (date, 1));
     }
     if let Some(stem) = first.strip_suffix("个月后")
         && let Ok(n) = stem.parse::<u32>()
@@ -787,13 +791,14 @@ fn next_month_day(today: NaiveDate, month: u32, day: u32) -> Option<NaiveDate> {
 fn shift(today: NaiveDate, count: u32, unit: &str) -> Option<NaiveDate> {
     let unit = unit.trim_end_matches(|c: char| !c.is_alphabetic());
     if unit.starts_with("дн") || unit.starts_with("ден") || unit.starts_with("day") {
-        Some(today + Duration::days(count as i64))
+        today.checked_add_signed(Duration::days(i64::from(count)))
     } else if unit.starts_with("недел") || unit.starts_with("week") {
-        Some(today + Duration::weeks(count as i64))
+        today.checked_add_signed(Duration::weeks(i64::from(count)))
     } else if unit.starts_with("месяц") || unit.starts_with("month") {
         today.checked_add_months(Months::new(count))
     } else if unit.starts_with("год") || unit.starts_with("лет") || unit.starts_with("year") {
-        today.checked_add_months(Months::new(12 * count))
+        let months = count.checked_mul(12)?;
+        today.checked_add_months(Months::new(months))
     } else {
         None
     }
@@ -967,6 +972,21 @@ mod tests {
         assert_eq!(date("x in 3 days"), Some(d(2026, 10, 21)));
         assert_eq!(date("x in 2 weeks"), Some(d(2026, 11, 1)));
         assert_eq!(date("x in 1 month"), Some(d(2026, 11, 18)));
+    }
+
+    #[test]
+    fn oversized_relative_dates_are_ignored_without_panicking() {
+        for input in [
+            "in 1000000000 days",
+            "in 1000000000 weeks",
+            "in 1000000000 months",
+            "in 1000000000 years",
+            "1000000000天后",
+            "1000000000周后",
+        ] {
+            let parsed = parse_quick_add(input, today(), &[]);
+            assert_eq!(parsed.due_date, None, "input={input:?}");
+        }
     }
 
     #[test]

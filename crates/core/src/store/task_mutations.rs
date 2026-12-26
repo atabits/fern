@@ -1526,26 +1526,44 @@ impl Store {
         })
     }
 
-    /// Deletes the task and its subtasks permanently, unlinking orphaned attachment files when an
-    /// attachment directory is configured on this store.
+    /// Permanently deletes a live task and its entire subtree. For a trashed task, only
+    /// trashed descendants are purged. Unlinks orphaned files if a directory is configured.
     pub fn purge_task(&self, id: Id) -> Result<()> {
         self.purge_task_with_dir(id, None)
     }
 
-    /// Deletes the task and its subtasks permanently, pruning `sync_uploaded` and unlinking
+    /// Like [`Self::purge_task`], pruning `sync_uploaded` and unlinking
     /// orphaned attachment files in `dir` (or the store's default attachment directory).
     pub fn purge_task_with_dir(&self, id: Id, dir: Option<&Path>) -> Result<()> {
         let removed_files = self.in_tx(|| {
-            let files = self.cleanup_task_subtree_artifacts(
-                "WITH RECURSIVE sub(id) AS (
-                     SELECT ?1
-                     UNION
-                     SELECT t.id FROM tasks t JOIN sub ON t.parent_id = sub.id
-                 )",
-                params![id.to_string()],
+            let id = id.to_string();
+            let subtree = "WITH RECURSIVE sub(id) AS (
+                 SELECT ?1
+                 UNION
+                 SELECT t.id FROM tasks t JOIN sub ON t.parent_id = sub.id
+             )";
+            let trashed: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1 AND deleted_at IS NOT NULL)",
+                [&id],
+                |row| row.get(0),
             )?;
-            self.conn.execute("DELETE FROM tasks WHERE id = ?1", [id.to_string()])?;
-            Ok(files)
+            if !trashed {
+                let files = self.cleanup_task_subtree_artifacts(subtree, [&id])?;
+                self.conn.execute("DELETE FROM tasks WHERE id = ?1", [id])?;
+                return Ok(files);
+            }
+
+            // Snapshot the exact trashed IDs before detaching live children, which
+            // can themselves have trashed descendants in the original subtree.
+            let ids: String = self.conn.query_row(
+                &format!(
+                    "{subtree} SELECT json_group_array(t.id) FROM tasks t JOIN sub ON t.id = sub.id
+                     WHERE t.deleted_at IS NOT NULL"
+                ),
+                [&id],
+                |row| row.get(0),
+            )?;
+            self.purge_trashed_tasks("WITH sub(id) AS (SELECT value FROM json_each(?1))", [&ids])
         })?;
         self.unlink_attachment_files(&removed_files, dir);
         Ok(())
@@ -1561,19 +1579,23 @@ impl Store {
     /// orphaned attachment files in `dir` (or the store's default attachment directory).
     pub fn empty_trash_with_dir(&self, dir: Option<&Path>) -> Result<()> {
         let removed_files = self.in_tx(|| {
-            let files = self.cleanup_task_subtree_artifacts(
-                "WITH RECURSIVE sub(id) AS (
-                     SELECT id FROM tasks WHERE deleted_at IS NOT NULL
-                     UNION
-                     SELECT t.id FROM tasks t JOIN sub ON t.parent_id = sub.id
-                 )",
-                [],
-            )?;
-            self.conn.execute("DELETE FROM tasks WHERE deleted_at IS NOT NULL", [])?;
-            Ok(files)
+            self.purge_trashed_tasks("WITH sub(id) AS (SELECT id FROM tasks WHERE deleted_at IS NOT NULL)", [])
         })?;
         self.unlink_attachment_files(&removed_files, dir);
         Ok(())
+    }
+
+    fn purge_trashed_tasks(&self, sub_cte_sql: &str, params: impl rusqlite::Params + Clone) -> Result<Vec<String>> {
+        // Sync can leave live children under trashed parents. Detach just those children
+        // before cleanup so they sync as updates and cannot be deleted by the FK cascade.
+        self.conn.execute(
+            &format!("{sub_cte_sql} UPDATE tasks SET parent_id = NULL
+                       WHERE deleted_at IS NULL AND parent_id IN (SELECT id FROM sub)"),
+            params.clone(),
+        )?;
+        let files = self.cleanup_task_subtree_artifacts(sub_cte_sql, params.clone())?;
+        self.conn.execute(&format!("{sub_cte_sql} DELETE FROM tasks WHERE id IN (SELECT id FROM sub)"), params)?;
+        Ok(files)
     }
 
     fn set_deleted(&self, id: Id, deleted_at: Option<i64>) -> Result<()> {

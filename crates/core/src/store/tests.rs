@@ -3,7 +3,7 @@ use super::migrations::MIGRATIONS;
 use crate::attachment::PreparedAttachment;
 use crate::countdown::CountdownKind;
 use crate::habit::{Checkin, CheckinMode, CheckinStatus, Goal, HabitDraft, HabitSection};
-use crate::model::{ListDraft, TaskDraft};
+use crate::model::{ListDraft, TaskDraft, TaskPatch};
 use crate::recurrence::Recurrence;
 
 fn d(y: i32, m: u32, day: u32) -> NaiveDate {
@@ -3764,5 +3764,247 @@ fn bare_rules_stay_undated_until_completion_unless_resolved_from_text() -> Resul
         assert_eq!(next.start_date.or(next.deadline), today.succ_opt());
         assert_eq!(next.due_date, None);
     }
+    Ok(())
+}
+
+#[test]
+fn update_task_changes_only_given_fields() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let list = store.create_list("Work")?;
+    let draft = TaskDraft {
+        title: "Original title".into(),
+        notes: "Original notes".into(),
+        list_id: Some(list.id),
+        kind: Kind::Task,
+        priority: Priority::High,
+        due_date: Some(d(2026, 12, 20)),
+        due_time: NaiveTime::from_hms_opt(9, 30, 0),
+        tags: vec!["focus".into(), "work".into()],
+        ..Default::default()
+    };
+    let created = store.create_task(draft, true)?;
+    let notes = "First line\n# heading\n- item one\n- item two";
+
+    let updated = store
+        .update_task(created.id, &TaskPatch { notes: Some(notes.into()), ..Default::default() })?
+        .expect("task exists");
+    assert_eq!(updated.notes, notes);
+
+    let reloaded = store.task(created.id)?.unwrap();
+    assert_eq!(reloaded.notes.as_bytes(), notes.as_bytes());
+    assert_eq!(reloaded.title, created.title);
+    assert_eq!(reloaded.priority, created.priority);
+    assert_eq!(reloaded.tags, created.tags);
+    assert_eq!(reloaded.list_id, created.list_id);
+    assert_eq!(reloaded.kind, created.kind);
+    assert_eq!(reloaded.due_date, created.due_date);
+    assert_eq!(reloaded.due_time, created.due_time);
+    Ok(())
+}
+
+#[test]
+fn update_task_rolls_back_on_failure() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let work = store.create_list("Work")?;
+    let parent = store.add_task("Parent")?;
+    let child = store.add_task("Child")?;
+    store.set_parent(child.id, Some(parent.id))?;
+
+    let result = store.update_task(
+        parent.id,
+        &TaskPatch { list_id: Some(Some(work.id)), kind: Some(Kind::Note), ..Default::default() },
+    );
+    assert!(result.is_err());
+    let reloaded = store.task(parent.id)?.unwrap();
+    assert_eq!(reloaded.list_id, None);
+    assert_eq!(reloaded.kind, Kind::Task);
+    assert_eq!(reloaded.title, "Parent");
+    Ok(())
+}
+
+#[test]
+fn update_task_returns_none_for_missing_id() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    assert!(store.update_task(Uuid::now_v7(), &TaskPatch::default())?.is_none());
+    Ok(())
+}
+
+#[test]
+fn update_task_moves_ranged_due_dates_and_edits_tags_incrementally() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let task = store.create_task(
+        TaskDraft {
+            title: "Timed range".into(),
+            due_date: Some(d(2026, 12, 20)),
+            due_time: NaiveTime::from_hms_opt(9, 0, 0),
+            end_date: Some(d(2026, 12, 21)),
+            end_time: NaiveTime::from_hms_opt(17, 0, 0),
+            tags: vec!["work".into(), "focus".into()],
+            ..Default::default()
+        },
+        true,
+    )?;
+
+    let moved = store
+        .update_task(
+            task.id,
+            &TaskPatch {
+                due: Some(Some((d(2026, 12, 22), NaiveTime::from_hms_opt(10, 30, 0)))),
+                add_tags: vec!["urgent".into()],
+                remove_tags: vec!["WORK".into()],
+                ..Default::default()
+            },
+        )?
+        .expect("task exists");
+    assert_eq!(moved.due_date, Some(d(2026, 12, 22)));
+    assert_eq!(moved.due_time, NaiveTime::from_hms_opt(10, 30, 0));
+    assert_eq!(moved.end_date, Some(d(2026, 12, 23)));
+    assert_eq!(moved.end_time, NaiveTime::from_hms_opt(18, 30, 0));
+    assert_eq!(moved.tags, vec!["focus".to_owned(), "urgent".to_owned()]);
+
+    let all_day = store
+        .update_task(
+            task.id,
+            &TaskPatch { due: Some(Some((d(2026, 12, 28), None))), ..Default::default() },
+        )?
+        .expect("task exists");
+    assert_eq!(all_day.due_date, Some(d(2026, 12, 28)));
+    assert_eq!(all_day.due_time, None);
+    assert_eq!(all_day.end_date, Some(d(2026, 12, 29)));
+    assert_eq!(all_day.end_time, None);
+    assert!(all_day.end_date >= all_day.due_date);
+    Ok(())
+}
+
+#[test]
+fn update_task_skips_noop_fields_and_sync_log_writes() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let task = store.create_task(
+        TaskDraft {
+            title: "Keep".into(),
+            notes: "Body".into(),
+            priority: Priority::None,
+            due_date: Some(d(2026, 12, 20)),
+            due_time: NaiveTime::from_hms_opt(9, 0, 0),
+            tags: vec!["work".into()],
+            ..Default::default()
+        },
+        true,
+    )?;
+    store.conn.execute("DELETE FROM sync_log", [])?;
+
+    let unchanged = store
+        .update_task(
+            task.id,
+            &TaskPatch {
+                title: Some("Keep".into()),
+                notes: Some("Body".into()),
+                list_id: Some(None),
+                kind: Some(Kind::Task),
+                priority: Some(Priority::None),
+                due: Some(Some((d(2026, 12, 20), NaiveTime::from_hms_opt(9, 0, 0)))),
+                remove_tags: vec!["missing".into()],
+                add_tags: vec!["WORK".into()],
+                ..Default::default()
+            },
+        )?
+        .expect("task exists");
+    assert_eq!(unchanged.modified_at, task.modified_at);
+    let dirty: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM sync_log", [], |row| row.get(0))?;
+    assert_eq!(dirty, 0, "no-op update must not append to sync_log");
+
+    let changed = store
+        .update_task(
+            task.id,
+            &TaskPatch {
+                title: Some("Renamed".into()),
+                priority: Some(Priority::None),
+                ..Default::default()
+            },
+        )?
+        .expect("task exists");
+    assert_eq!(changed.title, "Renamed");
+    assert!(changed.modified_at.is_some());
+    let dirty: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM sync_log", [], |row| row.get(0))?;
+    assert!(dirty > 0, "changed title should dirty sync_log");
+    Ok(())
+}
+
+#[test]
+fn update_task_rejects_archived_and_deleted_tasks_inside_the_transaction() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let list = store.create_list("Archive")?;
+    let archived = store.create_task(
+        TaskDraft {
+            title: "Archived".into(),
+            list_id: Some(list.id),
+            ..Default::default()
+        },
+        true,
+    )?;
+    store.set_list_archived(list.id, true)?;
+    store.conn.execute("DELETE FROM sync_log", [])?;
+    let err = store
+        .update_task(
+            archived.id,
+            &TaskPatch {
+                title: Some("Changed".into()),
+                add_tags: vec!["new".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("read-only"), "unexpected error: {err}");
+    let after = store.task(archived.id)?.unwrap();
+    assert_eq!(after.title, "Archived");
+    assert!(after.tags.is_empty());
+    assert_eq!(after.modified_at, archived.modified_at);
+    let dirty: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM sync_log", [], |row| row.get(0))?;
+    assert_eq!(dirty, 0);
+
+    let deleted = store.add_task("Deleted")?;
+    store.delete_task(deleted.id)?;
+    store.conn.execute("DELETE FROM sync_log", [])?;
+    let err = store
+        .update_task(
+            deleted.id,
+            &TaskPatch { notes: Some("nope".into()), ..Default::default() },
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("read-only"), "unexpected error: {err}");
+    assert_eq!(store.task(deleted.id)?.unwrap().notes, "");
+    Ok(())
+}
+
+#[test]
+fn update_task_validates_tags_before_clearing_existing_ones() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let task = store.create_task(
+        TaskDraft { title: "Tags".into(), tags: vec!["keep".into()], ..Default::default() },
+        true,
+    )?;
+    store.conn.execute("DELETE FROM sync_log", [])?;
+    let err = store
+        .update_task(
+            task.id,
+            &TaskPatch {
+                clear_tags: true,
+                add_tags: vec!["\u{0007}".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("tag cannot be empty"), "unexpected error: {err}");
+    assert_eq!(store.task(task.id)?.unwrap().tags, vec!["keep".to_owned()]);
+    let dirty: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM sync_log", [], |row| row.get(0))?;
+    assert_eq!(dirty, 0);
     Ok(())
 }

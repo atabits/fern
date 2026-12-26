@@ -391,6 +391,18 @@ pub fn execute(command: Command, ctx: &ExecContext) -> Result<Output, CliError> 
                     .map(|_| Kind::Note)
                     .unwrap_or(Kind::Task),
             };
+            if let Some(list_id) = draft.list_id
+                && store.is_list_archived(list_id)?
+            {
+                let name = lists
+                    .iter()
+                    .find(|list| list.id == list_id)
+                    .map(|list| list.name.clone())
+                    .unwrap_or_else(|| "selected list".into());
+                return Err(CliError::Conflict {
+                    message: format!("list {name:?} is archived"),
+                });
+            }
             if let Some(notes) = notes_body {
                 draft.notes = notes;
             }
@@ -497,6 +509,19 @@ pub fn execute(command: Command, ctx: &ExecContext) -> Result<Output, CliError> 
             };
             let tasks = store.tasks()?;
             let target = resolve_task_by_prefix(&tasks, &id_prefix)?.clone();
+            if target.kind == Kind::Note {
+                return Err(CliError::Conflict {
+                    message: format!("note {} cannot be completed", target.id),
+                });
+            }
+            if store.is_task_read_only(target.id)? {
+                return Err(CliError::Conflict {
+                    message: format!(
+                        "task {} is read-only because its list is archived",
+                        target.id
+                    ),
+                });
+            }
             let lists = store.lists()?;
             let list_names = build_list_name_map(&lists);
 
@@ -591,7 +616,9 @@ pub fn execute(command: Command, ctx: &ExecContext) -> Result<Output, CliError> 
                 kind: None,
                 priority: opts.priority,
                 due: None,
-                tags: None,
+                clear_tags: opts.clear_tags,
+                add_tags: opts.add_tags,
+                remove_tags: opts.remove_tags,
             };
             if let Some(raw_list) = opts.list.as_deref() {
                 let list_id = resolve_list_target(raw_list, &lists)?;
@@ -608,25 +635,6 @@ pub fn execute(command: Command, ctx: &ExecContext) -> Result<Output, CliError> 
                     });
                 }
                 patch.list_id = Some(list_id);
-            }
-            if opts.clear_tags || !opts.add_tags.is_empty() || !opts.remove_tags.is_empty() {
-                let mut tags = if opts.clear_tags {
-                    Vec::new()
-                } else {
-                    target.tags.clone()
-                };
-                tags.retain(|tag| {
-                    !opts
-                        .remove_tags
-                        .iter()
-                        .any(|remove| remove.to_lowercase() == tag.to_lowercase())
-                });
-                for add in &opts.add_tags {
-                    if !tags.iter().any(|existing| existing.to_lowercase() == add.to_lowercase()) {
-                        tags.push(add.clone());
-                    }
-                }
-                patch.tags = Some(tags);
             }
             if opts.clear_due {
                 patch.due = Some(None);

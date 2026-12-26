@@ -141,10 +141,14 @@ pub struct TaskPatch {
     pub list_id: Option<Option<Id>>,
     pub kind: Option<Kind>,
     pub priority: Option<Priority>,
-    /// `Some(None)` clears the due date (and time).
+    /// `Some(None)` clears the due date (and time). `Some(Some((date, Some(time))))`
+    /// moves the start date and time preserving the duration; `Some(Some((date, None)))`
+    /// moves it as an all-day task, shifting any multi-day span with it.
     pub due: Option<Option<(NaiveDate, Option<NaiveTime>)>>,
-    /// Replaces the whole tag set.
-    pub tags: Option<Vec<String>>,
+    /// Removes every tag before `add_tags` and `remove_tags` are applied.
+    pub clear_tags: bool,
+    pub add_tags: Vec<String>,
+    pub remove_tags: Vec<String>,
 }
 
 impl TaskPatch {
@@ -155,7 +159,9 @@ impl TaskPatch {
             && self.kind.is_none()
             && self.priority.is_none()
             && self.due.is_none()
-            && self.tags.is_none()
+            && !self.clear_tags
+            && self.add_tags.is_empty()
+            && self.remove_tags.is_empty()
     }
 }
 

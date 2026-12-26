@@ -38,7 +38,7 @@ crates/
 apps/
   desktop/               Thin native desktop shell (profile recovery, window frame, sidebar, settings window,
                          quick add window, reminders, global hotkeys, tray, updater, user themes)
-  cli/                   fern-cli — lightweight CLI for tasks, search, JSON output, and IPC reload
+  cli/                   fern-cli — CLI for tasks and notes (JSON output, typed errors, IPC reload)
   server/                fern-server — self-hosted HTTP sync server (Protocol v3)
 ```
 

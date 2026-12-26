@@ -132,6 +132,39 @@ impl TaskDraft {
     }
 }
 
+/// Fields to change on an existing task; `None` leaves the field untouched.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TaskPatch {
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    /// `Some(None)` moves the task to the Inbox.
+    pub list_id: Option<Option<Id>>,
+    pub kind: Option<Kind>,
+    pub priority: Option<Priority>,
+    /// `Some(None)` clears the due date (and time). `Some(Some((date, Some(time))))`
+    /// moves the start date and time preserving the duration; `Some(Some((date, None)))`
+    /// moves it as an all-day task, shifting any multi-day span with it.
+    pub due: Option<Option<(NaiveDate, Option<NaiveTime>)>>,
+    /// Removes every tag before `add_tags` and `remove_tags` are applied.
+    pub clear_tags: bool,
+    pub add_tags: Vec<String>,
+    pub remove_tags: Vec<String>,
+}
+
+impl TaskPatch {
+    pub fn is_empty(&self) -> bool {
+        self.title.is_none()
+            && self.notes.is_none()
+            && self.list_id.is_none()
+            && self.kind.is_none()
+            && self.priority.is_none()
+            && self.due.is_none()
+            && !self.clear_tags
+            && self.add_tags.is_empty()
+            && self.remove_tags.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Task {
     pub id: Id,

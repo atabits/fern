@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::attachment::PreparedAttachment;
 use crate::horizon::Horizon;
-use crate::model::{Attachment, Id, Kind, Priority, ScheduleBucket, Task, TaskDraft};
+use crate::model::{Attachment, Id, Kind, Priority, ScheduleBucket, Task, TaskDraft, TaskPatch};
 use crate::recurrence::Recurrence;
 
 use super::{DATE_FORMAT, SNOOZE_FORMAT, Store, TIME_FORMAT, now_ms, parse_uuid};
@@ -686,6 +686,49 @@ impl Store {
             }
             self.move_task(copy.id, id, true)?;
             self.task(copy.id)?.context("copy not found")
+        })
+    }
+
+    /// Applies `patch` in one transaction through the regular setters and tag-membership calls;
+    /// returns the updated task, or `None` when `id` does not exist. Any failure rolls back the
+    /// whole patch.
+    pub fn update_task(&self, id: Id, patch: &TaskPatch) -> Result<Option<Task>> {
+        self.in_tx(|| {
+            if self.task(id)?.is_none() {
+                return Ok(None);
+            }
+            if let Some(list_id) = patch.list_id {
+                self.set_list(id, list_id)?;
+            }
+            if let Some(kind) = patch.kind {
+                self.set_kind(id, kind)?;
+            }
+            if let Some(title) = patch.title.as_deref() {
+                self.set_title(id, title)?;
+            }
+            if let Some(notes) = patch.notes.as_deref() {
+                self.set_notes(id, notes)?;
+            }
+            if let Some(priority) = patch.priority {
+                self.set_priority(id, priority)?;
+            }
+            if let Some(due) = patch.due {
+                match due {
+                    None => self.set_due(id, None, None)?,
+                    Some((date, Some(time))) => self.move_to_datetime(id, date, time)?,
+                    Some((date, None)) => self.move_to_all_day(id, date)?,
+                }
+            }
+            if patch.clear_tags {
+                self.set_tags(id, &[])?;
+            }
+            for tag in &patch.remove_tags {
+                self.set_task_tag(id, tag, false)?;
+            }
+            for tag in &patch.add_tags {
+                self.set_task_tag(id, tag, true)?;
+            }
+            self.task(id)
         })
     }
 

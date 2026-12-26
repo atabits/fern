@@ -1054,6 +1054,18 @@ impl Store {
                         }
                     }
                     None => {
+                        // CASCADE runs even with deferred foreign keys. Detach tasks as
+                        // reconciliation would on a fresh replica, or a later log replay
+                        // would turn their missing rows into unintended tombstones.
+                        // Each task's own tombstone still goes through the timestamp check.
+                        let detach = match change.entity.as_str() {
+                            "lists" => Some("UPDATE tasks SET list_id = NULL WHERE list_id = ?1"),
+                            "tasks" => Some("UPDATE tasks SET parent_id = NULL WHERE parent_id = ?1"),
+                            _ => None,
+                        };
+                        if let Some(sql) = detach {
+                            self.conn.prepare_cached(sql)?.execute([&change.key])?;
+                        }
                         let condition: Vec<String> = keys.iter().enumerate().map(|(i, k)| format!("{k} = ?{}", i + 1)).collect();
                         let sql = format!("DELETE FROM {} WHERE {}", change.entity, condition.join(" AND "));
                         self.conn.prepare_cached(&sql)?.execute(params_from_iter(parts))?;

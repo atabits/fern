@@ -176,4 +176,6 @@ Error JSON example:
 | 2 | `usage` | Invalid commands, flags, or values, or an unreadable `--notes-file`. |
 | 3 | `not_found` | No item or list matches. |
 | 4 | `ambiguous_id` | The id prefix matches several items. |
-| 5 | `conflict` | Read-only item in an archived list, nested task converted to a note, or a target list that is archived. |
+| 5 | `conflict` | Read-only item in an archived list, a note passed to `done`, a nested task converted to a note, or adding/moving an item to an archived list. |
+
+Flag values that start with `-` are rejected when passed as a separate argument (`--notes --json` is a usage error); pass them with `=` instead (`--notes=--json`). Boolean flags do not take values, so `--clear-tags=false` is a usage error rather than a silent no-op.

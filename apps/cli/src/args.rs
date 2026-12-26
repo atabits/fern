@@ -339,8 +339,29 @@ fn take_value(
     if let Some(v) = inline {
         return Ok(v.to_owned());
     }
-    iter.next()
-        .ok_or_else(|| usage_error(format!("{flag} requires a value")))
+    let value = iter
+        .next()
+        .ok_or_else(|| usage_error(format!("{flag} requires a value")))?;
+    if value.starts_with('-') && value != "-" {
+        return Err(usage_error(format!(
+            "{flag} requires a value (got option {value:?}); use {flag}=VALUE for values starting with '-'"
+        )));
+    }
+    Ok(value)
+}
+
+fn reject_flag_value(
+    flag: &str,
+    inline: Option<&str>,
+    usage: Option<&'static str>,
+) -> Result<(), CliError> {
+    if inline.is_some() {
+        return Err(CliError::Usage {
+            message: format!("{flag} does not take a value"),
+            usage,
+        });
+    }
+    Ok(())
 }
 
 /// Returns true when `--json` appears before the first bare `--`.
@@ -373,7 +394,10 @@ where
         };
         let (flag, inline) = split_flag_value(&arg);
         match flag {
-            "--json" => json = true,
+            "--json" => {
+                reject_flag_value(flag, inline, Some(MAIN_USAGE))?;
+                json = true;
+            }
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
@@ -382,9 +406,11 @@ where
                 data_dir = Some(PathBuf::from(value));
             }
             "-h" | "--help" => {
+                reject_flag_value(flag, inline, Some(MAIN_USAGE))?;
                 return Ok(CliArgs { json, data_dir, command: Command::Help(MAIN_USAGE) });
             }
             "-V" | "--version" => {
+                reject_flag_value(flag, inline, Some(MAIN_USAGE))?;
                 if iter.any(|rest| rest == "--json") {
                     json = true;
                 }
@@ -455,8 +481,14 @@ fn parse_add(
         }
         let (flag, inline) = split_flag_value(&arg);
         match flag {
-            "-h" | "--help" => return Ok(Command::Help(ADD_USAGE)),
-            "--json" => *json = true,
+            "-h" | "--help" => {
+                reject_flag_value(flag, inline, Some(ADD_USAGE))?;
+                return Ok(Command::Help(ADD_USAGE));
+            }
+            "--json" => {
+                reject_flag_value(flag, inline, Some(ADD_USAGE))?;
+                *json = true;
+            }
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
@@ -490,7 +522,10 @@ fn parse_add(
                 let raw = take_value(flag, inline, &mut iter)?;
                 kind = Some(parse_item_kind(&raw, "add", ADD_USAGE)?);
             }
-            "--no-parse" => no_parse = true,
+            "--no-parse" => {
+                reject_flag_value(flag, inline, Some(ADD_USAGE))?;
+                no_parse = true;
+            }
             s if s.starts_with('-') => {
                 return Err(usage_error_with(format!("unknown option {arg:?} for 'add'"), ADD_USAGE));
             }
@@ -528,8 +563,14 @@ fn parse_list(
     while let Some(arg) = iter.next() {
         let (flag, inline) = split_flag_value(&arg);
         match flag {
-            "-h" | "--help" => return Ok(Command::Help(LIST_USAGE)),
-            "--json" => *json = true,
+            "-h" | "--help" => {
+                reject_flag_value(flag, inline, Some(LIST_USAGE))?;
+                return Ok(Command::Help(LIST_USAGE));
+            }
+            "--json" => {
+                reject_flag_value(flag, inline, Some(LIST_USAGE))?;
+                *json = true;
+            }
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
@@ -554,7 +595,10 @@ fn parse_list(
                 let raw = take_value(flag, inline, &mut iter)?;
                 kind = KindFilter::parse(&raw)?;
             }
-            "--all" => status = StatusFilter::All,
+            "--all" => {
+                reject_flag_value(flag, inline, Some(LIST_USAGE))?;
+                status = StatusFilter::All;
+            }
             "--limit" => {
                 let raw = take_value(flag, inline, &mut iter)?;
                 limit = Some(parse_limit_flag(&raw)?);
@@ -584,8 +628,14 @@ fn parse_simple_list(
     while let Some(arg) = iter.next() {
         let (flag, inline) = split_flag_value(&arg);
         match flag {
-            "-h" | "--help" => return Ok(Command::Help(usage)),
-            "--json" => *json = true,
+            "-h" | "--help" => {
+                reject_flag_value(flag, inline, Some(usage))?;
+                return Ok(Command::Help(usage));
+            }
+            "--json" => {
+                reject_flag_value(flag, inline, Some(usage))?;
+                *json = true;
+            }
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
@@ -593,7 +643,10 @@ fn parse_simple_list(
                 }
                 *data_dir = Some(PathBuf::from(value));
             }
-            "--all" | "--include-completed" => include_completed = true,
+            "--all" | "--include-completed" => {
+                reject_flag_value(flag, inline, Some(usage))?;
+                include_completed = true;
+            }
             "--limit" => {
                 let raw = take_value(flag, inline, &mut iter)?;
                 limit = Some(parse_limit_flag(&raw)?);
@@ -616,8 +669,14 @@ fn parse_get(
     while let Some(arg) = iter.next() {
         let (flag, inline) = split_flag_value(&arg);
         match flag {
-            "-h" | "--help" => return Ok(Command::Help(GET_USAGE)),
-            "--json" => *json = true,
+            "-h" | "--help" => {
+                reject_flag_value(flag, inline, Some(GET_USAGE))?;
+                return Ok(Command::Help(GET_USAGE));
+            }
+            "--json" => {
+                reject_flag_value(flag, inline, Some(GET_USAGE))?;
+                *json = true;
+            }
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
@@ -660,8 +719,14 @@ fn parse_done(
     while let Some(arg) = iter.next() {
         let (flag, inline) = split_flag_value(&arg);
         match flag {
-            "-h" | "--help" => return Ok(Command::Help(DONE_USAGE)),
-            "--json" => *json = true,
+            "-h" | "--help" => {
+                reject_flag_value(flag, inline, Some(DONE_USAGE))?;
+                return Ok(Command::Help(DONE_USAGE));
+            }
+            "--json" => {
+                reject_flag_value(flag, inline, Some(DONE_USAGE))?;
+                *json = true;
+            }
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
@@ -704,8 +769,14 @@ fn parse_delete(
     while let Some(arg) = iter.next() {
         let (flag, inline) = split_flag_value(&arg);
         match flag {
-            "-h" | "--help" => return Ok(Command::Help(DELETE_USAGE)),
-            "--json" => *json = true,
+            "-h" | "--help" => {
+                reject_flag_value(flag, inline, Some(DELETE_USAGE))?;
+                return Ok(Command::Help(DELETE_USAGE));
+            }
+            "--json" => {
+                reject_flag_value(flag, inline, Some(DELETE_USAGE))?;
+                *json = true;
+            }
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
@@ -758,8 +829,14 @@ fn parse_update(
     while let Some(arg) = iter.next() {
         let (flag, inline) = split_flag_value(&arg);
         match flag {
-            "-h" | "--help" => return Ok(Command::Help(UPDATE_USAGE)),
-            "--json" => *json = true,
+            "-h" | "--help" => {
+                reject_flag_value(flag, inline, Some(UPDATE_USAGE))?;
+                return Ok(Command::Help(UPDATE_USAGE));
+            }
+            "--json" => {
+                reject_flag_value(flag, inline, Some(UPDATE_USAGE))?;
+                *json = true;
+            }
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
@@ -799,13 +876,19 @@ fn parse_update(
                 }
                 remove_tags.push(cleaned.to_owned());
             }
-            "--clear-tags" => clear_tags = true,
+            "--clear-tags" => {
+                reject_flag_value(flag, inline, Some(UPDATE_USAGE))?;
+                clear_tags = true;
+            }
             "-p" | "--priority" => {
                 let raw = take_value(flag, inline, &mut iter)?;
                 priority = Some(parse_priority_flag(&raw)?);
             }
             "-d" | "--due" => due = Some(take_value(flag, inline, &mut iter)?),
-            "--clear-due" => clear_due = true,
+            "--clear-due" => {
+                reject_flag_value(flag, inline, Some(UPDATE_USAGE))?;
+                clear_due = true;
+            }
             "-k" | "--kind" => {
                 let raw = take_value(flag, inline, &mut iter)?;
                 kind = Some(parse_item_kind(&raw, "update", UPDATE_USAGE)?);
@@ -895,8 +978,14 @@ fn parse_search(
         }
         let (flag, inline) = split_flag_value(&arg);
         match flag {
-            "-h" | "--help" => return Ok(Command::Help(SEARCH_USAGE)),
-            "--json" => *json = true,
+            "-h" | "--help" => {
+                reject_flag_value(flag, inline, Some(SEARCH_USAGE))?;
+                return Ok(Command::Help(SEARCH_USAGE));
+            }
+            "--json" => {
+                reject_flag_value(flag, inline, Some(SEARCH_USAGE))?;
+                *json = true;
+            }
             "--data-dir" => {
                 let value = take_value("--data-dir", inline, &mut iter)?;
                 if value.is_empty() {
@@ -1177,5 +1266,43 @@ mod tests {
             "nothing to update (give at least one of --title, --notes, --notes-file, --list, \
              --add-tag, --remove-tag, --clear-tags, --priority, --due, --clear-due, --kind)",
         );
+    }
+
+    #[test]
+    fn parse_update_rejects_missing_values_and_inline_values_on_boolean_flags() {
+        let missing = parse_args(["update", "abc", "--notes", "--json"]).unwrap_err();
+        assert!(missing.to_string().contains("--notes requires a value"));
+        assert!(matches!(missing, CliError::Usage { .. }));
+
+        let literal = parse_args(["update", "abc", "--notes=--json"]).unwrap();
+        assert_eq!(
+            literal.command,
+            Command::Update(UpdateOptions {
+                id_prefix: "abc".into(),
+                title: None,
+                notes: Some(NotesInput::Text("--json".into())),
+                list: None,
+                add_tags: Vec::new(),
+                remove_tags: Vec::new(),
+                clear_tags: false,
+                priority: None,
+                due: None,
+                clear_due: false,
+                kind: None,
+            })
+        );
+
+        for args in [
+            &["update", "abc", "--clear-tags=false"][..],
+            &["update", "abc", "--clear-due=false"][..],
+            &["update", "abc", "--json=false"][..],
+        ] {
+            let err = parse_args(args.iter().copied()).unwrap_err();
+            assert!(matches!(err, CliError::Usage { .. }), "args={args:?}: {err}");
+            assert!(
+                err.to_string().contains("does not take a value"),
+                "args={args:?}: {err}"
+            );
+        }
     }
 }

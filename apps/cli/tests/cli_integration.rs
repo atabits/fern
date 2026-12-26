@@ -1068,3 +1068,130 @@ fn delete_missing_db_exits_not_found_without_creating_db() {
         "delete must not create tasks.db"
     );
 }
+
+#[test]
+fn update_rejects_option_like_values_and_boolean_flag_values_without_mutating() {
+    let dir = tempfile::tempdir().unwrap();
+    let added = parse_json_stdout(&run_cli(
+        dir.path(),
+        &[
+            "add",
+            "--no-parse",
+            "--tag",
+            "keep",
+            "--due",
+            "2026-12-20",
+            "--notes",
+            "original",
+            "--json",
+            "Plan",
+        ],
+    ));
+    let id = added["id"].as_str().unwrap().to_owned();
+
+    for args in [
+        vec!["update", "abc", "--notes", "--json"],
+        vec!["update", "abc", "--clear-tags=false"],
+        vec!["update", "abc", "--clear-due=false"],
+    ] {
+        let mut full = vec![args[0]];
+        full.push(&id);
+        full.extend_from_slice(&args[1..]);
+        let out = run_cli(dir.path(), &full);
+        assert_eq!(out.status.code(), Some(2), "args={full:?}");
+    }
+
+    let current = parse_json_stdout(&run_cli(dir.path(), &["get", &id, "--json"]));
+    assert_eq!(current["notes"], "original");
+    assert_eq!(current["tags"], serde_json::json!(["keep"]));
+    assert_eq!(current["due_date"], "2026-12-20");
+
+    let updated = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["update", &id, "--notes=--json", "--json"],
+    ));
+    assert_eq!(updated["notes"], "--json");
+}
+
+#[test]
+fn add_to_archived_list_and_done_on_archived_or_note_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let (archived_task_id, note_id) = {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let archive = store.create_list("Archive").unwrap();
+        let archived = store
+            .create_task(
+                fern_core::TaskDraft {
+                    title: "Archived task".into(),
+                    list_id: Some(archive.id),
+                    ..fern_core::TaskDraft::default()
+                },
+                true,
+            )
+            .unwrap();
+        let note = store
+            .create_task(
+                fern_core::TaskDraft {
+                    title: "Note".into(),
+                    kind: Kind::Note,
+                    ..fern_core::TaskDraft::default()
+                },
+                true,
+            )
+            .unwrap();
+        store.set_list_archived(archive.id, true).unwrap();
+        (archived.id.to_string(), note.id.to_string())
+    };
+
+    let out = run_cli(
+        dir.path(),
+        &["add", "--no-parse", "--list", "Archive", "--json", "New task"],
+    );
+    assert_eq!(out.status.code(), Some(5));
+    assert_eq!(parse_json_error_stderr(&out)["error"]["code"], "conflict");
+
+    let out = run_cli(dir.path(), &["done", &archived_task_id, "--json"]);
+    assert_eq!(out.status.code(), Some(5));
+    assert_eq!(parse_json_error_stderr(&out)["error"]["code"], "conflict");
+
+    let out = run_cli(dir.path(), &["done", &note_id, "--json"]);
+    assert_eq!(out.status.code(), Some(5));
+    assert_eq!(parse_json_error_stderr(&out)["error"]["code"], "conflict");
+
+    let archived =
+        parse_json_stdout(&run_cli(dir.path(), &["get", &archived_task_id, "--json"]));
+    assert_eq!(archived["completed"], false);
+    let note = parse_json_stdout(&run_cli(dir.path(), &["get", &note_id, "--json"]));
+    assert_eq!(note["completed"], false);
+    let store = Store::open(dir.path().join("tasks.db")).unwrap();
+    let tasks = store.tasks().unwrap();
+    assert_eq!(tasks.len(), 2, "add must not create a task");
+    assert!(tasks.iter().all(|task| task.title != "New task"));
+}
+
+#[test]
+fn update_due_shifts_a_ranged_task_preserving_its_span() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let task = store
+            .create_task(
+                fern_core::TaskDraft {
+                    title: "Sprint".into(),
+                    due_date: Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap()),
+                    end_date: Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 25).unwrap()),
+                    ..fern_core::TaskDraft::default()
+                },
+                true,
+            )
+            .unwrap();
+        task.id.to_string()
+    };
+
+    let updated = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["update", &id, "--due", "2026-12-30", "--json"],
+    ));
+    assert_eq!(updated["due_date"], "2026-12-30");
+    assert_eq!(updated["end_date"], "2027-01-04");
+}

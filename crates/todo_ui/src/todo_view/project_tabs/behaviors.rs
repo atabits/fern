@@ -737,7 +737,7 @@ fn project_tabs_never_keeps_order_and_pins_across_navigation_and_restart(cx: &mu
 }
 
 #[gpui::test]
-fn project_header_aligns_breadcrumb_and_title_controls(cx: &mut TestAppContext) {
+fn project_breadcrumb_aligns_with_list_column(cx: &mut TestAppContext) {
     init(cx);
     let db = Rc::new(Store::open_in_memory().unwrap());
     db.update_preferences(|p| p.tab_bar = TabBarMode::Never).unwrap();
@@ -780,9 +780,13 @@ fn project_header_aligns_breadcrumb_and_title_controls(cx: &mut TestAppContext) 
                     }
                     if id == child {
                         let link = app.debug_bounds(crumb).unwrap();
-                        // GPUI snaps the link edge to device pixels. At 1.5x its 3px inset is 4.5 device pixels.
-                        let delta = (link.left() + px(3.) - title.left()).abs();
-                        assert!(delta <= px(0.501 / scale), "breadcrumb offset {delta:?} at {scale}x");
+                        let add = app.debug_bounds("quick-add-box").expect("quick-add field");
+                        // The breadcrumb sits on the list column, flush with the quick-add field,
+                        // not indented under the title. The link keeps a 3px hover inset.
+                        // GPUI snaps the link edge to device pixels.
+                        let delta = (link.left() + px(3.) - add.left()).abs();
+                        assert!(delta <= px(1.5 / scale), "breadcrumb offset {delta:?} from quick-add at {scale}x");
+                        assert!(link.left() < title.left(), "breadcrumb must stay left of the indented title");
                     } else {
                         assert!(app.debug_bounds("project-breadcrumbs").is_none());
                     }

@@ -1706,14 +1706,9 @@ impl TodoView {
         let today = Self::today();
         Some(h_flex().mx(px(HEADER_INSET)).min_w_0().flex_none().gap_2().h(px(28.))
             .when(!segments.is_empty(), |el| {
-                use project_tabs::{HEADER_GAP, TITLE_PADDING, TITLE_RING, TOGGLE_SIZE};
                 const CRUMB_PADDING: f32 = 3.;
                 let count = segments.len();
-                el.when(!self.uses_tab_bar(), |row| {
-                    // Align the text while retaining the first link's full hover and click area.
-                    let ring = if self.title_ring_project().is_some() { TITLE_RING + HEADER_GAP } else { 0. };
-                    row.pl(px(TOGGLE_SIZE + HEADER_GAP + TITLE_PADDING + ring - CRUMB_PADDING))
-                }).child(
+                el.child(
                     h_flex()
                         .id("project-breadcrumbs")
                         .debug_selector(|| "project-breadcrumbs".to_owned())

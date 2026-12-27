@@ -139,6 +139,8 @@ pub struct TaskPatch {
     pub notes: Option<String>,
     /// `Some(None)` moves the task to the Inbox.
     pub list_id: Option<Option<Id>>,
+    /// `Some(None)` detaches the task. Linking moves its subtree to the parent's list and section.
+    pub parent_id: Option<Option<Id>>,
     pub kind: Option<Kind>,
     pub priority: Option<Priority>,
     /// `Some(None)` clears the due date (and time). `Some(Some((date, Some(time))))`
@@ -156,6 +158,7 @@ impl TaskPatch {
         self.title.is_none()
             && self.notes.is_none()
             && self.list_id.is_none()
+            && self.parent_id.is_none()
             && self.kind.is_none()
             && self.priority.is_none()
             && self.due.is_none()

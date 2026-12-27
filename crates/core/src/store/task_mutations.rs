@@ -12,7 +12,7 @@ use crate::horizon::Horizon;
 use crate::model::{Attachment, Id, Kind, Priority, ScheduleBucket, Task, TaskDraft, TaskPatch};
 use crate::recurrence::Recurrence;
 
-use super::{DATE_FORMAT, SNOOZE_FORMAT, Store, TIME_FORMAT, now_ms, parse_uuid};
+use super::{DATE_FORMAT, SNOOZE_FORMAT, Store, TIME_FORMAT, TaskParentError, now_ms, parse_uuid};
 
 const INSERT_REPEAT_SNAPSHOT_SQL: &str = concat!(
     "INSERT INTO tasks (",
@@ -132,6 +132,22 @@ impl Store {
             Some(id) => self.create_task_with_setup(draft, top, |store, task| store.set_parent(task, Some(id))),
             None => self.create_task(draft, top),
         }
+    }
+
+    /// Validate the destination inside the same transaction as the parent change.
+    /// An explicit list (including the Inbox) must agree with the parent's list.
+    pub fn check_parent_placement(&self, parent: Id, list: Option<Option<Id>>) -> Result<()> {
+        let parent = self.task(parent)?.ok_or(TaskParentError::NotFound)?;
+        anyhow::ensure!(!parent.is_deleted(), TaskParentError::Trashed);
+        anyhow::ensure!(parent.kind != Kind::Note, TaskParentError::NoteParent);
+        if let Some(id) = parent.list_id {
+            anyhow::ensure!(!self.is_list_archived(id)?, TaskParentError::Archived);
+        }
+        anyhow::ensure!(
+            list.is_none_or(|list| list == parent.list_id),
+            TaskParentError::ListMismatch
+        );
+        Ok(())
     }
 
     /// Apply extra placement rules (for example a board column) before making
@@ -753,8 +769,18 @@ impl Store {
                 anyhow::ensure!(!Self::sanitize_tag_name(tag).is_empty(), "tag cannot be empty");
             }
 
-            if let Some(list_id) = patch.list_id {
-                self.set_list(id, list_id)?;
+            if let Some(Some(parent_id)) = patch.parent_id {
+                self.check_parent_placement(parent_id, patch.list_id)?;
+                if task.parent_id != Some(parent_id) {
+                    self.link_parent(id, parent_id)?;
+                }
+            } else {
+                if patch.parent_id == Some(None) && task.parent_id.is_some() {
+                    self.unlink_parent(id)?;
+                }
+                if let Some(list_id) = patch.list_id {
+                    self.set_list(id, list_id)?;
+                }
             }
             if let Some(kind) = patch.kind
                 && task.kind != kind

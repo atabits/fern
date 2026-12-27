@@ -46,6 +46,7 @@ USAGE:
 
 OPTIONS:
     -l, --list <NAME>       Target list name/path (or 'inbox')
+    --parent <id-or-prefix> Create a subtask in the parent's list and section
     -p, --priority <LEVEL>  Priority: none|low|medium|high (or 0|3|2|1)
     -d, --due <DATE>        Due date (YYYY-MM-DD, today, tomorrow, ...)
     -t, --tag <TAG>         Add tag (repeatable)
@@ -129,6 +130,8 @@ OPTIONS:
     -n, --notes <TEXT>      Replace notes/Markdown body ('-' reads stdin)
     --notes-file <PATH>     Replace notes from a file ('-' reads stdin)
     -l, --list <NAME>       Move to list name/path (or 'inbox')
+    --parent <id-or-prefix> Move the task and its subtasks under a parent
+    --clear-parent          Make the task top-level in its current list
     --add-tag <TAG>         Add a tag (repeatable)
     --remove-tag <TAG>      Remove a tag (repeatable)
     --clear-tags            Remove all tags (applied before --add-tag)
@@ -225,6 +228,7 @@ pub enum NotesInput {
 pub struct AddOptions {
     pub text: String,
     pub list: Option<String>,
+    pub parent: Option<String>,
     pub priority: Option<Priority>,
     pub due: Option<String>,
     pub tags: Vec<String>,
@@ -239,6 +243,8 @@ pub struct UpdateOptions {
     pub title: Option<String>,
     pub notes: Option<NotesInput>,
     pub list: Option<String>,
+    pub parent: Option<String>,
+    pub clear_parent: bool,
     pub add_tags: Vec<String>,
     pub remove_tags: Vec<String>,
     pub clear_tags: bool,
@@ -395,6 +401,29 @@ fn take_value(
     Ok(value)
 }
 
+pub(crate) fn validate_task_prefix(raw: &str) -> Result<&str, CliError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(usage_error("task id or prefix cannot be empty"));
+    }
+    if !trimmed.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        || trimmed.trim_matches('-').is_empty()
+    {
+        return Err(usage_error(format!(
+            "invalid task id or prefix {trimmed:?}"
+        )));
+    }
+    Ok(trimmed)
+}
+
+fn take_parent(
+    inline: Option<&str>,
+    iter: &mut std::vec::IntoIter<String>,
+) -> Result<String, CliError> {
+    let raw = take_value("--parent", inline, iter)?;
+    Ok(validate_task_prefix(&raw)?.to_owned())
+}
+
 fn reject_flag_value(
     flag: &str,
     inline: Option<&str>,
@@ -509,6 +538,7 @@ fn parse_add(
     data_dir: &mut Option<PathBuf>,
 ) -> Result<Command, CliError> {
     let mut list = None;
+    let mut parent = None;
     let mut priority = None;
     let mut due = None;
     let mut tags = Vec::new();
@@ -545,6 +575,7 @@ fn parse_add(
                 *data_dir = Some(PathBuf::from(value));
             }
             "-l" | "--list" => list = Some(take_value(flag, inline, &mut iter)?),
+            "--parent" => parent = Some(take_parent(inline, &mut iter)?),
             "-p" | "--priority" => {
                 let raw = take_value(flag, inline, &mut iter)?;
                 priority = Some(parse_priority_flag(&raw)?);
@@ -585,6 +616,7 @@ fn parse_add(
     Ok(Command::Add(AddOptions {
         text,
         list,
+        parent,
         priority,
         due,
         tags,
@@ -907,6 +939,8 @@ fn parse_update(
     let mut title = None;
     let mut notes = None;
     let mut list = None;
+    let mut parent = None;
+    let mut clear_parent = false;
     let mut add_tags = Vec::new();
     let mut remove_tags = Vec::new();
     let mut clear_tags = false;
@@ -950,6 +984,11 @@ fn parse_update(
                 set_notes_input(&mut notes, notes_file_input(raw), UPDATE_USAGE)?;
             }
             "-l" | "--list" => list = Some(take_value(flag, inline, &mut iter)?),
+            "--parent" => parent = Some(take_parent(inline, &mut iter)?),
+            "--clear-parent" => {
+                reject_flag_value(flag, inline, Some(UPDATE_USAGE))?;
+                clear_parent = true;
+            }
             "--add-tag" => {
                 let raw = take_value(flag, inline, &mut iter)?;
                 add_tags.push(clean_tag_flag(&raw, "--add-tag", Some(UPDATE_USAGE))?);
@@ -999,6 +1038,12 @@ fn parse_update(
             UPDATE_USAGE,
         ));
     }
+    if parent.is_some() && clear_parent {
+        return Err(usage_error_with(
+            "--parent and --clear-parent cannot be used together",
+            UPDATE_USAGE,
+        ));
+    }
 
     let id_prefix = id_prefix
         .map(|s| s.trim().to_owned())
@@ -1008,6 +1053,8 @@ fn parse_update(
     let has_update = title.is_some()
         || notes.is_some()
         || list.is_some()
+        || parent.is_some()
+        || clear_parent
         || !add_tags.is_empty()
         || !remove_tags.is_empty()
         || clear_tags
@@ -1018,7 +1065,8 @@ fn parse_update(
     if !has_update {
         return Err(usage_error_with(
             "nothing to update (give at least one of --title, --notes, --notes-file, --list, \
-             --add-tag, --remove-tag, --clear-tags, --priority, --due, --clear-due, --kind)",
+             --parent, --clear-parent, --add-tag, --remove-tag, --clear-tags, --priority, \
+             --due, --clear-due, --kind)",
             UPDATE_USAGE,
         ));
     }
@@ -1028,6 +1076,8 @@ fn parse_update(
         title,
         notes,
         list,
+        parent,
+        clear_parent,
         add_tags,
         remove_tags,
         clear_tags,
@@ -1151,6 +1201,7 @@ mod tests {
             Command::Add(AddOptions {
                 text: "Ship release".into(),
                 list: Some("Work".into()),
+                parent: None,
                 priority: Some(Priority::High),
                 due: Some("2026-12-20".into()),
                 tags: vec!["ops".into()],
@@ -1289,6 +1340,7 @@ mod tests {
             Command::Add(AddOptions {
                 text: "Title".into(),
                 list: None,
+                parent: None,
                 priority: None,
                 due: None,
                 tags: Vec::new(),
@@ -1303,6 +1355,48 @@ mod tests {
 
         let err = parse_args(["add", "--kind", "all", "X"]).unwrap_err();
         assert!(err.to_string().contains("invalid --kind value \"all\" for 'add'"));
+    }
+
+    #[test]
+    fn parse_parent_flags_for_add_and_update() {
+        let add = parse_args(["add", "Child", "--parent", "abc"]).unwrap();
+        let Command::Add(opts) = add.command else {
+            panic!("expected add");
+        };
+        assert_eq!(opts.parent.as_deref(), Some("abc"));
+        assert_eq!(opts.text, "Child");
+
+        let update = parse_args(["update", "def", "--parent=abc"]).unwrap();
+        let Command::Update(opts) = update.command else {
+            panic!("expected update");
+        };
+        assert_eq!(opts.parent.as_deref(), Some("abc"));
+        assert!(!opts.clear_parent);
+
+        let clear = parse_args(["edit", "def", "--clear-parent"]).unwrap();
+        let Command::Update(opts) = clear.command else {
+            panic!("expected update");
+        };
+        assert_eq!(opts.parent, None);
+        assert!(opts.clear_parent);
+    }
+
+    #[test]
+    fn parse_parent_requires_a_value() {
+        for command in ["add", "update"] {
+            for args in [
+                &[command, "abc", "--parent"][..],
+                &[command, "abc", "--parent", "--json"][..],
+            ] {
+                let err = parse_args(args.iter().copied()).unwrap_err();
+                assert_eq!(err.code(), "usage");
+                assert!(err.message().contains("--parent requires a value"));
+            }
+            for value in ["--parent=", "--parent=  ", "--parent=---", "--parent=xyz"] {
+                let err = parse_args([command, "abc", value]).unwrap_err();
+                assert_eq!(err.code(), "usage");
+            }
+        }
     }
 
     #[test]
@@ -1375,6 +1469,8 @@ mod tests {
                 title: Some("New title #literal".into()),
                 notes: Some(NotesInput::Stdin),
                 list: Some("Work/Sub".into()),
+                parent: None,
+                clear_parent: false,
                 add_tags: vec!["one".into(), "two".into()],
                 remove_tags: vec!["old".into()],
                 clear_tags: true,
@@ -1393,6 +1489,8 @@ mod tests {
                 title: None,
                 notes: Some(NotesInput::Text("body".into())),
                 list: None,
+                parent: None,
+                clear_parent: false,
                 add_tags: Vec::new(),
                 remove_tags: Vec::new(),
                 clear_tags: false,
@@ -1428,11 +1526,16 @@ mod tests {
             &["update", "abc", "--due", "today", "--clear-due"],
             "--due and --clear-due cannot be used together",
         );
+        check(
+            &["update", "abc", "--parent", "def", "--clear-parent"],
+            "--parent and --clear-parent cannot be used together",
+        );
         check(&["update", "abc", "--title", "  "], "--title cannot be empty");
         check(
             &["update", "abc"],
             "nothing to update (give at least one of --title, --notes, --notes-file, --list, \
-             --add-tag, --remove-tag, --clear-tags, --priority, --due, --clear-due, --kind)",
+             --parent, --clear-parent, --add-tag, --remove-tag, --clear-tags, --priority, \
+             --due, --clear-due, --kind)",
         );
     }
 
@@ -1450,6 +1553,8 @@ mod tests {
                 title: None,
                 notes: Some(NotesInput::Text("--json".into())),
                 list: None,
+                parent: None,
+                clear_parent: false,
                 add_tags: Vec::new(),
                 remove_tags: Vec::new(),
                 clear_tags: false,
@@ -1463,6 +1568,7 @@ mod tests {
         for args in [
             &["update", "abc", "--clear-tags=false"][..],
             &["update", "abc", "--clear-due=false"][..],
+            &["update", "abc", "--clear-parent=false"][..],
             &["update", "abc", "--json=false"][..],
         ] {
             let err = parse_args(args.iter().copied()).unwrap_err();

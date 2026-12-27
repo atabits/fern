@@ -40,7 +40,7 @@ For an independent source build, run `cargo install --locked --path apps/cli` fr
 4. Portable profile next to the binary (when the `.portable` marker file is present)
 5. OS data directory (`fern-tasks`)
 
-Read-only commands (`list`, `today`, `inbox`, `search`, `get`) never create `tasks.db`. The `add` command creates the data directory and `tasks.db` if they do not exist.
+Read-only commands (`list`, `lists`, `tags`, `today`, `inbox`, `search`, `get`) never create the data directory or `tasks.db`. The `add` command creates both if they do not exist.
 
 ## Commands
 
@@ -49,6 +49,8 @@ Read-only commands (`list`, `today`, `inbox`, `search`, `get`) never create `tas
 | `add <text...>` | Create a task or note. Use `--parent <id-or-prefix>` to create a subtask. Supports quick-add syntax and flags for list, priority, due date, tags, notes, kind, and literal text. |
 | `get <id-or-prefix>` | Show one task or note in full, including its `notes` body. Alias: `show`. |
 | `list` | List tasks and notes. Defaults to open tasks across visible lists. Alias: `ls`. |
+| `lists` | Show task and note lists in stored order, with subprojects under each parent. Use `--include-archived` to include archived lists and their descendants. |
+| `tags` | Show tags attached to at least one non-trashed item, including items in Inbox and archived lists. |
 | `today` | List tasks due today or overdue. |
 | `inbox` | List tasks in Inbox. |
 | `search <query...>` | Search tasks and notes by title, notes, location, or tags. Alias: `find`. |
@@ -57,6 +59,8 @@ Read-only commands (`list`, `today`, `inbox`, `search`, `get`) never create `tas
 | `done <id-or-prefix>` | Mark a task completed and advance repeating tasks. Alias: `complete`. |
 
 Global options: `--json`, `--data-dir <PATH>`, `-V`/`--version`, `-h`/`--help`. Run `fern-cli help <command>` for the flags of one command.
+
+`list`, `search`, `today`, and `inbox` accept `--limit <N>` to return the first N matches in their usual order after filtering. N must be a positive integer.
 
 ## Subtasks
 
@@ -140,8 +144,24 @@ fern-cli --version --json
 
 - `add`, `get`, `update` print one item object.
 - `list`, `today`, `inbox`, `search` print an array of items.
+- `lists` prints an array of list summaries. Each `path` matches the item's slash-separated `list_name`. The `kind` is `"list"` or `"note_list"`, `parent_id` is a UUID or `null` for roots, and `archived` includes inherited archives.
+- `tags` prints an array of tag summaries. Unused tags and tags found only in Trash are omitted.
 - `done` prints an object with `id`, `title`, `completed`, `already_completed`, `repeated`, `completed_copy_id`, `next_due_date`, and `task`.
 - `delete` prints an object with `id`, `title`, `kind`, `trashed`, and `deleted_at` (`deleted_at` is Unix time in milliseconds).
+
+Example `lists --json` output
+
+```json
+[{"id":"019abcde-1234-7000-8000-000000000001","name":"Work","path":"Work","kind":"list","parent_id":null,"archived":false,"open_count":2,"total_count":5}]
+```
+
+Example `tags --json` output
+
+```json
+[{"name":"work","open_count":2,"total_count":5}]
+```
+
+Both commands count items assigned directly to the list or tag. `open_count` counts open and in-progress tasks. `total_count` also includes notes, completed tasks, and `wont_do` tasks. Both counts exclude Trash.
 
 Item fields (`TaskSummary`):
 

@@ -64,6 +64,25 @@ impl TaskSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ListSummary {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub kind: &'static str,
+    pub parent_id: Option<String>,
+    pub archived: bool,
+    pub open_count: usize,
+    pub total_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TagSummary {
+    pub name: String,
+    pub open_count: usize,
+    pub total_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DoneResult {
     pub id: String,
     pub title: String,

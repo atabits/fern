@@ -21,6 +21,8 @@ USAGE:
 COMMANDS:
     add <text...>        Create a task or note (quick-add syntax: #tag, ^list, !1, tomorrow)
     list                 List tasks and notes (default: open tasks across visible lists)
+    lists                Show lists and subprojects with item counts
+    tags                 Show tags in use with item counts
     today                List tasks due today or overdue
     inbox                List tasks in Inbox
     get <id-or-prefix>   Show one task or note in full (including its notes)
@@ -65,6 +67,25 @@ OPTIONS:
     -k, --kind <KIND>       Item kind: all (default), task, note
     --limit <N>             Maximum number of tasks to return
     --json                  Output tasks as JSON array";
+
+const LISTS_USAGE: &str = "\
+USAGE:
+    fern-cli lists [OPTIONS]
+
+Show task and note lists with their paths, open tasks and total items.
+
+OPTIONS:
+    --include-archived      Include archived lists and their subprojects
+    --json                  Output lists as a JSON array";
+
+const TAGS_USAGE: &str = "\
+USAGE:
+    fern-cli tags [OPTIONS]
+
+Show tags on non-trashed items with counts of open tasks and total items.
+
+OPTIONS:
+    --json                  Output tags as a JSON array";
 
 const TODAY_USAGE: &str = "\
 USAGE:
@@ -260,6 +281,8 @@ pub struct SearchOptions {
 pub enum Command {
     Add(AddOptions),
     List(ListOptions),
+    Lists { include_archived: bool },
+    Tags,
     Today(SimpleListOptions),
     Inbox(SimpleListOptions),
     Get { id_prefix: String },
@@ -472,6 +495,8 @@ where
                 let usage = match topic.as_deref() {
                     Some("add") => ADD_USAGE,
                     Some("list") => LIST_USAGE,
+                    Some("lists") => LISTS_USAGE,
+                    Some("tags") => TAGS_USAGE,
                     Some("today") => TODAY_USAGE,
                     Some("inbox") => INBOX_USAGE,
                     Some("get") => GET_USAGE,
@@ -493,6 +518,7 @@ where
     let command = match subcommand.as_str() {
         "add" => parse_add(iter, &mut json, &mut data_dir)?,
         "list" | "ls" => parse_list(iter, &mut json, &mut data_dir)?,
+        "lists" | "tags" => parse_discovery(&subcommand, iter, &mut json, &mut data_dir)?,
         "today" => parse_simple_list(iter, &mut json, &mut data_dir, TODAY_USAGE, true)?,
         "inbox" => parse_simple_list(iter, &mut json, &mut data_dir, INBOX_USAGE, false)?,
         "get" | "show" => parse_get(iter, &mut json, &mut data_dir)?,
@@ -660,6 +686,54 @@ fn parse_list(
     }
 
     Ok(Command::List(ListOptions { list, status, kind, tag, limit }))
+}
+
+fn parse_discovery(
+    command: &str,
+    mut iter: std::vec::IntoIter<String>,
+    json: &mut bool,
+    data_dir: &mut Option<PathBuf>,
+) -> Result<Command, CliError> {
+    let is_lists = command == "lists";
+    let usage = if is_lists { LISTS_USAGE } else { TAGS_USAGE };
+    let mut include_archived = false;
+
+    while let Some(arg) = iter.next() {
+        let (flag, inline) = split_flag_value(&arg);
+        match flag {
+            "-h" | "--help" => {
+                reject_flag_value(flag, inline, Some(usage))?;
+                return Ok(Command::Help(usage));
+            }
+            "--json" => {
+                reject_flag_value(flag, inline, Some(usage))?;
+                *json = true;
+            }
+            "--data-dir" => {
+                let value = take_value(flag, inline, &mut iter)?;
+                if value.is_empty() {
+                    return Err(usage_error("--data-dir cannot be empty"));
+                }
+                *data_dir = Some(PathBuf::from(value));
+            }
+            "--include-archived" if is_lists => {
+                reject_flag_value(flag, inline, Some(usage))?;
+                include_archived = true;
+            }
+            _ => {
+                return Err(usage_error_with(
+                    format!("unknown argument {arg:?} for '{command}'"),
+                    usage,
+                ));
+            }
+        }
+    }
+
+    Ok(if is_lists {
+        Command::Lists { include_archived }
+    } else {
+        Command::Tags
+    })
 }
 
 fn parse_simple_list(
@@ -1136,6 +1210,92 @@ mod tests {
                 no_parse: false,
             })
         );
+    }
+
+    #[test]
+    fn parse_lists_and_tags_support_global_flags_and_help() {
+        let lists = parse_args(["lists"]).unwrap();
+        assert_eq!(
+            lists.command,
+            Command::Lists {
+                include_archived: false
+            }
+        );
+
+        let all = parse_args([
+            "--json",
+            "lists",
+            "--include-archived",
+            "--data-dir=profile",
+        ])
+        .unwrap();
+        assert_eq!(
+            all.command,
+            Command::Lists {
+                include_archived: true
+            }
+        );
+        assert!(all.json);
+        assert_eq!(all.data_dir, Some(PathBuf::from("profile")));
+
+        let tags = parse_args(["tags", "--data-dir", "profile", "--json"]).unwrap();
+        assert_eq!(tags.command, Command::Tags);
+        assert!(tags.json);
+        assert_eq!(tags.data_dir, Some(PathBuf::from("profile")));
+
+        for (name, usage) in [("lists", LISTS_USAGE), ("tags", TAGS_USAGE)] {
+            assert_eq!(
+                parse_args([name, "--help"]).unwrap().command,
+                Command::Help(usage)
+            );
+            assert_eq!(
+                parse_args(["help", name]).unwrap().command,
+                Command::Help(usage)
+            );
+        }
+    }
+
+    #[test]
+    fn parse_lists_and_tags_reject_unsupported_arguments() {
+        for args in [
+            ["lists", "--include-archived=false"],
+            ["tags", "--include-archived"],
+            ["lists", "--limit=1"],
+            ["tags", "--json=false"],
+            ["lists", "Work"],
+            ["tags", "work"],
+        ] {
+            assert!(
+                matches!(parse_args(args), Err(CliError::Usage { .. })),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_inline_limits_require_a_positive_integer() {
+        for args in [&["list"][..], &["search", "query"], &["today"], &["inbox"]] {
+            let parse = |flag| parse_args(args.iter().copied().chain([flag]));
+            let limit = match parse("--limit=3").unwrap().command {
+                Command::List(opts) => opts.limit,
+                Command::Search(opts) => opts.limit,
+                Command::Today(opts) | Command::Inbox(opts) => opts.limit,
+                other => panic!("unexpected command {other:?}"),
+            };
+            assert_eq!(limit, Some(3));
+            for flag in [
+                "--limit=0",
+                "--limit=-1",
+                "--limit=bad",
+                "--limit=",
+                "--limit",
+            ] {
+                assert!(
+                    matches!(parse(flag), Err(CliError::Usage { .. })),
+                    "{args:?} {flag}"
+                );
+            }
+        }
     }
 
     #[test]

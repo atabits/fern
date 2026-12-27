@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use chrono::{Duration, Local};
-use fern_core::{Id, Kind, ListDraft, Store};
+use fern_core::{Id, Kind, ListDraft, Store, TaskDraft};
 use serde_json::Value;
 
 fn run_cli(data_dir: &Path, args: &[&str]) -> Output {
@@ -12,6 +12,16 @@ fn run_cli(data_dir: &Path, args: &[&str]) -> Output {
         .args(args)
         .output()
         .expect("failed to execute fern-cli binary")
+}
+
+fn run_text(data_dir: &Path, args: &[&str]) -> String {
+    let output = run_cli(data_dir, args);
+    assert!(
+        output.status.success() && output.stderr.is_empty(),
+        "args={args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
 }
 
 fn run_cli_stdin(data_dir: &Path, args: &[&str], stdin_bytes: &[u8]) -> Output {
@@ -65,6 +75,244 @@ fn read_commands_on_empty_dir_return_empty_json_without_creating_db() {
         !dir.path().join("tasks.db").exists(),
         "read-only commands must not create an empty tasks.db"
     );
+}
+
+#[test]
+fn discovery_leaves_empty_and_missing_profiles_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    for path in [dir.path(), missing.as_path()] {
+        for command in ["lists", "tags"] {
+            assert_eq!(run_text(path, &[command]), format!("No {command}.\n"));
+            let json = parse_json_stdout(&run_cli(path, &[command, "--json"]));
+            assert_eq!(json, serde_json::json!([]));
+            assert!(!path.join("tasks.db").exists());
+        }
+    }
+    assert!(!missing.exists());
+}
+
+#[test]
+fn lists_show_project_paths_kinds_and_direct_counts_in_tree_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let (work, home, launch, journal) = {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let work = store.create_list("Work").unwrap().id;
+        let home = store.create_list("Home").unwrap().id;
+        let launch = store.create_list("Launch").unwrap().id;
+        store.set_list_parent(launch, Some(work)).unwrap();
+        let journal = store
+            .add_list(&ListDraft {
+                name: "Journal".into(),
+                kind: Kind::Note,
+                parent_id: Some(launch),
+                ..Default::default()
+            })
+            .unwrap()
+            .id;
+        let task = store.add_task("Publish").unwrap();
+        store.set_list(task.id, Some(launch)).unwrap();
+        (work, home, launch, journal)
+    };
+    let note = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["add", "--list", "Work/Launch/Journal", "Entry", "--json"],
+    ));
+    let lists = parse_json_stdout(&run_cli(dir.path(), &["lists", "--json"]));
+    assert_eq!(
+        lists,
+        serde_json::json!([
+            {"id": work, "name": "Work", "path": "Work", "kind": "list", "parent_id": null,
+             "archived": false, "open_count": 0, "total_count": 0},
+            {"id": launch, "name": "Launch", "path": "Work/Launch", "kind": "list", "parent_id": work,
+             "archived": false, "open_count": 1, "total_count": 1},
+            {"id": journal, "name": "Journal", "path": "Work/Launch/Journal", "kind": "note_list",
+             "parent_id": launch, "archived": false, "open_count": 0, "total_count": 1},
+            {"id": home, "name": "Home", "path": "Home", "kind": "list", "parent_id": null,
+             "archived": false, "open_count": 0, "total_count": 0}
+        ])
+    );
+    assert_eq!(lists[2]["path"], note["list_name"]);
+
+    let text = run_text(dir.path(), &["lists"]);
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 4);
+    assert!(lines[1].ends_with("  Work/Launch  list  1 open, 1 total"));
+    assert!(lines[2].ends_with("  Work/Launch/Journal  note_list  0 open, 1 total"));
+    for (line, list) in lines.iter().zip(lists.as_array().unwrap()) {
+        let short_id = line.split_whitespace().next().unwrap();
+        assert!(list["id"].as_str().unwrap().starts_with(short_id));
+    }
+}
+
+#[test]
+fn lists_hide_archived_branches_and_mark_inherited_archives() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let parent = store.create_list("Old").unwrap();
+        let child = store.create_list("Subproject").unwrap();
+        store.set_list_parent(child.id, Some(parent.id)).unwrap();
+        let task = store.add_task("Review draft").unwrap();
+        store.set_list(task.id, Some(child.id)).unwrap();
+        store.set_tags(task.id, &["review".into()]).unwrap();
+        store.set_list_archived(parent.id, true).unwrap();
+        store.create_list("Current").unwrap();
+        let inbox = store.add_task("Review invoice").unwrap();
+        store.set_tags(inbox.id, &["review".into()]).unwrap();
+    }
+    let text = run_text(dir.path(), &["lists"]);
+    assert_eq!(text.lines().count(), 1);
+    assert!(text.contains("Current"));
+    let visible = parse_json_stdout(&run_cli(dir.path(), &["lists", "--json"]));
+    assert_eq!(visible.as_array().unwrap().len(), 1);
+    assert_eq!(visible[0]["path"], "Current");
+
+    let all = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["--json", "lists", "--include-archived"],
+    ));
+    assert_eq!(all.as_array().unwrap().len(), 3);
+    assert_eq!(all[0]["path"], "Old");
+    assert_eq!(all[0]["archived"], true);
+    assert_eq!(all[1]["path"], "Old/Subproject");
+    assert_eq!(all[1]["archived"], true);
+    assert_eq!(all[1]["total_count"], 1);
+    assert_eq!(all[2], visible[0]);
+    let text = run_text(dir.path(), &["lists", "--include-archived"]);
+    assert_eq!(text.lines().count(), 3);
+    assert_eq!(text.matches("[archived]").count(), 2);
+
+    let tags = parse_json_stdout(&run_cli(dir.path(), &["tags", "--json"]));
+    assert_eq!(
+        tags,
+        serde_json::json!([{"name": "review", "open_count": 2, "total_count": 2}])
+    );
+}
+
+#[test]
+fn tags_in_use_and_lists_count_open_tasks_and_all_non_trashed_items() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let work = store.create_list("Work").unwrap();
+        store.add_tag("unused", None, None).unwrap();
+        let add = |title: &str, kind, tags: &[&str]| {
+            store
+                .create_task(
+                    TaskDraft {
+                        title: title.into(),
+                        list_id: Some(work.id),
+                        kind,
+                        tags: tags.iter().map(|s| s.to_string()).collect(),
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap()
+                .id
+        };
+        add("Open", Kind::Task, &["work"]);
+        let started = add("Started", Kind::Task, &["Work"]);
+        store.set_in_progress(started, true).unwrap();
+        let done = add("Done", Kind::Task, &["work", "done"]);
+        store.set_completed(done, true).unwrap();
+        let skipped = add("Skipped", Kind::Task, &["work", "skipped"]);
+        store.set_wont_do(skipped, true).unwrap();
+        add("Reference", Kind::Note, &["work", "notes"]);
+        let trashed = add("Trashed", Kind::Task, &["work", "removed"]);
+        store.delete_task(trashed).unwrap();
+    }
+
+    let tags = parse_json_stdout(&run_cli(dir.path(), &["tags", "--json"]));
+    assert_eq!(
+        tags,
+        serde_json::json!([
+            {"name": "done", "open_count": 0, "total_count": 1},
+            {"name": "notes", "open_count": 0, "total_count": 1},
+            {"name": "skipped", "open_count": 0, "total_count": 1},
+            {"name": "work", "open_count": 2, "total_count": 5}
+        ])
+    );
+    assert_eq!(
+        run_text(dir.path(), &["tags"]),
+        "#done  0 open, 1 total\n#notes  0 open, 1 total\n\
+         #skipped  0 open, 1 total\n#work  2 open, 5 total\n"
+    );
+    let lists = parse_json_stdout(&run_cli(dir.path(), &["lists", "--json"]));
+    assert_eq!(lists[0]["open_count"], 2);
+    assert_eq!(lists[0]["total_count"], 5);
+}
+
+#[test]
+fn limit_keeps_the_first_matches_after_filtering() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let today = Local::now().date_naive();
+        for title in ["Match A", "Match B", "Match C"] {
+            store
+                .create_task(
+                    TaskDraft {
+                        title: title.into(),
+                        due_date: Some(today),
+                        tags: vec!["keep".into()],
+                        ..Default::default()
+                    },
+                    true,
+                )
+                .unwrap();
+        }
+        // First in the store, but excluded by each command's filters.
+        store
+            .create_task(
+                TaskDraft {
+                    title: "Match note".into(),
+                    list_id: Some(store.create_list("Other").unwrap().id),
+                    kind: Kind::Note,
+                    ..Default::default()
+                },
+                true,
+            )
+            .unwrap();
+    }
+    for args in [
+        &["list", "--tag", "keep", "--json"][..],
+        &["search", "Match", "--kind", "task", "--json"],
+        &["today", "--json"],
+        &["inbox", "--json"],
+    ] {
+        let all = parse_json_stdout(&run_cli(dir.path(), args));
+        let items = all.as_array().unwrap();
+        assert_eq!(items.len(), 3, "args={args:?}");
+        for limit in [1, 2, 5] {
+            let value = limit.to_string();
+            let mut limited = args.to_vec();
+            limited.extend(["--limit", &value]);
+            let result = parse_json_stdout(&run_cli(dir.path(), &limited));
+            assert_eq!(
+                result.as_array().unwrap(),
+                &items[..limit.min(items.len())],
+                "{limited:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_limits_are_json_usage_errors_for_all_task_queries() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [&["list"][..], &["search", "query"], &["today"], &["inbox"]] {
+        for value in ["0", "-1", "bad"] {
+            let mut invalid = args.to_vec();
+            invalid.extend(["--limit", value, "--json"]);
+            let out = run_cli(dir.path(), &invalid);
+            assert_eq!(out.status.code(), Some(2), "{invalid:?}");
+            let error = parse_json_error_stderr(&out);
+            assert_eq!(error["json_schema"], 1);
+            assert_eq!(error["error"]["code"], "usage", "{invalid:?}");
+        }
+    }
 }
 
 #[test]
@@ -352,7 +600,12 @@ fn missing_database_with_orphan_sidecars_is_never_recreated() {
         let dir = tempfile::tempdir().unwrap();
         let sidecar = dir.path().join(format!("tasks.db{suffix}"));
         std::fs::write(&sidecar, b"recoverable data").unwrap();
-        for args in [&["list", "--json"][..], &["add", "Do not overwrite"][..]] {
+        for args in [
+            &["list", "--json"][..],
+            &["lists", "--json"],
+            &["tags", "--json"],
+            &["add", "Do not overwrite"],
+        ] {
             let out = run_cli(dir.path(), args);
             assert!(!out.status.success(), "unexpected success for {suffix} and {args:?}");
             assert!(String::from_utf8_lossy(&out.stderr).contains(suffix));
@@ -375,7 +628,12 @@ fn commands_wait_for_desktop_to_finish_profile_restores() {
             std::fs::create_dir(&pending).unwrap();
         }
         let before = std::fs::read(&db).unwrap();
-        for args in [&["add", "Would be lost"][..], &["done", id.as_str()][..]] {
+        for args in [
+            &["add", "Would be lost"][..],
+            &["done", id.as_str()],
+            &["lists"],
+            &["tags"],
+        ] {
             let out = run_cli(dir.path(), args);
             assert!(!out.status.success(), "unexpected success for {marker} and {args:?}");
             assert!(String::from_utf8_lossy(&out.stderr).contains("restore"));

@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use chrono::{Duration, Local};
-use fern_core::{Kind, ListDraft, Store};
+use fern_core::{Id, Kind, ListDraft, Store};
 use serde_json::Value;
 
 fn run_cli(data_dir: &Path, args: &[&str]) -> Output {
@@ -443,6 +443,19 @@ fn parse_json_error_stderr(output: &Output) -> Value {
         .unwrap_or_else(|err| panic!("stderr is not valid JSON ({err}): {stderr}"))
 }
 
+fn assert_json_error(dir: &Path, args: &[&str], exit: i32, code: &str) -> Value {
+    let out = run_cli(dir, args);
+    assert_eq!(
+        out.status.code(),
+        Some(exit),
+        "args={args:?}, output={out:?}"
+    );
+    let value = parse_json_error_stderr(&out);
+    assert_eq!(value["json_schema"], 1);
+    assert_eq!(value["error"]["code"], code, "args={args:?}");
+    value
+}
+
 #[test]
 fn bogus_command_with_json_emits_structured_usage_error() {
     let dir = tempfile::tempdir().unwrap();
@@ -670,6 +683,424 @@ fn get_missing_db_exits_not_found_without_creating_db() {
         !dir.path().join("tasks.db").exists(),
         "get must not create tasks.db"
     );
+}
+
+#[test]
+fn parent_id_is_present_in_every_task_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| parse_json_stdout(&run_cli(dir.path(), args));
+    let parent = run(&["add", "Project plan", "--due", "today", "--json"]);
+    let parent_id = parent["id"].as_str().unwrap();
+    assert_eq!(parent.get("parent_id"), Some(&Value::Null));
+    let child = run(&[
+        "add",
+        "Project brief",
+        "--parent",
+        parent_id,
+        "--due",
+        "today",
+        "--json",
+    ]);
+    let child_id = child["id"].as_str().unwrap();
+    assert_eq!(child["parent_id"], parent_id);
+
+    let root = run(&["get", parent_id, "--json"]);
+    assert_eq!(root.get("parent_id"), Some(&Value::Null));
+    assert_eq!(run(&["get", child_id, "--json"])["parent_id"], parent_id);
+    for args in [
+        &["list", "--json"][..],
+        &["today", "--json"],
+        &["inbox", "--json"],
+        &["search", "Project", "--json"],
+    ] {
+        let items = run(args);
+        let items = items.as_array().unwrap();
+        assert_eq!(items.len(), 2, "args={args:?}");
+        let root = items.iter().find(|task| task["id"] == parent_id).unwrap();
+        let child = items.iter().find(|task| task["id"] == child_id).unwrap();
+        assert_eq!(root.get("parent_id"), Some(&Value::Null), "args={args:?}");
+        assert_eq!(child["parent_id"], parent_id, "args={args:?}");
+    }
+    let edited = run(&["update", child_id, "--priority", "high", "--json"]);
+    assert_eq!(edited["parent_id"], parent_id);
+    let done = run(&["done", child_id, "--json"]);
+    assert_eq!(done["task"]["parent_id"], parent_id);
+    let done = run(&["done", parent_id, "--json"]);
+    assert_eq!(done["task"].get("parent_id"), Some(&Value::Null));
+}
+
+#[test]
+fn add_parent_overrides_quick_add_and_default_lists_at_any_depth() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("tasks.db")).unwrap();
+    let work = store.create_list("Work").unwrap();
+    let journal = store
+        .add_list(&ListDraft {
+            name: "Journal".into(),
+            kind: Kind::Note,
+            ..Default::default()
+        })
+        .unwrap();
+    store
+        .update_preferences(|prefs| prefs.default_list = Some(journal.id))
+        .unwrap();
+    let section = store.add_list_section(Some(work.id), "Review").unwrap();
+    let parent = store.add_task("Project").unwrap();
+    store.set_list(parent.id, Some(work.id)).unwrap();
+    store.set_section(parent.id, Some(section.id)).unwrap();
+    let parent_id = parent.id.to_string();
+    let run = |args: &[&str]| parse_json_stdout(&run_cli(dir.path(), args));
+
+    let child = run(&[
+        "add",
+        "Draft ^Journal #ops",
+        "--parent",
+        &parent_id,
+        "--json",
+    ]);
+    assert_eq!(child["parent_id"], parent_id);
+    assert_eq!(child["list_id"], work.id.to_string());
+    assert_eq!(child["list_name"], "Work");
+    assert_eq!(child["kind"], "task");
+    assert_eq!(child["title"], "Draft");
+    assert_eq!(child["tags"], serde_json::json!(["ops"]));
+
+    let child_id = child["id"].as_str().unwrap();
+    let prefix = child_id.replace('-', "").to_ascii_uppercase();
+    let grandchild = run(&[
+        "add",
+        "Proofread",
+        "--parent",
+        &prefix[..24],
+        "--list",
+        "Work",
+        "--json",
+    ]);
+    assert_eq!(grandchild["parent_id"], child_id);
+    assert_eq!(grandchild["list_id"], child["list_id"]);
+    for item in [&child, &grandchild] {
+        let id = Id::parse_str(item["id"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            store.task(id).unwrap().unwrap().section_id,
+            Some(section.id)
+        );
+    }
+
+    let inbox = store.add_task("Inbox parent").unwrap().id.to_string();
+    let item = run(&["add", "Review", "--parent", &inbox, "--json"]);
+    assert_eq!(item["parent_id"], inbox);
+    assert!(item["list_id"].is_null());
+    assert_eq!(item["kind"], "task");
+}
+
+#[test]
+fn update_parent_moves_the_subtree_and_clear_preserves_its_placement() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("tasks.db")).unwrap();
+    let work = store.create_list("Work").unwrap();
+    let section = store.add_list_section(Some(work.id), "Review").unwrap();
+    let parent = store.add_task("Destination").unwrap();
+    store.set_list(parent.id, Some(work.id)).unwrap();
+    store.set_section(parent.id, Some(section.id)).unwrap();
+    let sibling = store.add_subtask(parent.id, "Sibling").unwrap();
+    let original = store.add_task("Original parent").unwrap();
+    let branch = store.add_subtask(original.id, "Branch").unwrap();
+    let leaf = store.add_subtask(branch.id, "Leaf").unwrap();
+    let parent_id = parent.id.to_string();
+    let id = branch.id.to_string();
+    let run = |args: &[&str]| parse_json_stdout(&run_cli(dir.path(), args));
+
+    let moved = run(&[
+        "update",
+        &id,
+        "--parent",
+        &parent_id[..28],
+        "--title",
+        "Moved",
+        "--add-tag",
+        "ops",
+        "--json",
+    ]);
+    assert_eq!(moved["parent_id"], parent_id);
+    assert_eq!(moved["list_id"], work.id.to_string());
+    assert_eq!(moved["title"], "Moved");
+    assert_eq!(moved["tags"], serde_json::json!(["ops"]));
+    let before = store.subtasks_in_task_order(parent.id).unwrap();
+    assert!(before.iter().any(|task| task.id == sibling.id));
+    let unchanged = run(&[
+        "update", &id, "--parent", &parent_id, "--list", "Work", "--json",
+    ]);
+    assert_eq!(unchanged, moved);
+    assert_eq!(store.subtasks_in_task_order(parent.id).unwrap(), before);
+
+    let detached = run(&["update", &id, "--clear-parent", "--json"]);
+    assert_eq!(detached.get("parent_id"), Some(&Value::Null));
+    assert_eq!(detached["list_id"], work.id.to_string());
+    assert_eq!(run(&["update", &id, "--clear-parent", "--json"]), detached);
+    let branch = store.task(branch.id).unwrap().unwrap();
+    let leaf = store.task(leaf.id).unwrap().unwrap();
+    assert_eq!(branch.parent_id, None);
+    assert_eq!(leaf.parent_id, Some(branch.id));
+    for task in [branch, leaf] {
+        assert_eq!(task.list_id, Some(work.id));
+        assert_eq!(task.section_id, Some(section.id));
+    }
+}
+
+#[test]
+fn attaching_to_a_closed_parent_closes_open_tasks_in_the_subtree() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("tasks.db")).unwrap();
+    let run = |args: &[&str]| parse_json_stdout(&run_cli(dir.path(), args));
+    for status in ["completed", "wont_do"] {
+        let parent = store.add_task("Closed parent").unwrap();
+        let branch = store.add_task("Branch").unwrap();
+        let leaf = store.add_subtask(branch.id, "Leaf").unwrap();
+        let closed = store.add_subtask(branch.id, "Already closed").unwrap();
+        if status == "completed" {
+            store.set_completed(parent.id, true).unwrap();
+            store.set_wont_do(closed.id, true).unwrap();
+        } else {
+            store.set_wont_do(parent.id, true).unwrap();
+            store.set_completed(closed.id, true).unwrap();
+        }
+        let closed = store.task(closed.id).unwrap().unwrap();
+        let parent = store.task(parent.id).unwrap().unwrap();
+        let parent_id = parent.id.to_string();
+        let added = run(&["add", "Child", "--parent", &parent_id, "--json"]);
+        let moved = run(&[
+            "update",
+            &branch.id.to_string(),
+            "--parent",
+            &parent_id,
+            "--json",
+        ]);
+        for item in [&added, &moved] {
+            assert_eq!(item["parent_id"], parent_id);
+            assert_eq!(item["status"], status);
+        }
+        let added_id = Id::parse_str(added["id"].as_str().unwrap()).unwrap();
+        for id in [added_id, branch.id, leaf.id] {
+            let task = store.task(id).unwrap().unwrap();
+            assert_eq!(task.completed_at, parent.completed_at);
+            assert_eq!(task.wont_do_at, parent.wont_do_at);
+        }
+        let preserved = store.task(closed.id).unwrap().unwrap();
+        assert_eq!(preserved.completed_at, closed.completed_at);
+        assert_eq!(preserved.wont_do_at, closed.wont_do_at);
+    }
+}
+
+#[test]
+fn parent_prefix_errors_are_structured_and_leave_tasks_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("tasks.db")).unwrap();
+    let id = store.add_task("Target").unwrap().id.to_string();
+    let other = store.add_task("Other").unwrap().id.to_string();
+    let shared = &id[..6];
+    assert!(other.starts_with(shared));
+    let before = store.tasks().unwrap();
+
+    for (prefix, exit, code) in [
+        ("", 2, "usage"),
+        ("not-an-id", 2, "usage"),
+        ("ffffffff", 3, "not_found"),
+        (shared, 4, "ambiguous_id"),
+    ] {
+        for args in [
+            &["add", "New", "--parent", prefix, "--json"][..],
+            &[
+                "update", &id, "--parent", prefix, "--title", "Changed", "--json",
+            ],
+        ] {
+            let err = assert_json_error(dir.path(), args, exit, code);
+            if code == "ambiguous_id" {
+                let details = &err["error"]["details"];
+                assert_eq!(details["prefix"], shared);
+                assert_eq!(details["candidates"].as_array().unwrap().len(), 2);
+            }
+        }
+    }
+    assert_json_error(
+        dir.path(),
+        &[
+            "update",
+            &id,
+            "--clear-parent",
+            "--parent",
+            &other,
+            "--json",
+        ],
+        2,
+        "usage",
+    );
+    assert_eq!(store.tasks().unwrap(), before);
+}
+
+#[test]
+fn parent_prefix_prefers_live_tasks_and_reports_trash_only_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("tasks.db")).unwrap();
+    let live = store.add_task("Live").unwrap().id.to_string();
+    let trash = store.add_task("Removed").unwrap();
+    store.delete_task(trash.id).unwrap();
+    let trash = trash.id.to_string();
+    let shared = &live[..6];
+    assert!(trash.starts_with(shared));
+    let before = store.tasks().unwrap();
+    for prefix in [trash.as_str(), &trash[..28]] {
+        for command in ["add", "update"] {
+            let err = assert_json_error(
+                dir.path(),
+                &[command, &live, "--parent", prefix, "--json"],
+                5,
+                "conflict",
+            );
+            assert!(err["error"]["message"].as_str().unwrap().contains("Trash"));
+        }
+        assert_json_error(dir.path(), &["get", prefix, "--json"], 3, "not_found");
+        assert_json_error(
+            dir.path(),
+            &["update", prefix, "--clear-parent", "--json"],
+            3,
+            "not_found",
+        );
+    }
+    assert_eq!(store.tasks().unwrap(), before);
+    let child = parse_json_stdout(&run_cli(
+        dir.path(),
+        &["add", "Child", "--parent", shared, "--json"],
+    ));
+    assert_eq!(child["parent_id"], live);
+}
+
+#[test]
+fn invalid_parents_and_conflicting_lists_never_create_or_modify_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("tasks.db")).unwrap();
+    let work = store.create_list("Work").unwrap();
+    let archive = store.create_list("Archive").unwrap();
+    let archived = store.add_task("Archived parent").unwrap();
+    store.set_list(archived.id, Some(archive.id)).unwrap();
+    store.set_list_archived(archive.id, true).unwrap();
+    let archived = archived.id.to_string();
+    let note = store.add_task("Note").unwrap();
+    store.set_kind(note.id, Kind::Note).unwrap();
+    let note = note.id.to_string();
+    let parent = store.add_task("Work parent").unwrap();
+    store.set_list(parent.id, Some(work.id)).unwrap();
+    let parent = parent.id.to_string();
+    let id = store.add_task("Inbox target").unwrap().id.to_string();
+    let before = store.tasks().unwrap();
+    let position = store.sync_position().unwrap();
+
+    for (flags, problem) in [
+        (&["--parent", note.as_str()][..], "note"),
+        (&["--parent", &archived], "archived"),
+        (&["--parent", &parent, "--kind", "note"], "note"),
+        (&["--parent", &parent, "--list", "inbox"], "--list"),
+        (&["--parent", &id, "--list", "Work"], "--list"),
+    ] {
+        for mut args in [
+            vec!["add", "Rejected", "--tag", "new", "--json"],
+            vec![
+                "update",
+                &id,
+                "--title",
+                "Changed",
+                "--add-tag",
+                "new",
+                "--json",
+            ],
+        ] {
+            args.extend_from_slice(flags);
+            let err = assert_json_error(dir.path(), &args, 5, "conflict");
+            let message = err["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains(problem),
+                "args={args:?}, message={message}"
+            );
+        }
+    }
+    for target in [&note, &archived] {
+        assert_json_error(
+            dir.path(),
+            &["update", target, "--parent", &parent, "--json"],
+            5,
+            "conflict",
+        );
+    }
+    assert_json_error(
+        dir.path(),
+        &["update", &archived, "--clear-parent", "--json"],
+        5,
+        "conflict",
+    );
+    assert_eq!(store.tasks().unwrap(), before);
+    assert_eq!(store.sync_position().unwrap(), position);
+}
+
+#[test]
+fn note_list_defaults_conflict_with_parent_and_clearing_a_note_is_a_noop() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("tasks.db")).unwrap();
+    let journal = store
+        .add_list(&ListDraft {
+            name: "Journal".into(),
+            kind: Kind::Note,
+            ..Default::default()
+        })
+        .unwrap();
+    let parent = store.add_task("Task in a note list").unwrap();
+    store.set_list(parent.id, Some(journal.id)).unwrap();
+    let parent = parent.id.to_string();
+    assert_json_error(
+        dir.path(),
+        &["add", "Implicit note", "--parent", &parent, "--json"],
+        5,
+        "conflict",
+    );
+    assert_eq!(store.tasks().unwrap().len(), 1);
+    let run = |args: &[&str]| parse_json_stdout(&run_cli(dir.path(), args));
+    let child = run(&[
+        "add", "Child", "--parent", &parent, "--kind", "task", "--json",
+    ]);
+    assert_eq!(child["parent_id"], parent);
+    let id = child["id"].as_str().unwrap();
+    let note = run(&["update", id, "--clear-parent", "--kind", "note", "--json"]);
+    assert_eq!(note["kind"], "note");
+    assert_eq!(note.get("parent_id"), Some(&Value::Null));
+    assert_eq!(run(&["update", id, "--clear-parent", "--json"]), note);
+    let err = assert_json_error(
+        dir.path(),
+        &["add", "Invalid", "--parent", id, "--json"],
+        5,
+        "conflict",
+    );
+    assert!(err["error"]["message"].as_str().unwrap().contains("parent"));
+}
+
+#[test]
+fn update_parent_rejects_self_and_descendants_without_applying_other_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("tasks.db")).unwrap();
+    let root = store.add_task("Root").unwrap();
+    let child = store.add_subtask(root.id, "Branch").unwrap();
+    let leaf = store.add_subtask(child.id, "Leaf").unwrap();
+    let root = root.id.to_string();
+    let before = store.tasks().unwrap();
+    for (id, problem) in [(&root, "own parent"), (&leaf.id.to_string(), "descendant")] {
+        let err = assert_json_error(
+            dir.path(),
+            &[
+                "update", &root, "--title", "Changed", "--parent", id, "--json",
+            ],
+            5,
+            "conflict",
+        );
+        assert!(err["error"]["message"].as_str().unwrap().contains(problem));
+    }
+    assert_eq!(store.tasks().unwrap(), before);
 }
 
 #[test]

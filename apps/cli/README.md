@@ -46,17 +46,25 @@ Read-only commands (`list`, `today`, `inbox`, `search`, `get`) never create `tas
 
 | Command | What it does |
 | --- | --- |
-| `add <text...>` | Create a task or note. Supports quick-add syntax and flags for list, priority, due date, tags, notes, kind, and literal text. |
+| `add <text...>` | Create a task or note. Use `--parent <id-or-prefix>` to create a subtask. Supports quick-add syntax and flags for list, priority, due date, tags, notes, kind, and literal text. |
 | `get <id-or-prefix>` | Show one task or note in full, including its `notes` body. Alias: `show`. |
 | `list` | List tasks and notes. Defaults to open tasks across visible lists. Alias: `ls`. |
 | `today` | List tasks due today or overdue. |
 | `inbox` | List tasks in Inbox. |
 | `search <query...>` | Search tasks and notes by title, notes, location, or tags. Alias: `find`. |
-| `update <id-or-prefix>` | Change only the given fields of a task or note. Alias: `edit`. |
+| `update <id-or-prefix>` | Change selected fields. Use `--parent <id-or-prefix>` to move a task under another task or `--clear-parent` to make it top-level. Alias: `edit`. |
 | `delete <id-or-prefix>` | Move a task or note to the Trash. Aliases: `rm`, `trash`. |
 | `done <id-or-prefix>` | Mark a task completed and advance repeating tasks. Alias: `complete`. |
 
 Global options: `--json`, `--data-dir <PATH>`, `-V`/`--version`, `-h`/`--help`. Run `fern-cli help <command>` for the flags of one command.
+
+## Subtasks
+
+`--parent` accepts a full UUID or a unique prefix, with or without dashes. It searches non-trashed items using the same rules as `get` and `update`. Only `--parent` also checks the Trash when nothing matches. A unique match there returns `conflict`.
+
+The task and its subtasks move to the parent's list and section, overriding quick-add and default lists. An explicit `--list` must match the parent's list. If the parent is completed or marked `wont_do`, open tasks in the attached subtree inherit that status and timestamp.
+
+`--clear-parent` keeps the task in its current list and section unless you also move it with `--list`. Clearing a top-level task or note and setting the current parent leave it unchanged. Use only one parent flag per update. Parent changes and other edits succeed or fail together.
 
 ## Notes
 
@@ -140,6 +148,7 @@ Item fields (`TaskSummary`):
 | Field | Type | Notes |
 | --- | --- | --- |
 | `id` | string | Full UUID. |
+| `parent_id` | string or null | Parent task UUID, or null for a top-level item. |
 | `title` | string | Item title. |
 | `kind` | string | `"task"` or `"note"`. |
 | `notes` | string | Plain text or Markdown body. |
@@ -176,6 +185,6 @@ Error JSON example:
 | 2 | `usage` | Invalid commands, flags, or values, or an unreadable `--notes-file`. |
 | 3 | `not_found` | No item or list matches. |
 | 4 | `ambiguous_id` | The id prefix matches several items. |
-| 5 | `conflict` | Read-only item in an archived list, a note passed to `done`, a nested task converted to a note, or adding/moving an item to an archived list. |
+| 5 | `conflict` | Item, destination or parent in an archived list, a note passed to `done`, a nested task converted to a note, a note as parent or child, a trashed parent, self-parenting, a cycle, or a `--list` that differs from the parent's list. |
 
 Flag values that start with `-` are rejected when passed as a separate argument (`--notes --json` is a usage error); pass them with `=` instead (`--notes=--json`). Boolean flags do not take values, so `--clear-tags=false` is a usage error rather than a silent no-op.

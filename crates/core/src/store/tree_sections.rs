@@ -8,6 +8,36 @@ use crate::model::{Id, Kind, Priority, ScheduleBucket, Task};
 
 use super::{SortTable, Store, now_ms, parse_uuid, task_from_row};
 
+/// Placement failures a caller can distinguish from a storage error.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TaskParentError {
+    NotFound,
+    Trashed,
+    Archived,
+    NoteParent,
+    NoteChild,
+    SelfParent,
+    Cycle,
+    ListMismatch,
+}
+
+impl std::fmt::Display for TaskParentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotFound => "parent task not found",
+            Self::Trashed => "a task in the Trash cannot be a parent",
+            Self::Archived => "a task in an archived list cannot be a parent",
+            Self::NoteParent => "a note cannot be a parent",
+            Self::NoteChild => "a note cannot be a subtask",
+            Self::SelfParent => "a task cannot be its own parent",
+            Self::Cycle => "a task cannot be nested under its own descendant",
+            Self::ListMismatch => "the selected list differs from the parent's list",
+        })
+    }
+}
+
+impl std::error::Error for TaskParentError {}
+
 const SELECT_SUBTASKS_SQL: &str = concat!(
     "SELECT ",
     task_columns!(),
@@ -368,8 +398,11 @@ impl Store {
     /// descendants to the parent's list and section and inheriting closed state if closed.
     pub fn link_parent(&self, id: Id, parent: Id) -> Result<()> {
         self.in_tx(|| {
-            let parent_task = self.task(parent)?.context("parent task not found")?;
+            let parent_task = self.task(parent)?.ok_or(TaskParentError::NotFound)?;
             let subtree: Vec<Id> = std::iter::once(id).chain(self.descendants(id)?).collect();
+            // The subtree spans all levels, including paths beyond the ancestor query's guard.
+            anyhow::ensure!(id != parent, TaskParentError::SelfParent);
+            anyhow::ensure!(!subtree.contains(&parent), TaskParentError::Cycle);
             self.set_parent(id, Some(parent))?;
             let list = parent_task.list_id.map(|l| l.to_string());
             let section = parent_task.section_id.map(|s| s.to_string());
@@ -406,13 +439,14 @@ impl Store {
         self.in_tx(|| {
             if let Some(parent) = parent {
                 let task = self.task(id)?.context("task not found")?;
-                let parent_task = self.task(parent)?.context("parent task not found")?;
-                anyhow::ensure!(!parent_task.is_deleted(), "trashed tasks cannot be parents");
-                anyhow::ensure!(task.kind != Kind::Note && parent_task.kind != Kind::Note, "notes cannot be nested");
-                let ancestors = self.ancestors(parent)?;
+                let parent_task = self.task(parent)?.ok_or(TaskParentError::NotFound)?;
+                anyhow::ensure!(!parent_task.is_deleted(), TaskParentError::Trashed);
+                anyhow::ensure!(parent_task.kind != Kind::Note, TaskParentError::NoteParent);
+                anyhow::ensure!(task.kind != Kind::Note, TaskParentError::NoteChild);
+                anyhow::ensure!(parent != id, TaskParentError::SelfParent);
                 anyhow::ensure!(
-                    parent != id && !ancestors.contains(&id),
-                    "a task cannot be nested inside itself"
+                    !self.ancestors(parent)?.contains(&id),
+                    TaskParentError::Cycle
                 );
                 self.update(id, "parent_id", Some(parent.to_string()))?;
                 return Ok(());

@@ -1,5 +1,7 @@
 use std::fmt;
 
+use fern_core::store::TaskParentError;
+
 #[derive(Debug)]
 pub enum CliError {
     Usage { message: String, usage: Option<&'static str> },
@@ -80,9 +82,30 @@ impl fmt::Display for CliError {
 
 impl std::error::Error for CliError {}
 
+impl From<TaskParentError> for CliError {
+    fn from(err: TaskParentError) -> Self {
+        match err {
+            TaskParentError::NotFound => Self::NotFound {
+                message: err.to_string(),
+            },
+            TaskParentError::ListMismatch => Self::Conflict {
+                message: "--list must match the parent task's list".into(),
+            },
+            _ => Self::Conflict {
+                message: err.to_string(),
+            },
+        }
+    }
+}
+
 impl From<anyhow::Error> for CliError {
     fn from(err: anyhow::Error) -> Self {
-        Self::Internal { message: format!("{err:#}") }
+        match err.downcast::<TaskParentError>() {
+            Ok(parent) => parent.into(),
+            Err(err) => Self::Internal {
+                message: format!("{err:#}"),
+            },
+        }
     }
 }
 
@@ -119,6 +142,21 @@ mod tests {
             assert_eq!(err.code(), code);
             assert_eq!(err.exit_code(), exit_code);
         }
+    }
+
+    #[test]
+    fn parent_errors_keep_their_codes_through_store_context() {
+        for (cause, code) in [
+            (TaskParentError::NotFound, "not_found"),
+            (TaskParentError::Trashed, "conflict"),
+            (TaskParentError::Archived, "conflict"),
+            (TaskParentError::Cycle, "conflict"),
+        ] {
+            let err = anyhow::Error::new(cause).context("linking parent");
+            assert_eq!(CliError::from(err).code(), code);
+        }
+        let err = anyhow::anyhow!("database busy").context("linking parent");
+        assert_eq!(CliError::from(err).code(), "internal");
     }
 
     #[test]

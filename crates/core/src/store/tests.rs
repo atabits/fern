@@ -1530,6 +1530,22 @@ fn subtasks_cascade_and_no_cycles() -> Result<()> {
 }
 
 #[test]
+fn link_parent_rejects_a_cycle_beyond_the_ancestor_query_limit() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let root = store.add_task("Root")?;
+    let mut leaf = root.id;
+    for _ in 0..1025 {
+        leaf = store.add_subtask(leaf, "Child")?.id;
+    }
+    let position = store.sync_position()?;
+    let err = store.link_parent(root.id, leaf).unwrap_err();
+    assert_eq!(err.downcast_ref(), Some(&TaskParentError::Cycle));
+    assert_eq!(store.task(root.id)?.unwrap().parent_id, None);
+    assert_eq!(store.sync_position()?, position);
+    Ok(())
+}
+
+#[test]
 fn list_and_folder_drag_reordering_and_grouping() -> Result<()> {
     let store = Store::open_in_memory()?;
     let a = store.create_list("A")?;
@@ -3819,6 +3835,69 @@ fn update_task_rolls_back_on_failure() -> Result<()> {
     assert_eq!(reloaded.list_id, None);
     assert_eq!(reloaded.kind, Kind::Task);
     assert_eq!(reloaded.title, "Parent");
+    Ok(())
+}
+
+#[test]
+fn task_parent_patch_rolls_back_the_whole_subtree_on_a_later_error() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let work = store.create_list("Work")?;
+    let section = store.add_list_section(Some(work.id), "Review")?;
+    let parent = store.add_task("Closed")?;
+    store.set_list(parent.id, Some(work.id))?;
+    store.set_section(parent.id, Some(section.id))?;
+    store.set_completed(parent.id, true)?;
+    let original = store.add_task("Original")?;
+    let branch = store.add_subtask(original.id, "Branch")?;
+    store.add_subtask(branch.id, "Leaf")?;
+    let before = store.tasks()?;
+    let position = store.sync_position()?;
+
+    // Conversion fails after moving or detaching the branch because it still has a child.
+    for parent_id in [Some(parent.id), None] {
+        let patch = TaskPatch {
+            parent_id: Some(parent_id),
+            kind: Some(Kind::Note),
+            ..Default::default()
+        };
+        let err = store.update_task(branch.id, &patch).unwrap_err();
+        assert!(err.to_string().contains("nested tasks"));
+        assert_eq!(store.tasks()?, before);
+        assert_eq!(store.sync_position()?, position);
+    }
+    Ok(())
+}
+
+#[test]
+fn task_parent_patch_checks_placement_and_skips_unchanged_links() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let work = store.create_list("Work")?;
+    let parent = store.add_task("Parent")?;
+    store.set_list(parent.id, Some(work.id))?;
+    let task = store.add_task("Task")?;
+    let mut patch = TaskPatch {
+        parent_id: Some(Some(parent.id)),
+        ..Default::default()
+    };
+    assert!(!patch.is_empty());
+    store.set_list_archived(work.id, true)?;
+    assert!(store.update_task(task.id, &patch).is_err());
+    store.set_list_archived(work.id, false)?;
+    patch.list_id = Some(None);
+    assert!(store.update_task(task.id, &patch).is_err());
+    assert_eq!(store.task(task.id)?.unwrap().parent_id, None);
+
+    patch.list_id = None;
+    for parent_id in [Some(parent.id), None] {
+        patch.parent_id = Some(parent_id);
+        assert!(!patch.is_empty());
+        let updated = store.update_task(task.id, &patch)?.unwrap();
+        assert_eq!(updated.parent_id, parent_id);
+        assert_eq!(updated.list_id, Some(work.id));
+        let position = store.sync_position()?;
+        assert_eq!(store.update_task(task.id, &patch)?, Some(updated));
+        assert_eq!(store.sync_position()?, position);
+    }
     Ok(())
 }
 

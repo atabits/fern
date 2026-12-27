@@ -46,6 +46,7 @@ pub use backups::{BackupEntry, TableCounts, is_safe_attachment_name, list_backup
 pub use migrations::{SCHEMA_VERSION, apply_migrations_up_to};
 #[cfg(test)]
 pub(crate) use migrations::{init_legacy_db_before_filter_rules, version_before_migration};
+pub use tree_sections::TaskParentError;
 
 use migrations::retry_sqlite_busy;
 

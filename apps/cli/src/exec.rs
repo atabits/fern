@@ -6,9 +6,10 @@ use anyhow::{Context as _, Result};
 use chrono::{Local, NaiveDate};
 use fern_core::list_tree::ListTree;
 use fern_core::quick_add::{Recognition, list_match_candidates, parse_quick_add_with_horizons, resolve_list_id};
+use fern_core::store::TaskParentError;
 use fern_core::{Id, Kind, List, Store, Task, TaskDraft, TaskPatch, View};
 
-use crate::args::{CliArgs, Command, NotesInput};
+use crate::args::{CliArgs, Command, NotesInput, validate_task_prefix};
 use crate::dto::{DeleteResult, DoneResult, JSON_SCHEMA_VERSION, TaskSummary, VersionInfo};
 use crate::error::{CliError, IdCandidate};
 use crate::ipc;
@@ -214,32 +215,24 @@ fn parse_due_flag(
 
 /// Resolves a task by exact UUID or unambiguous UUID prefix (with or without dashes).
 pub fn resolve_task_by_prefix<'a>(tasks: &'a [Task], raw_prefix: &str) -> Result<&'a Task, CliError> {
-    let trimmed = raw_prefix.trim();
-    if trimmed.is_empty() {
-        return Err(usage_error("task id or prefix cannot be empty"));
-    }
-    if !trimmed.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
-        return Err(usage_error(format!("invalid task id or prefix {trimmed:?}")));
-    }
-    let normalized = trimmed.to_ascii_lowercase();
-    let compact: String = normalized.chars().filter(|&c| c != '-').collect();
-    if compact.is_empty() {
-        return Err(usage_error(format!("invalid task id or prefix {trimmed:?}")));
-    }
+    resolve_task_in(tasks.iter().filter(|task| !task.is_deleted()), raw_prefix)
+}
 
+fn resolve_task_in<'a>(
+    mut tasks: impl Iterator<Item = &'a Task>,
+    raw_prefix: &str,
+) -> Result<&'a Task, CliError> {
+    let trimmed = validate_task_prefix(raw_prefix)?;
+    let normalized = trimmed.to_ascii_lowercase();
     if let Ok(exact_id) = Id::parse_str(&normalized) {
         return tasks
-            .iter()
-            .find(|t| !t.is_deleted() && t.id == exact_id)
+            .find(|t| t.id == exact_id)
             .ok_or_else(|| not_found_error(format!("no task matching {trimmed:?}")));
     }
 
+    let compact = normalized.replace('-', "");
     let matches: Vec<&Task> = tasks
-        .iter()
         .filter(|t| {
-            if t.is_deleted() {
-                return false;
-            }
             let hyphenated = t.id.to_string();
             let simple = t.id.simple().to_string();
             hyphenated.starts_with(&normalized) || simple.starts_with(&compact)
@@ -260,6 +253,20 @@ pub fn resolve_task_by_prefix<'a>(tasks: &'a [Task], raw_prefix: &str) -> Result
                 })
                 .collect(),
         }),
+    }
+}
+
+fn resolve_parent<'a>(tasks: &'a [Task], prefix: &str) -> Result<&'a Task, CliError> {
+    // Displayed prefixes are unique among live tasks. Only consult Trash when none match.
+    match resolve_task_by_prefix(tasks, prefix) {
+        Ok(parent) if parent.kind == Kind::Note => Err(TaskParentError::NoteParent.into()),
+        Err(CliError::NotFound { .. }) => {
+            let trashed = resolve_task_in(tasks.iter().filter(|task| task.is_deleted()), prefix)?;
+            Err(CliError::Conflict {
+                message: format!("parent task {} is in the Trash", trashed.id),
+            })
+        }
+        result => result,
     }
 }
 
@@ -361,8 +368,19 @@ pub fn execute(command: Command, ctx: &ExecContext) -> Result<Output, CliError> 
             if draft.title.trim().is_empty() {
                 return Err(usage_error("task title cannot be empty"));
             }
-            if let Some(raw_list) = opts.list.as_deref() {
-                draft.list_id = resolve_list_target(raw_list, &lists)?;
+            let explicit_list = opts
+                .list
+                .as_deref()
+                .map(|raw| resolve_list_target(raw, &lists))
+                .transpose()?;
+            let mut parent_id = None;
+            if let Some(prefix) = opts.parent.as_deref() {
+                let tasks = store.tasks()?;
+                let parent = resolve_parent(&tasks, prefix)?;
+                draft.list_id = parent.list_id;
+                parent_id = Some(parent.id);
+            } else if let Some(list) = explicit_list {
+                draft.list_id = list;
             } else if draft.list_id.is_none() {
                 let archived = ListTree::build(&lists).effectively_archived_ids();
                 if let Some(default_id) = preferences.default_list
@@ -391,7 +409,11 @@ pub fn execute(command: Command, ctx: &ExecContext) -> Result<Output, CliError> 
                     .map(|_| Kind::Note)
                     .unwrap_or(Kind::Task),
             };
-            if let Some(list_id) = draft.list_id
+            if parent_id.is_some() && draft.kind == Kind::Note {
+                return Err(TaskParentError::NoteChild.into());
+            }
+            if parent_id.is_none()
+                && let Some(list_id) = draft.list_id
                 && store.is_list_archived(list_id)?
             {
                 let name = lists
@@ -413,7 +435,17 @@ pub fn execute(command: Command, ctx: &ExecContext) -> Result<Output, CliError> 
             }
 
             draft.anchor_undated_repeat(today);
-            let created = store.create_task(draft, !preferences.task_defaults.add_to_bottom)?;
+            let top = !preferences.task_defaults.add_to_bottom;
+            let created = match parent_id {
+                Some(parent) => {
+                    let list = explicit_list.unwrap_or(draft.list_id);
+                    store.create_task_with_setup(draft, top, |store, id| {
+                        store.check_parent_placement(parent, Some(list))?;
+                        store.link_parent(id, parent)
+                    })?
+                }
+                None => store.create_task(draft, top)?,
+            };
             if notify_desktop {
                 let _ = ipc::notify_desktop_reload(data_dir);
             }
@@ -613,6 +645,7 @@ pub fn execute(command: Command, ctx: &ExecContext) -> Result<Output, CliError> 
                 title: opts.title.map(|title| title.trim().to_owned()),
                 notes: notes_body,
                 list_id: None,
+                parent_id: opts.clear_parent.then_some(None),
                 kind: None,
                 priority: opts.priority,
                 due: None,
@@ -636,6 +669,13 @@ pub fn execute(command: Command, ctx: &ExecContext) -> Result<Output, CliError> 
                 }
                 patch.list_id = Some(list_id);
             }
+            if let Some(prefix) = opts.parent.as_deref() {
+                let parent = resolve_parent(&tasks, prefix)?;
+                if target.kind == Kind::Note || opts.kind == Some(Kind::Note) {
+                    return Err(TaskParentError::NoteChild.into());
+                }
+                patch.parent_id = Some(Some(parent.id));
+            }
             if opts.clear_due {
                 patch.due = Some(None);
             } else if let Some(raw_due) = opts.due.as_deref() {
@@ -646,7 +686,7 @@ pub fn execute(command: Command, ctx: &ExecContext) -> Result<Output, CliError> 
                     let has_child = tasks.iter().any(|task| {
                         task.parent_id == Some(target.id) && !task.is_deleted()
                     });
-                    if target.parent_id.is_some() || has_child {
+                    if (target.parent_id.is_some() && !opts.clear_parent) || has_child {
                         return Err(CliError::Conflict {
                             message: "nested tasks cannot be converted to notes".into(),
                         });
@@ -701,6 +741,7 @@ mod tests {
             Command::Add(AddOptions {
                 text: "Remember this".to_owned(),
                 list: None,
+                parent: None,
                 priority: None,
                 due: None,
                 tags: Vec::new(),

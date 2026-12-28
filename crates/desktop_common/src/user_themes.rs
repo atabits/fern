@@ -284,7 +284,7 @@ fn dir_fingerprint(dir: &Path) -> Vec<(OsString, u64, Option<SystemTime>)> {
     items
 }
 
-pub fn watch(store: Rc<Store>, window: AnyWindowHandle, cx: &mut App) {
+pub fn watch(store: Rc<Store>, cx: &mut App) {
     let Ok(dir) = themes_dir() else { return };
     cx.spawn(async move |cx| {
         let bg = cx.background_executor().clone();
@@ -293,26 +293,9 @@ pub fn watch(store: Rc<Store>, window: AnyWindowHandle, cx: &mut App) {
 
         loop {
             bg.timer(POLL_INTERVAL).await;
-            // Exit immediately once all windows are closed, and pause FS polling while
-            // the app is minimized / hidden in the tray / unfocused.
-            enum WatchState {
-                Stop,
-                Idle,
-                Active,
-            }
-            let state = cx.update(|cx| {
-                if cx.windows().is_empty() {
-                    WatchState::Stop
-                } else if cx.active_window().is_none() {
-                    WatchState::Idle
-                } else {
-                    WatchState::Active
-                }
-            });
-            match state {
-                WatchState::Stop => break,
-                WatchState::Idle => continue,
-                WatchState::Active => {}
+            // There may be no windows while the app is in the tray or Dock.
+            if cx.update(|cx| cx.active_window().is_none()) {
+                continue;
             }
 
             let poll_dir = dir.clone();
@@ -339,16 +322,13 @@ pub fn watch(store: Rc<Store>, window: AnyWindowHandle, cx: &mut App) {
                 .spawn(async move { load_user_and_plugin_themes(&load_dir, collector) })
                 .await;
 
-            let alive = cx.update(|cx| {
-                if cx.windows().is_empty() {
-                    return false;
+            cx.update(|cx| {
+                if let Some(window) = cx.active_window().or_else(|| cx.windows().into_iter().next()) {
+                    apply_loaded(&store, window, themes, errors, cx);
+                } else {
+                    theme::reload_user_themes(themes, errors, cx);
                 }
-                apply_loaded(&store, window, themes, errors, cx);
-                true
             });
-            if !alive {
-                break;
-            }
         }
     })
     .detach();

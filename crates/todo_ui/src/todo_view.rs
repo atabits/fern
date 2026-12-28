@@ -49,6 +49,9 @@ const KANBAN_GUTTER: f32 = 16.;
 
 impl gpui::EventEmitter<StartFocus> for TodoView {}
 
+pub struct OpenInNewWindow(pub View);
+impl gpui::EventEmitter<OpenInNewWindow> for TodoView {}
+
 /// Emitted when the user opens a habit from Today / Next 7 Days.
 pub struct OpenHabit(pub Id);
 
@@ -80,6 +83,7 @@ mod menus;
 mod panel_dnd;
 mod panel_dnd_moves;
 mod project_tabs;
+pub use project_tabs::TaskDraftSnapshot;
 mod quick_add;
 mod quick_add_popovers;
 mod reload;
@@ -234,6 +238,7 @@ pub struct TodoView {
     tags: Vec<Tag>,
     show_lists: bool,
     lists_width: f32,
+    local_layout: Option<layout_settings::WindowLayout>,
     detail_width: f32,
     narrow_viewport: bool,
     zoom_needs_popup: bool,
@@ -282,7 +287,7 @@ pub struct TodoView {
     suggestions_open: Option<bool>,
     cached_suggestions: fern_core::suggest::Suggestions,
     section_rename: Option<(Id, Entity<TextInput>)>,
-    title_edit: Option<(Id, Entity<TextInput>, gpui::Subscription)>,
+    title_edit: Option<(Box<Task>, Entity<TextInput>, gpui::Subscription)>,
     undo: Option<(crate::undo::UndoAction, String, gpui::Task<()>)>,
     redo: Option<(crate::undo::UndoAction, String)>,
     filters: Vec<(fern_core::SmartFilter, usize)>,
@@ -319,17 +324,27 @@ pub struct TodoView {
 
 impl TodoView {
     pub fn new(store: Rc<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_active(store, window, true, cx)
+        Self::for_workspace(store, window, true, cx)
     }
 
     pub fn new_inactive(store: Rc<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_active(store, window, false, cx)
+        Self::new_with_active(store, window, false, true, cx)
+    }
+
+    pub fn for_workspace(
+        store: Rc<Store>,
+        window: &mut Window,
+        restore_session: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_active(store, window, true, restore_session, cx)
     }
 
     fn new_with_active(
         store: Rc<Store>,
         window: &mut Window,
         initial_active: bool,
+        restore_session: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let strings = i18n::t(cx);
@@ -409,12 +424,12 @@ impl TodoView {
         let detail = cx.new(|cx| TaskDetail::new(store.clone(), window, cx));
         cx.subscribe(&detail, |this, _, _: &TaskUpdated, cx| this.reload(cx)).detach();
         cx.subscribe(&detail, |this, _, edit: &TaskTextEdited, cx| {
-            this.apply_task_text_edit(edit, false, cx);
+            this.apply_task_text_edit(edit, cx);
         })
         .detach();
         cx.subscribe(&detail, |this, _, _: &crate::task_detail::TaskTextFlushed, cx| {
             if this.sort_by == SortBy::Title || matches!(this.view, View::Search(_) | View::Filter(_)) {
-                this.reload(cx);
+                this.reload_inner(false, false, cx);
             }
         })
         .detach();
@@ -436,12 +451,12 @@ impl TodoView {
         });
         cx.subscribe(&card_detail, |this, _, _: &TaskUpdated, cx| this.card_updated(cx)).detach();
         cx.subscribe(&card_detail, |this, _, edit: &TaskTextEdited, cx| {
-            this.apply_task_text_edit(edit, true, cx);
+            this.apply_task_text_edit(edit, cx);
         })
         .detach();
         cx.subscribe(&card_detail, |this, _, _: &crate::task_detail::TaskTextFlushed, cx| {
             if this.sort_by == SortBy::Title || matches!(this.view, View::Search(_) | View::Filter(_)) {
-                this.reload(cx);
+                this.reload_inner(false, false, cx);
             }
         })
         .detach();
@@ -462,10 +477,11 @@ impl TodoView {
         let detail_width = width("detail_width", DETAIL_WIDTH).max(DETAIL_MIN_WIDTH);
         let narrow_viewport = window.viewport_size().width < px(NARROW_WINDOW);
         let window_handle = window.window_handle();
-        let projects = Self::new_project_nav(&store, window, cx);
+        let projects = Self::new_project_nav(&store, window, restore_session, cx);
         let mut this = Self {
             window_handle,
             projects,
+            local_layout: (!restore_session).then(|| Self::initial_layout(&store)),
             store,
             view: View::Inbox,
             tasks: Vec::new(),
@@ -673,7 +689,7 @@ impl TodoView {
             lists_panel::MiniAction::Toggle => {
                 self.mini_expanded = !self.mini_expanded;
                 let value = if self.mini_expanded { "1" } else { "0" };
-                let result = self.store.set_setting("mini_expanded", value);
+                let result = self.set_layout_setting("mini_expanded", value);
                 self.check(result);
             }
             lists_panel::MiniAction::Shift(delta) => self.mini_month = crate::calendar::add_months(self.mini_month, delta),
@@ -824,18 +840,8 @@ impl TodoView {
             .copied()
     }
 
-    fn apply_task_text_edit(&mut self, edit: &TaskTextEdited, is_card: bool, cx: &mut Context<Self>) {
-        if matches!(self.view, View::Search(_) | View::Filter(_))
-            || self.sort_settings().0 == SortBy::Title
-            || self.refresh.is_dirty()
-        {
-            if is_card {
-                self.card_updated(cx);
-            } else {
-                self.reload(cx);
-            }
-            return;
-        }
+    fn apply_task_text_edit(&mut self, edit: &TaskTextEdited, cx: &mut Context<Self>) {
+        // Preview only in this window. The editor publishes after commit.
         let patch = |task: &mut Task| match &edit.field {
             TaskTextField::Title(title) => task.title = title.clone(),
             TaskTextField::Notes(notes) => task.notes = notes.clone(),

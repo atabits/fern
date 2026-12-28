@@ -363,7 +363,7 @@ impl TodoView {
         self.new_section = None;
         self.new_section_index = None;
         self.section_rename = None;
-        self.title_edit = None;
+        self.finish_title_edit(true, cx);
         self.active_inline_project = None;
         self.kanban.pan = None;
         self.clear_kanban_quick_adds();

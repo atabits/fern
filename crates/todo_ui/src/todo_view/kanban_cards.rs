@@ -141,7 +141,7 @@ impl TodoView {
         let title_input = self
             .title_edit
             .as_ref()
-            .filter(|(editing, _, _)| *editing == id)
+            .filter(|(editing, _, _)| editing.id == id)
             .map(|(_, input, _)| input.clone());
         let read_only = self.is_task_read_only(task);
         let draggable = self.view != View::Trash && !read_only && title_input.is_none();
@@ -510,7 +510,7 @@ impl TodoView {
             .when(drop_indicator.as_ref().is_some_and(|p| p.new_parent == Some(id)), |el| el.bg(accent.opacity(0.12)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if cx.has_active_drag()
-                    || this.title_edit.as_ref().is_some_and(|(editing, _, _)| *editing == id)
+                    || this.title_edit.as_ref().is_some_and(|(editing, _, _)| editing.id == id)
                 {
                     return;
                 }

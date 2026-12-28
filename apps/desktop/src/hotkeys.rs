@@ -12,9 +12,9 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use fern_core::Store;
 use futures::StreamExt as _;
-use gpui::{App, Global, Keystroke, WindowHandle};
+use gpui::{App, Global, Keystroke};
 
-use crate::app_view::AppView;
+use crate::window_router::WindowRouter;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -329,6 +329,7 @@ struct GlobalHotkeys {
     store: Rc<Store>,
     shared: Arc<Mutex<Shared>>,
     stopped_cv: Arc<Condvar>,
+    _listener: gpui::Task<()>,
 }
 
 impl Global for GlobalHotkeys {}
@@ -381,20 +382,21 @@ pub fn reset_defaults(cx: &mut App) {
 
 /// Unregisters all global hotkeys synchronously (up to a short timeout) before spawning a
 /// replacement instance on update or quitting so another instance does not hit `taken = true`.
-pub fn shutdown(cx: &App) {
-    let Some(global) = cx.try_global::<GlobalHotkeys>() else { return };
+pub fn shutdown(cx: &mut App) -> Option<Rc<Store>> {
+    if !cx.has_global::<GlobalHotkeys>() { return None; }
+    let global = cx.remove_global::<GlobalHotkeys>();
     platform::shutdown(&global.shared, &global.stopped_cv);
+    Some(global.store)
 }
 
-/// Registers the shortcuts for the main window.
-pub fn init(window: WindowHandle<AppView>, store: Rc<Store>, cx: &mut App) {
-    let tx = install_listener(window, store, cx);
+/// Register one listener for the lifetime of the profile.
+pub fn init(store: Rc<Store>, cx: &mut App) {
+    let tx = install_listener(store, cx);
     let global = cx.global::<GlobalHotkeys>();
     platform::start(global.shared.clone(), global.stopped_cv.clone(), tx);
 }
 
 fn install_listener(
-    window: WindowHandle<AppView>,
     store: Rc<Store>,
     cx: &mut App,
 ) -> futures::channel::mpsc::UnboundedSender<Event> {
@@ -408,65 +410,34 @@ fn install_listener(
     });
     let shared = Arc::new(Mutex::new(Shared { bindings, ..Default::default() }));
     let stopped_cv = Arc::new(Condvar::new());
-    cx.set_global(GlobalHotkeys { store, shared, stopped_cv });
     // Debug builds: `FERN_DEV_STATE=quick-add-window` opens Quick Add, as its shortcut would.
     if desktop_common::dev_state_value().is_some_and(|state| state.contains("quick-add-window")) {
-        cx.defer(move |cx| crate::quick_add_window::open(window, cx));
+        cx.defer(crate::quick_add_window::open);
     }
 
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
-    cx.spawn(async move |cx| {
+    let listener = cx.spawn(async move |cx| {
         while let Some(event) = rx.next().await {
-            let handled = match event {
-                Event::Pressed(Hotkey::QuickAdd) => {
-                    cx.update(|cx| crate::quick_add_window::open(window, cx));
-                    Ok(())
-                }
-                Event::Pressed(Hotkey::ShowHide) => window
-                    .update(cx, |_, window, _| {
-                        if window.is_window_active() {
-                            if !crate::tray::hide_to_tray_if_enabled() {
-                                window.minimize_window();
-                            }
-                        } else {
-                            crate::tray::restore_main_window();
-                            window.activate_window();
-                        }
-                    })
-                    .map_err(|_| ()),
-                Event::Pressed(Hotkey::FocusMini) => window
-                    .update(cx, |view, _, cx| view.toggle_focus_mini(cx))
-                    .map_err(|_| ()),
+            cx.update(|cx| match event {
+                Event::Pressed(Hotkey::QuickAdd) => crate::quick_add_window::open(cx),
+                Event::Pressed(Hotkey::ShowHide) => WindowRouter::toggle(cx),
+                Event::Pressed(Hotkey::FocusMini) => crate::runtime::AppRuntime::toggle_focus_mini(cx),
                 Event::Pressed(Hotkey::PinWindow) => {
-                    cx.update(|cx| {
-                        if let Some(store) = cx.try_global::<GlobalHotkeys>().map(|g| g.store.clone()) {
-                            let next = !crate::tray::TrayPrefs::current(&store, cx).always_on_top;
-                            if let Err(err) = crate::tray::set_always_on_top(&store, next, cx) {
-                                desktop_common::logging::log_error("hotkeys", format!("failed to toggle always_on_top: {err:#}"));
-                            }
-                        }
-                    });
-                    Ok(())
+                    let store = cx.global::<GlobalHotkeys>().store.clone();
+                    let next = !crate::tray::TrayPrefs::current(&store, cx).always_on_top;
+                    if let Err(err) = crate::tray::set_always_on_top(&store, next, cx) {
+                        desktop_common::logging::log_error("hotkeys", format!("failed to toggle always_on_top: {err:#}"));
+                    }
                 }
                 Event::Pressed(Hotkey::NewBlankNote) => {
-                    cx.update(|cx| {
-                        if let Some(store) = cx.try_global::<GlobalHotkeys>().map(|g| g.store.clone()) {
-                            crate::sticky_note::open_quick_note(store, cx);
-                        }
-                    });
-                    Ok(())
+                    let store = cx.global::<GlobalHotkeys>().store.clone();
+                    crate::sticky_note::open_quick_note(store, cx);
                 }
-                Event::Registered => {
-                    cx.update(|cx| cx.refresh_windows());
-                    Ok(())
-                }
-            };
-            if handled.is_err() {
-                break;
-            }
+                Event::Registered => cx.refresh_windows(),
+            });
         }
-    })
-    .detach();
+    });
+    cx.set_global(GlobalHotkeys { store, shared, stopped_cv, _listener: listener });
     tx
 }
 
@@ -477,9 +448,10 @@ mod tests {
     #[gpui::test]
     #[cfg(all(debug_assertions, any(windows, unix)))]
     fn quick_note_shortcut_switch_changes_the_live_hotkey_but_not_explicit_new(cx: &mut gpui::TestAppContext) {
+        use crate::app_view::AppView;
         use crate::settings_window::{self, Page};
         use desktop_common::sticky_settings::StickySettings;
-        use gpui::{Modifiers, VisualContext as _, VisualTestContext, px, size};
+        use gpui::{Modifiers, VisualTestContext, px, size};
 
         let store = Rc::new(Store::open_in_memory().unwrap());
         store.set_setting("hotkey_new_blank_note", "ctrl-alt-n").unwrap();
@@ -490,9 +462,8 @@ mod tests {
             cx.set_global(crate::i18n::CurrentLocale(crate::i18n::Locale::Ru));
         });
         let (_, main) = cx.add_window_view(|window, cx| AppView::new(store.clone(), false, window, cx));
-        let handle = main.window_handle().downcast::<AppView>().unwrap();
         // Inject at the platform boundary. The real event loop, Settings bridge and note windows run.
-        let tx = main.update(|_, cx| install_listener(handle, store.clone(), cx));
+        let tx = main.update(|_, cx| install_listener(store.clone(), cx));
         let settings = main.update(|window, cx| {
             settings_window::open(store.clone(), None, Some(Page::Shortcuts), Rc::new(|_| {}), window, cx).unwrap()
         });
@@ -526,7 +497,7 @@ mod tests {
         let invoke = |arg, cx: &mut gpui::TestAppContext| {
             let cmd = crate::parse_cli_args([arg]).ipc_command();
             let forwarded = crate::single_instance::IpcCommand::decode(&cmd.encode());
-            crate::handle_ipc_command(forwarded, handle, &mut cx.to_async());
+            cx.update(|cx| crate::handle_ipc_command(forwarded, cx));
             cx.run_until_parked();
             active(cx)
         };

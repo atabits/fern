@@ -14,11 +14,18 @@ const RECENT: &str = "project_tabs:recent:v1";
 const HISTORY: usize = 12;
 const RECENT_SHOWN: usize = 5;
 
+/// Invalidates only shortcut menus. A visit must not restart task snapshot reads.
+pub struct ProjectShortcutsChanged;
+impl gpui::Global for ProjectShortcutsChanged {}
+
 #[derive(Default)]
 pub struct ProjectTabs {
     pins: Vec<Id>,
     recent: Vec<Id>,
     open: Vec<Id>,
+    // One workspace continues the saved single-window session. Additional
+    // workspaces own their strip, positions and closed-tab history in memory.
+    transient: bool,
     // Closing a tab never deletes or archives its project. Undo is window-local.
     closed: Vec<(Id, usize)>,
     preview: Option<Id>,
@@ -40,20 +47,50 @@ impl ProjectTabs {
         Ok(Self { pins: read(PINS), recent, open: read(OPEN), ..Default::default() })
     }
 
+    pub fn for_window(store: &Store, restore_session: bool) -> Self {
+        let mut tabs = Self::load(store).unwrap_or_default();
+        if !restore_session {
+            tabs.transient = true;
+            tabs.open.clear();
+        }
+        tabs
+    }
+
+    pub fn saves_session(&self) -> bool {
+        !self.transient
+    }
+
+    pub fn refresh_shared(&mut self, store: &Store) -> Result<()> {
+        let saved = Self::load(store)?;
+        self.pins = saved.pins;
+        self.recent = saved.recent;
+        Ok(())
+    }
+
+    fn current(&self, store: &Store) -> Result<Self> {
+        let mut saved = Self::load(store)?;
+        if self.transient {
+            saved.open.clone_from(&self.open);
+        }
+        Ok(saved)
+    }
+
     fn save(store: &Store, key: &str, ids: &[Id]) -> Result<()> {
         let value = ids.iter().map(Id::to_string).collect::<Vec<_>>().join("\n");
         store.set_setting(key, &value)
     }
 
     fn save_open(&mut self, store: &Store, open: Vec<Id>) -> Result<()> {
-        Self::save(store, OPEN, &open)?;
+        if self.saves_session() {
+            Self::save(store, OPEN, &open)?;
+        }
         self.open = open;
         Ok(())
     }
 
     fn ensure_open(&mut self, store: &Store, id: Id) -> Result<()> {
         if !self.open.contains(&id) {
-            let mut open = Self::load(store)?.open;
+            let mut open = self.current(store)?.open;
             if !open.contains(&id) {
                 let slot = self.closed.iter().find(|item| item.0 == id)
                     .map_or(open.len(), |item| item.1.min(open.len()));
@@ -124,7 +161,7 @@ impl ProjectTabs {
     /// closed-tab history. Keep pins, hidden slots and the last undo operation.
     pub fn leave_single(&mut self, store: &Store, id: Id) -> Result<()> {
         if self.open.contains(&id) {
-            let mut saved = Self::load(store)?;
+            let mut saved = self.current(store)?;
             if saved.pins.contains(&id) {
                 return Ok(());
             }
@@ -139,10 +176,11 @@ impl ProjectTabs {
 
     /// Record a visit for global search without opening a hidden tab.
     pub fn record_visit(&mut self, store: &Store, id: Id) -> Result<()> {
-        if self.recent.first() == Some(&id) {
+        let mut recent = Self::load(store)?.recent;
+        if recent.first() == Some(&id) {
+            self.recent = recent;
             return Ok(());
         }
-        let mut recent = self.recent.clone();
         recent.retain(|&previous| previous != id);
         recent.insert(0, id);
         recent.truncate(HISTORY);
@@ -159,7 +197,7 @@ impl ProjectTabs {
     /// Only touch the exact visible IDs the caller selected. Preserve hidden
     /// slots and re-check pins against disk. A failed write closes nothing.
     pub fn close_many(&mut self, store: &Store, ids: &[Id]) -> Result<usize> {
-        let mut saved = Self::load(store)?;
+        let mut saved = self.current(store)?;
         let targets: HashSet<_> = ids.iter().filter(|id| !saved.pins.contains(id)).copied().collect();
         let mut removed: Vec<_> = saved.open.iter().enumerate()
             .filter(|(_, id)| targets.contains(*id))
@@ -187,7 +225,7 @@ impl ProjectTabs {
     /// One Undo reopens the entire most recent group, including groups larger
     /// than the bounded history. Never re-open deleted or archived projects.
     pub fn undo_close_many(&mut self, store: &Store, active: &HashSet<Id>) -> Result<()> {
-        let saved = Self::load(store)?;
+        let saved = self.current(store)?;
         let mut open = saved.open;
         let mut skipped = 0;
         for &(id, slot) in &self.last_batch {
@@ -210,7 +248,7 @@ impl ProjectTabs {
     /// Dragging or moving to the adjacent tab never crosses the pinned boundary.
     /// Hidden projects and pin placeholders retain their slots through a reorder.
     pub fn move_to(&mut self, store: &Store, id: Id, target: Id, visible: &[Id]) -> Result<()> {
-        let saved = Self::load(store)?;
+        let saved = self.current(store)?;
         let pinned = saved.pins.contains(&id);
         if id == target || pinned != saved.pins.contains(&target) {
             return Ok(());

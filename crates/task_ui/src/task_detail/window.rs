@@ -28,7 +28,7 @@ where
 }
 
 pub(super) struct EditorWindow {
-    window: AnyWindowHandle,
+    pub(super) window: AnyWindowHandle,
     pub pending_focus: Option<FocusTarget>,
     pub popup_return_focus: Option<WeakFocusHandle>,
     pub inline_popup: Option<PopupWindow>,

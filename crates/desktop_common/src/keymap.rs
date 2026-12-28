@@ -82,6 +82,7 @@ pub const USER_KEYMAP_TEMPLATE: &str = r#"// Fern user keymap — overrides the 
 //   fern::DismissTransient      Close the active menu, popover, or dialog
 //   fern::MinimizeWindow        Minimize the main window (after dismissing open popovers)
 //   fern::ToggleFullscreen      Toggle fullscreen mode for the main window
+//   fern::NewWindow             Open a new workspace window
 //   fern::CloseWindow           Close the active window
 //   fern::Quit                  Quit Fern
 //   fern::ZoomIn                Increase interface scale
@@ -201,7 +202,7 @@ pub struct ShortcutSpec {
     pub allow_unmodified: bool,
 }
 
-pub const SHORTCUT_COUNT: usize = 66;
+pub const SHORTCUT_COUNT: usize = 68;
 
 /// All customizable in-app shortcuts in Settings → Shortcuts, matching `i18n::Strings::shortcut_labels` 1:1.
 pub const SHORTCUT_SPECS: [ShortcutSpec; SHORTCUT_COUNT] = [
@@ -275,10 +276,12 @@ pub const SHORTCUT_SPECS: [ShortcutSpec; SHORTCUT_COUNT] = [
     ShortcutSpec { action: "sticky::AlignTop", section: ShortcutSection::StickyNote, context: Some("StickyNote"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "sticky::AlignLeft", section: ShortcutSection::StickyNote, context: Some("StickyNote"), fixed_chord: None, allow_unmodified: true },
     ShortcutSpec { action: "sticky::AlignRight", section: ShortcutSection::StickyNote, context: Some("StickyNote"), fixed_chord: None, allow_unmodified: true },
-    // Append to preserve existing action and translation indices (63..66).
+    // Append to preserve existing action and translation indices (63..68).
     ShortcutSpec { action: "fern::ZoomIn", section: ShortcutSection::General, context: None, fixed_chord: None, allow_unmodified: false },
     ShortcutSpec { action: "fern::ZoomOut", section: ShortcutSection::General, context: None, fixed_chord: None, allow_unmodified: false },
     ShortcutSpec { action: "fern::ResetZoom", section: ShortcutSection::General, context: None, fixed_chord: None, allow_unmodified: false },
+    ShortcutSpec { action: "fern::NewWindow", section: ShortcutSection::General, context: None, fixed_chord: None, allow_unmodified: false },
+    ShortcutSpec { action: "fern::CloseWindow", section: ShortcutSection::General, context: None, fixed_chord: None, allow_unmodified: false },
 ];
 
 /// Resolved runtime display state for one row in `SHORTCUT_SPECS`.

@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod behaviors;
 mod drafts;
+pub use drafts::TaskDraftSnapshot;
 #[cfg(test)]
 mod gestures;
 mod menu;
@@ -15,7 +16,7 @@ use fern_core::TabBarMode;
 
 use super::*;
 use task_ui::project_picker::{active_project_options, filter_project_options};
-use task_ui::project_tabs::ProjectTabs;
+use task_ui::project_tabs::{ProjectShortcutsChanged, ProjectTabs};
 
 pub(super) const TAB_HEIGHT: f32 = 42.;
 pub(super) const TOGGLE_SIZE: f32 = 26.;
@@ -132,7 +133,7 @@ impl ProjectNav {
 }
 
 impl TodoView {
-    pub(super) fn new_project_nav(store: &Store, window: &mut Window, cx: &mut Context<Self>) -> ProjectNav {
+    pub(super) fn new_project_nav(store: &Store, window: &mut Window, restore_session: bool, cx: &mut Context<Self>) -> ProjectNav {
         let strings = i18n::t(cx);
         let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.project_tabs_search, cx));
         cx.subscribe(&input, |this, _, _: &Changed, cx| {
@@ -153,8 +154,19 @@ impl TodoView {
         cx.subscribe_in(&input, window, |this, _, _: &Cancelled, window, cx| {
             this.close_project_menu(window, cx);
         }).detach();
+        cx.observe_global::<ProjectShortcutsChanged>(|this, cx| {
+            if let Err(err) = this.projects.saved.refresh_shared(&this.store) {
+                desktop_common::logging::log_warn("project_tabs", format!("cannot read shortcuts: {err:#}"));
+                return;
+            }
+            if let Ok(pins) = Route::read_pins(&this.store) {
+                this.projects.saved_smart = pins;
+            }
+            this.refresh_project_shortcuts(cx);
+            cx.notify();
+        }).detach();
         ProjectNav {
-            saved: ProjectTabs::load(store).unwrap_or_default(),
+            saved: ProjectTabs::for_window(store, restore_session),
             pins: Vec::new(),
             tabs: Vec::new(),
             closed: Vec::new(),
@@ -349,6 +361,8 @@ impl TodoView {
             if let Err(err) = result {
                 desktop_common::logging::log_warn("project_tabs", format!("cannot save recent projects: {err:#}"));
                 self.tab_notice(Notice::Error, cx);
+            } else {
+                cx.set_global(ProjectShortcutsChanged);
             }
             self.refresh_project_shortcuts(cx);
         }
@@ -480,6 +494,9 @@ impl TodoView {
         }
         let nav = &mut self.projects;
         nav.save_failed = nav.saved.toggle_pin(&self.store, id).is_err();
+        if !nav.save_failed {
+            cx.set_global(ProjectShortcutsChanged);
+        }
         if nav.menu.is_some_and(Menu::searchable) {
             window.focus(&nav.input.focus_handle(cx), cx);
             if let Some(ix) = nav.entries.iter().position(|entry| entry.route == Route::Project(id)) {
@@ -500,6 +517,9 @@ impl TodoView {
         if self.projects.saved.move_to(&self.store, id, target, &self.projects.tabs).is_err() {
             self.tab_notice(Notice::Error, cx);
             return false;
+        }
+        if self.projects.pins.contains(&id) {
+            cx.set_global(ProjectShortcutsChanged);
         }
         self.refresh_project_shortcuts(cx);
         true

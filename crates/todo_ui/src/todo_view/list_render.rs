@@ -948,8 +948,10 @@ impl TodoView {
     }
 
     pub(super) fn start_title_edit(&mut self, id: Id, click: Option<gpui::Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
-        self.finish_title_edit(true, cx);
-        let Some(task) = self.tasks.iter().find(|task| task.id == id && !self.is_task_read_only(task)) else { return };
+        if !self.flush_title_edit(cx) || !crate::task_detail::flush_window_text_edits(self.window_handle, cx) {
+            return;
+        }
+        let Some(task) = self.tasks.iter().find(|task| task.id == id && !self.is_task_read_only(task)).cloned() else { return };
         let title = task.title.clone();
         let in_list = !self.uses_board_layout();
         if in_list {
@@ -979,19 +981,27 @@ impl TodoView {
         if click.is_some() {
             input.update(cx, |input, cx| input.open_touch_keyboard(window, cx));
         }
-        self.title_edit = Some((id, input, blur));
+        crate::task_detail::track_inline_title(id, &input, self.window_handle, cx);
+        self.title_edit = Some((Box::new(task), input, blur));
         window.focus(&focus, cx);
         cx.notify();
     }
 
+    pub fn flush_title_edit(&mut self, cx: &mut Context<Self>) -> bool {
+        self.finish_title_edit(true, cx);
+        self.title_edit.is_none()
+    }
+
     pub(super) fn finish_title_edit(&mut self, save: bool, cx: &mut Context<Self>) {
-        let Some((id, input, _blur)) = self.title_edit.take() else { return };
-        let title = input.read(cx).text().trim();
-        if save && !title.is_empty() && self.tasks.iter().any(|task| task.id == id && task.title != title) {
-            let result = self.store.set_title(id, title);
-            if self.check(result).is_some() {
-                self.reload(cx);
-            }
+        if self.title_edit.is_some() && save && !crate::task_detail::flush_window_text_edits(self.window_handle, cx) {
+            return;
+        }
+        let Some((base, input, _blur)) = self.title_edit.take() else { return };
+        let title = input.read(cx).text().trim().to_owned();
+        if save && !title.is_empty() && title != base.title
+            && self.detail.update(cx, |detail, cx| detail.commit_inline_title(*base, title, cx))
+        {
+            self.reload_inner(false, false, cx);
         }
         cx.notify();
     }
@@ -1011,7 +1021,7 @@ impl TodoView {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let id = task.id;
-        let title_input = self.title_edit.as_ref().filter(|(editing, _, _)| *editing == id).map(|(_, input, _)| input.clone());
+        let title_input = self.title_edit.as_ref().filter(|(editing, _, _)| editing.id == id).map(|(_, input, _)| input.clone());
         let done = task.is_completed() || self.completing.contains_key(&id);
         let completion = done.then(|| crate::completion_mark::settling(id, cx)).flatten().map(|start| {
             let time = cx.background_executor().now().saturating_duration_since(start).as_secs_f32();
@@ -1159,12 +1169,11 @@ impl TodoView {
                             false,
                             Rc::new(move |original, updated, cx| {
                                 view.update(cx, |this, cx| {
-                                    if this.tasks.iter().any(|task| task.id == id
-                                        && task.title == original && !this.is_task_read_only(task)) {
-                                        let result = this.store.set_title(id, &updated);
-                                        if this.check(result).is_some() {
-                                            this.reload(cx);
-                                        }
+                                    if let Some(task) = this.tasks.iter().find(|task| task.id == id
+                                        && task.title == original && !this.is_task_read_only(task)).cloned()
+                                        && this.detail.update(cx, |detail, cx| detail.commit_inline_title(task, updated, cx))
+                                    {
+                                        this.reload_inner(false, false, cx);
                                     }
                                 }).ok();
                             }),
@@ -1397,7 +1406,7 @@ impl TodoView {
             .when(!selected, |el| el.child(ui::motion::Hover(theme.colors().ghost_element_hover)))
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
                 if cx.has_active_drag()
-                    || this.title_edit.as_ref().is_some_and(|(editing, _, _)| *editing == id)
+                    || this.title_edit.as_ref().is_some_and(|(editing, _, _)| editing.id == id)
                 {
                     return;
                 }

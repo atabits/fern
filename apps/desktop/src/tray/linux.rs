@@ -129,7 +129,6 @@ struct Shared {
     sender: Option<UnboundedSender<TrayAction>>,
     handle: Option<Handle<FernTray>>,
     update_tx: Option<Sender<TrayUpdate>>,
-    x11_window: Option<u32>,
     enabled: bool,
     always_on_top: bool,
     quitting: bool,
@@ -143,7 +142,6 @@ impl Default for Shared {
             sender: None,
             handle: None,
             update_tx: None,
-            x11_window: None,
             enabled: false,
             always_on_top: false,
             quitting: false,
@@ -197,16 +195,8 @@ pub(super) fn prepare_channel() -> UnboundedReceiver<TrayAction> {
 }
 
 pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
-    let x11_window = desktop_common::sticky_windows::x11_window_id(window);
-    if prefs.always_on_top
-        && let Some(id) = x11_window
-    {
-        desktop_common::sticky_windows::x11_set_topmost(id, true);
-    }
-
     let tx = {
         let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
-        guard.x11_window = x11_window;
         guard.enabled = prefs.minimize_to_tray;
         guard.always_on_top = prefs.always_on_top;
         guard.labels = labels;
@@ -327,16 +317,10 @@ pub(super) fn set_enabled(is_enabled: bool) {
 }
 
 pub(super) fn set_always_on_top(topmost: bool) {
-    let x11_window = {
-        let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
-        guard.always_on_top = topmost;
-        if let Some(tx) = guard.update_tx.as_ref() {
-            let _ = tx.send(TrayUpdate::SetAlwaysOnTop(topmost));
-        }
-        guard.x11_window
-    };
-    if let Some(id) = x11_window {
-        desktop_common::sticky_windows::x11_set_topmost(id, topmost);
+    let mut guard = state().lock().unwrap_or_else(|e| e.into_inner());
+    guard.always_on_top = topmost;
+    if let Some(tx) = guard.update_tx.as_ref() {
+        let _ = tx.send(TrayUpdate::SetAlwaysOnTop(topmost));
     }
 }
 
@@ -348,28 +332,19 @@ pub(super) fn update_labels(labels: TrayLabels) {
     }
 }
 
-pub(super) fn hide_to_tray() -> bool {
-    let (quitting, has_tray, x11_window) = {
+pub(super) fn hide_to_tray_if_enabled(window: &Window) -> bool {
+    let available = {
         let guard = state().lock().unwrap_or_else(|e| e.into_inner());
-        let has_tray = guard.handle.as_ref().is_some_and(|h| !h.is_closed());
-        (guard.quitting, has_tray, guard.x11_window)
+        guard.enabled && !guard.quitting && guard.handle.as_ref().is_some_and(|h| !h.is_closed())
     };
-    if quitting || !has_tray {
-        return false;
-    }
-    // Only hide to tray when we have a way to unmap/remap the window (X11); on pure Wayland
-    // callers fall back to normal minimize/close so the window is never orphaned.
-    x11_window.is_some_and(desktop_common::sticky_windows::x11_hide_window)
+    // Wayland does not expose unmap/remap. Let the compositor minimize.
+    available && desktop_common::sticky_windows::x11_window_id(window)
+        .is_some_and(desktop_common::sticky_windows::x11_hide_window)
 }
 
-pub(super) fn hide_to_tray_if_enabled() -> bool {
-    let enabled = state().lock().unwrap_or_else(|e| e.into_inner()).enabled;
-    enabled && hide_to_tray()
-}
-
-pub(super) fn restore_main_window() -> bool {
-    let x11_window = state().lock().unwrap_or_else(|e| e.into_inner()).x11_window;
-    x11_window.is_some_and(desktop_common::sticky_windows::x11_show_window)
+pub(super) fn restore_window(window: &Window) -> bool {
+    desktop_common::sticky_windows::x11_window_id(window)
+        .is_some_and(desktop_common::sticky_windows::x11_show_window)
 }
 
 pub(super) fn prepare_quit() {

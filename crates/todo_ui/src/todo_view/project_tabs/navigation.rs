@@ -103,8 +103,12 @@ impl Route {
     }
 
     pub(super) fn load_pins(store: &Store) -> Vec<Self> {
+        Self::read_pins(store).unwrap_or_default()
+    }
+
+    pub(super) fn read_pins(store: &Store) -> anyhow::Result<Vec<Self>> {
         let mut pins = Vec::new();
-        if let Ok(Some(value)) = store.setting(SMART_PINS) {
+        if let Some(value) = store.setting(SMART_PINS)? {
             for name in value.lines() {
                 let Some(route) = Self::section(name) else { continue };
                 if !pins.contains(&route) {
@@ -112,7 +116,7 @@ impl Route {
                 }
             }
         }
-        pins
+        Ok(pins)
     }
 }
 
@@ -335,12 +339,15 @@ impl TodoView {
         if !route.available(&self.filters) {
             return;
         }
-        let mut pins = self.projects.saved_smart.clone();
+        let Ok(mut pins) = Route::read_pins(&self.store) else {
+            self.tab_notice(Notice::Error, cx);
+            return;
+        };
         if let Some(ix) = pins.iter().position(|item| *item == route) {
             if let Some(delta) = shift {
                 // Match project dragging: insert at the destination, keeping the
                 // other visible pins in order and unsynced filters in their slots.
-                let mut row = self.projects.smart.clone();
+                let mut row: Vec<_> = pins.iter().copied().filter(|r| r.available(&self.filters)).collect();
                 let Some(from) = row.iter().position(|r| *r == route) else { return };
                 let Some(to) = from.checked_add_signed(delta).filter(|&i| i < row.len()) else { return };
                 row.remove(from);
@@ -359,6 +366,7 @@ impl TodoView {
         self.projects.save_failed = self.store.set_setting(SMART_PINS, &value).is_err();
         if !self.projects.save_failed {
             self.projects.saved_smart = pins;
+            cx.set_global(ProjectShortcutsChanged);
             self.projects.reveal.set(None);
             self.refresh_project_shortcuts(cx);
         } else if self.projects.menu.is_none() {

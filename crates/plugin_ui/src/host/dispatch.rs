@@ -460,55 +460,27 @@ impl PluginHost {
         .detach();
     }
 
-    /// Queries enabled plugin search providers off-thread and updates `PluginBus::search_hits`.
-    pub fn search_async(query: String, cx: &mut App) {
-        let seq = Self::global(cx).map_or(0, |h| {
-            h.search_seq.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
-        });
-        if query.trim().is_empty() {
-            PluginBus::update(cx, |bus| bus.search_hits.clear());
-            return;
-        }
-        let Some(mgr) = Self::global(cx).and_then(|h| h.manager.clone()) else {
-            PluginBus::update(cx, |bus| bus.search_hits.clear());
-            return;
+    /// Return the results directly to the search that requested them.
+    pub fn search_async(query: String, cx: &mut App) -> gpui::Task<Vec<PluginSearchHit>> {
+        let Some(manager) = Self::global(cx).and_then(|host| host.manager.clone()) else {
+            return gpui::Task::ready(Vec::new());
         };
-        let task = cx.background_spawn(async move { mgr.search(&query) });
-        cx.spawn(async move |cx| {
-            let res = task.await;
-            cx.update(|cx| {
-                let is_latest =
-                    Self::global(cx).is_some_and(|h| h.search_seq.load(Ordering::Acquire) == seq);
-                if !is_latest {
-                    return;
-                }
-                match res {
-                    Ok(hits) => {
-                        let mapped: Vec<PluginSearchHit> = hits
-                            .into_iter()
-                            .map(|h| PluginSearchHit {
-                                id: h.id,
-                                plugin_id: h.plugin_id,
-                                provider_id: h.provider_id,
-                                title: h.title,
-                                subtitle: h.subtitle,
-                                badge: h.badge,
-                                task_id: h.task_id,
-                                command_id: h.command_id,
-                                command_arg: h.command_arg,
-                            })
-                            .collect();
-                        PluginBus::update(cx, |bus| {
-                            bus.search_hits = mapped;
-                        });
-                    }
-                    Err(_) => {
-                        PluginBus::update(cx, |bus| bus.search_hits.clear());
-                    }
-                }
-            });
+        if query.trim().is_empty() {
+            return gpui::Task::ready(Vec::new());
+        }
+        cx.background_spawn(async move {
+            manager.search(&query).unwrap_or_default().into_iter().map(|hit| PluginSearchHit {
+                id: hit.id,
+                plugin_id: hit.plugin_id,
+                provider_id: hit.provider_id,
+                title: hit.title,
+                subtitle: hit.subtitle,
+                badge: hit.badge,
+                task_id: hit.task_id,
+                command_id: hit.command_id,
+                command_arg: hit.command_arg,
+            }).collect()
         })
-        .detach();
     }
 
     /// Reloads a single plugin off the UI thread and bumps its view revision once reload finishes.

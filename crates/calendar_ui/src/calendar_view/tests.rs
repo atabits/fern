@@ -2705,3 +2705,29 @@ fn narrow_calendar_card_truncates_extreme_due_tz_and_long_list_across_locales(cx
         );
     }
 }
+
+#[gpui::test]
+fn workspace_calendars_keep_independent_filters_after_external_commits(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let a = store.create_list("A").unwrap().id;
+    let b = store.create_list("B").unwrap().id;
+    cx.update(theme::init);
+    let left = cx.add_window(|window, cx| CalendarView::new(store.clone(), window, cx));
+    let right = cx.add_window(|window, cx| CalendarView::new(store.clone(), window, cx));
+    left.update(cx, |cal, _, cx| cal.set_list_filter(Some(Some(a)), cx)).unwrap();
+    right.update(cx, |cal, _, cx| cal.set_list_filter(Some(Some(b)), cx)).unwrap();
+    for (label, list) in [("First", a), ("Second", b)] {
+        let task = store.add_task(label).unwrap();
+        store.set_list(task.id, Some(list)).unwrap();
+        store.set_due(task.id, Some(Local::now().date_naive()), None).unwrap();
+    }
+    cx.update(desktop_common::data_version::data_reloaded);
+    cx.run_until_parked();
+    for (handle, expected) in [(left, a), (right, b)] {
+        handle.update(cx, |cal, _, _| {
+            assert_eq!(cal.filter.single_list(), Some(Some(expected)));
+            assert_eq!(cal.tasks.len(), 1);
+            assert_eq!(cal.tasks[0].list_id, Some(expected));
+        }).unwrap();
+    }
+}

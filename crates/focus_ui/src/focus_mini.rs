@@ -4,7 +4,7 @@
 use gpui::{Bounds, Entity, Global, TitlebarOptions, WindowBounds, WindowControlArea, WindowDecorations, WindowHandle, WindowOptions, size};
 use ui::prelude::*;
 
-use crate::focus_view::FocusView;
+use crate::focus_view::FocusController;
 use crate::i18n;
 
 const WIDTH: f32 = 300.;
@@ -21,7 +21,7 @@ pub(super) fn current(cx: &App) -> Option<WindowHandle<FocusMini>> {
 
 /// Opens the mini window of `focus`'s clock, kept over the other windows from the start, as the
 /// original's is. Reuses an already-open mini window instead of opening duplicates.
-pub fn open(focus: Entity<FocusView>, cx: &mut App) {
+pub fn open(focus: Entity<FocusController>, cx: &mut App) {
     if let Some(handle) = current(cx)
         && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
     {
@@ -69,7 +69,7 @@ pub fn open(focus: Entity<FocusView>, cx: &mut App) {
 }
 
 /// Toggles the floating focus mini window: closes it if already open, otherwise opens it.
-pub fn toggle(focus: Entity<FocusView>, cx: &mut App) {
+pub fn toggle(focus: Entity<FocusController>, cx: &mut App) {
     if let Some(handle) = current(cx)
         && handle.update(cx, |_, window, _| window.remove_window()).is_ok()
     {
@@ -80,7 +80,7 @@ pub fn toggle(focus: Entity<FocusView>, cx: &mut App) {
 }
 
 pub struct FocusMini {
-    focus: Entity<FocusView>,
+    focus: Entity<FocusController>,
     focus_handle: gpui::FocusHandle,
     /// Kept over the other windows by its pin (Windows).
     pinned: bool,

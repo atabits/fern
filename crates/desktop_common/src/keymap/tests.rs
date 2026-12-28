@@ -19,6 +19,15 @@ fn resolved_shortcuts_read_defaults_without_conflicts() {
     let find = |action: &str| list.iter().find(|r| r.spec.action == action).unwrap();
 
     assert!(!find("fern::NewTask").keys.is_empty());
+    assert_eq!(find("fern::NewWindow").keys, [display_keys("secondary-shift-n")]);
+    assert_eq!(find("fern::CloseWindow").keys, [display_keys("secondary-w")]);
+    for locale in fern_i18n::Locale::available() {
+        let t = locale.strings();
+        for (action, label) in [("fern::NewWindow", t.new_window), ("fern::CloseWindow", t.close_window)] {
+            let index = SHORTCUT_SPECS.iter().position(|spec| spec.action == action).unwrap();
+            assert_eq!(t.shortcut_labels[index], label, "{locale:?}");
+        }
+    }
     assert_eq!(find("fern::DismissTransient").keys, ["Esc"]);
     let mut next = find("task_list::SelectNext").keys.clone();
     next.sort();

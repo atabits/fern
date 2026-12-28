@@ -18,6 +18,19 @@ pub(super) enum ReloadWindow {
     Grid(NaiveDate, NaiveDate),
 }
 
+struct CalendarSnapshot {
+    options: fern_core::CalendarOptions,
+    preferences: fern_core::Preferences,
+    lists: Vec<fern_core::List>,
+    tags: Vec<fern_core::Tag>,
+    tasks: Vec<Task>,
+    countdowns: Vec<fern_core::Countdown>,
+    holidays: HashSet<NaiveDate>,
+    habits: Vec<fern_core::Habit>,
+    checkins: std::collections::HashMap<Id, Vec<fern_core::Checkin>>,
+    focus: Vec<fern_core::FocusSession>,
+}
+
 impl CalendarView {
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.refresh.set_active(active, cx) {
@@ -116,9 +129,16 @@ impl CalendarView {
     pub(super) fn card_updated(&mut self, cx: &mut Context<Self>) {
         self.reload(cx);
         let Some(card) = self.card else { return };
+        if self.refresh.is_dirty() {
+            return;
+        }
         match self.store.task(card.task) {
             Ok(Some(task)) if !task.is_deleted() => self.detail.update(cx, |detail, cx| detail.refresh(Some(task), cx)),
-            _ => self.close_card(cx),
+            Ok(_) => self.close_card(cx),
+            Err(err) => {
+                self.refresh.mark_dirty();
+                desktop_common::logging::log_error("calendar_ui", format!("failed to refresh task: {err:#}"));
+            }
         }
     }
 
@@ -181,12 +201,49 @@ impl CalendarView {
     }
 
     pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let agenda = self.mode == CalendarMode::Agenda;
+        let snapshot = self.store.read_snapshot(|store| {
+            let options = store.calendar_options()?;
+            let tasks = store.tasks()?;
+            let holidays = if agenda && tasks.iter().any(|task| {
+                !task.is_closed() && !task.is_deleted() && task.due_date.is_some()
+                    && task.repeat.as_ref().is_some_and(|rule| rule.skip_holidays)
+            }) {
+                let from = self.agenda_start();
+                store.holiday_dates(from, from + chrono::Duration::days(AGENDA_DAYS))?
+            } else {
+                HashSet::new()
+            };
+            let show_habits = !agenda && options.show_habits;
+            Ok(CalendarSnapshot {
+                tasks,
+                holidays,
+                lists: store.lists()?,
+                preferences: store.preferences()?,
+                tags: store.tags()?,
+                countdowns: if options.show_countdowns { store.countdowns()? } else { Vec::new() },
+                habits: if show_habits { store.habits()? } else { Vec::new() },
+                checkins: if show_habits { store.all_habit_checkins()? } else { Default::default() },
+                focus: if !agenda && options.show_focus { store.focus_sessions()? } else { Vec::new() },
+                options,
+            })
+        });
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(err) => {
+                self.refresh.mark_dirty();
+                self.loaded_window = None;
+                desktop_common::logging::log_error("calendar_ui", format!("failed to load calendar: {err:#}"));
+                cx.notify();
+                return;
+            }
+        };
         self.refresh.mark_clean(cx);
         self.year_heatmap.clear();
         self.events_cache.borrow_mut().clear();
-        self.options = self.store.calendar_options().unwrap_or_default();
-        self.preferences = self.store.preferences().unwrap_or_default();
-        let lists = self.store.lists().unwrap_or_default();
+        self.options = snapshot.options;
+        self.preferences = snapshot.preferences;
+        let lists = snapshot.lists;
         let list_tree = fern_core::ListTree::build(&lists);
         let archived_lists = list_tree.effectively_archived_ids();
         let hidden_lists = list_tree.effectively_hidden_ids();
@@ -201,10 +258,10 @@ impl CalendarView {
             }
         }
         if let Some(menu) = &mut self.context_menu {
-            match self.store.task(menu.id) {
-                Ok(Some(task)) if !task.is_deleted() => {
+            match snapshot.tasks.iter().find(|task| task.id == menu.id && !task.is_deleted()) {
+                Some(task) => {
                     menu.nesting = crate::task_menu::TaskNesting::of(&self.store, task.id);
-                    menu.task = task;
+                    menu.task = task.clone();
                 }
                 _ => {
                     self.context_menu = None;
@@ -212,7 +269,7 @@ impl CalendarView {
                 }
             }
         }
-        let all_tags = self.store.tags().unwrap_or_default();
+        let all_tags = snapshot.tags;
         self.tag_names.clear();
         self.tag_colors.clear();
         self.tag_names.reserve(all_tags.len());
@@ -223,13 +280,7 @@ impl CalendarView {
             self.tag_names.push(tag.name.clone());
         }
         self.tags = all_tags;
-        self.filter = self
-            .store
-            .setting("calendar_list_filter")
-            .ok()
-            .flatten()
-            .map(|raw| CalendarFilter::parse(&raw, &self.list_names, &self.tag_names))
-            .unwrap_or_default();
+        self.filter = CalendarFilter::parse(&self.filter_source, &self.list_names, &self.tag_names);
         let expanded_lists = if !self.filter.all {
             self.filter.expanded_lists(&list_tree)
         } else {
@@ -237,66 +288,38 @@ impl CalendarView {
         };
         drop(list_tree);
         self.lists = lists;
-        if self.mode == CalendarMode::Agenda {
+        self.countdowns = snapshot.countdowns;
+        let mut all = snapshot.tasks;
+        all.retain(|task| !task.list_id.is_some_and(|l| hidden_lists.contains(&l)));
+        if !self.filter.all {
+            all.retain(|task| self.filter.matches_with_expanded(task, &expanded_lists));
+        }
+        if agenda {
             let from = self.agenda_start();
-            if self.options.show_countdowns {
-                self.countdowns = self.store.countdowns().unwrap_or_default();
-            } else {
-                self.countdowns.clear();
-            }
-            match self.store.tasks() {
-                Ok(mut tasks) => {
-                    tasks.retain(|task| !task.list_id.is_some_and(|l| hidden_lists.contains(&l)));
-                    if !self.filter.all {
-                        tasks.retain(|task| self.filter.matches_with_expanded(task, &expanded_lists));
-                    }
-                    self.sidebar_busy_days.clear();
-                    for t in tasks.iter().filter(|t| !t.is_closed() && !t.is_deleted()) {
-                        if let Some(due) = t.due_date {
-                            self.sidebar_busy_days.insert(due);
-                        }
-                        if self.options.show_deadlines
-                            && let Some(dl) = t.deadline
-                        {
-                            self.sidebar_busy_days.insert(dl);
-                        }
-                    }
-                    let until = from + chrono::Duration::days(AGENDA_DAYS);
-                    let has_skip_holidays = tasks.iter().any(|t| {
-                        !t.is_closed()
-                            && !t.is_deleted()
-                            && t.due_date.is_some()
-                            && t.repeat.as_ref().is_some_and(|r| r.skip_holidays)
-                    });
-                    let holidays = if has_skip_holidays {
-                        self.store.holiday_dates(from, until).unwrap_or_default()
-                    } else {
-                        HashSet::new()
-                    };
-                    let mut agenda = fern_core::agenda::agenda_with_holidays(
-                        &tasks,
-                        &self.countdowns,
-                        &holidays,
-                        from,
-                        until,
-                    );
-                    if !self.options.show_deadlines {
-                        for (_, items) in &mut agenda {
-                            items.retain(|i| !i.is_deadline);
-                        }
-                        agenda.retain(|(_, items)| !items.is_empty());
-                    }
-                    self.agenda = agenda;
-                    self.loaded_window = Some(ReloadWindow::Agenda(from));
+            self.sidebar_busy_days.clear();
+            for task in all.iter().filter(|t| !t.is_closed() && !t.is_deleted()) {
+                if let Some(due) = task.due_date {
+                    self.sidebar_busy_days.insert(due);
                 }
-                Err(err) => {
-                    self.loaded_window = None;
-                    desktop_common::logging::log_error(
-                        "calendar_ui",
-                        format!("failed to load the agenda: {err:#}"),
-                    );
+                if self.options.show_deadlines && let Some(deadline) = task.deadline {
+                    self.sidebar_busy_days.insert(deadline);
                 }
             }
+            let mut agenda = fern_core::agenda::agenda_with_holidays(
+                &all,
+                &self.countdowns,
+                &snapshot.holidays,
+                from,
+                from + chrono::Duration::days(AGENDA_DAYS),
+            );
+            if !self.options.show_deadlines {
+                for (_, items) in &mut agenda {
+                    items.retain(|i| !i.is_deadline);
+                }
+                agenda.retain(|(_, items)| !items.is_empty());
+            }
+            self.agenda = agenda;
+            self.loaded_window = Some(ReloadWindow::Agenda(from));
             cx.notify();
             return;
         }
@@ -305,20 +328,6 @@ impl CalendarView {
             ReloadWindow::Grid(start, end) => Some((start, end)),
             ReloadWindow::Year | ReloadWindow::Agenda(_) => None,
         };
-        let Ok(mut all) = self.store.tasks().inspect_err(|err| {
-            desktop_common::logging::log_error(
-                "calendar_ui",
-                format!("failed to load calendar tasks: {err:#}"),
-            );
-        }) else {
-            self.loaded_window = None;
-            cx.notify();
-            return;
-        };
-        all.retain(|task| !task.list_id.is_some_and(|l| hidden_lists.contains(&l)));
-        if !self.filter.all {
-            all.retain(|task| self.filter.matches_with_expanded(task, &expanded_lists));
-        }
         self.sidebar_busy_days.clear();
         self.tasks.clear();
         self.undated.clear();
@@ -380,23 +389,9 @@ impl CalendarView {
         }
         self.tasks.sort_by_key(|task| (task.due_date, task.due_time.is_some(), task.due_time));
         self.tasks.extend(repeats_before_range);
-        if self.options.show_countdowns {
-            self.countdowns = self.store.countdowns().unwrap_or_default();
-        } else {
-            self.countdowns.clear();
-        }
-        if self.options.show_habits {
-            self.habits = self.store.habits().unwrap_or_default();
-            self.habit_records = self.store.all_habit_checkins().unwrap_or_default();
-        } else {
-            self.habits.clear();
-            self.habit_records.clear();
-        }
-        if self.options.show_focus {
-            self.focus_sessions = self.store.focus_sessions().unwrap_or_default();
-        } else {
-            self.focus_sessions.clear();
-        }
+        self.habits = snapshot.habits;
+        self.habit_records = snapshot.checkins;
+        self.focus_sessions = snapshot.focus;
         self.loaded_window = Some(window);
         cx.notify();
     }

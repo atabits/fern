@@ -322,7 +322,10 @@ impl StickyNote {
         set_skip_taskbar(window, settings.hide_from_taskbar);
         cx.observe_window_bounds(window, |this, window, cx| this.bounds_changed(window, cx)).detach();
         let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
+            if !crate::task_detail::flush_window_text_edits(window.window_handle(), cx) {
+                return false;
+            }
             weak.update(cx, |this, cx| this.forget(cx)).ok();
             true
         });
@@ -407,8 +410,10 @@ impl StickyNote {
 
     /// Marks the note closed in local state and removes its native window.
     pub fn close_and_forget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.forget(cx);
-        window.remove_window();
+        if crate::task_detail::flush_window_text_edits(window.window_handle(), cx) {
+            self.forget(cx);
+            window.remove_window();
+        }
     }
 
     fn resume_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -626,8 +631,13 @@ impl StickyNote {
 
     fn refresh_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.detail.read(cx).task_id() else { return };
-        let task = self.store.task(id).ok().flatten().filter(|task| !task.is_deleted());
-        let lists = self.store.lists().unwrap_or_default();
+        let (task, lists) = match self.store.read_snapshot(|store| Ok((store.task(id)?, store.lists()?))) {
+            Ok((task, lists)) => (task.filter(|task| !task.is_deleted()), lists),
+            Err(err) => {
+                desktop_common::logging::log_error("sticky_ui", format!("cannot refresh note: {err:#}"));
+                return;
+            }
+        };
         self.detail.update(cx, |detail, cx| {
             detail.set_lists(lists);
             detail.refresh(task, cx);
@@ -666,8 +676,10 @@ impl Render for StickyNote {
             .track_focus(&self.focus_handle)
             .key_context("StickyNote")
             .on_action(cx.listener(|this, _: &desktop_common::actions::CloseWindow, window, cx| {
-                this.forget(cx);
-                window.defer(cx, |window, _| window.remove_window());
+                if crate::task_detail::flush_window_text_edits(window.window_handle(), cx) {
+                    this.forget(cx);
+                    window.defer(cx, |window, _| window.remove_window());
+                }
             }))
             .capture_key_down(cx.listener(|_, event: &gpui::KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" && cx.has_active_drag() {
@@ -824,8 +836,7 @@ impl Render for StickyNote {
                                     .hover_color(foreground.opacity(0.12))
                                     .tooltip(popup::tooltip(strings.close))
                                     .on_click(cx.listener(|this, _, window, cx| {
-                                        this.forget(cx);
-                                        window.remove_window();
+                                        this.close_and_forget(window, cx);
                                     })),
                             ),
                         ),
@@ -838,7 +849,8 @@ impl Render for StickyNote {
                         .capture_any_mouse_down(cx.listener(|this, _, _, cx| { this.close_palette(cx); }))
                         .child(self.detail.clone()),
                 )
-            });
+            })
+            .children(crate::task_detail::render_text_conflict(window, cx));
         desktop_common::layout::linux_window_frame(root, px(8.), window, cx)
     }
 }

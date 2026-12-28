@@ -85,7 +85,7 @@ impl AppView {
 
     fn open_plugin_logs(&mut self, plugin_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings_at(None, Some(settings_window::Page::Plugins), window, cx);
-        if let Some(settings) = self.settings {
+        if let Some(settings) = crate::window_registry::WindowRegistry::settings(cx) {
             let _ = settings.update(cx, |settings, _, cx| {
                 settings.open_plugin_logs(&plugin_id, cx);
             });
@@ -93,14 +93,6 @@ impl AppView {
     }
 
     pub(super) fn on_plugin_bus_changed(&mut self, cx: &mut Context<Self>) {
-        let mut actions = Vec::new();
-        if cx
-            .try_global::<PluginBus>()
-            .is_some_and(|bus| !bus.pending_nav.is_empty())
-        {
-            actions = PluginBus::update(cx, |bus| bus.drain_nav());
-        }
-
         if let Some(active_views) = cx
             .try_global::<PluginBus>()
             .map(|bus| bus.sidebar_views.clone())
@@ -128,30 +120,23 @@ impl AppView {
             }
         }
 
-        let mut deferred = Vec::new();
-        for action in actions {
+        cx.notify();
+    }
+
+    pub(crate) fn route_plugin_actions(cx: &mut App) {
+        if !cx.try_global::<PluginBus>().is_some_and(|bus| !bus.pending_nav.is_empty()) {
+            return;
+        }
+        for action in PluginBus::update(cx, |bus| bus.drain_nav()) {
             match action {
-                PluginNavAction::RunCommand {
-                    plugin_id,
-                    command_id,
-                    arg,
-                } => {
+                PluginNavAction::RunCommand { plugin_id, command_id, arg } => {
                     PluginHost::run_command_async(plugin_id, command_id, arg, cx);
                 }
-                other => deferred.push(other),
+                other => crate::window_router::WindowRouter::with_workspace(cx, |view, window, cx| {
+                    view.handle_plugin_nav(other, window, cx);
+                }),
             }
         }
-        if !deferred.is_empty() && let Some(win) = self.window_handle {
-            cx.spawn(async move |_, cx| {
-                let _ = win.update(cx, |view, window, cx| {
-                    for action in deferred {
-                        view.handle_plugin_nav(action, window, cx);
-                    }
-                });
-            })
-            .detach();
-        }
-        cx.notify();
     }
 
     fn handle_plugin_nav(

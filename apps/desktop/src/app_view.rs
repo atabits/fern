@@ -1,7 +1,5 @@
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use desktop_common::plugin_bus::PluginBus;
 use fern_core::{RailItemId, Store, link::DeepLink};
@@ -11,33 +9,37 @@ use ui::prelude::*;
 use ui::{Placement, PopoverAttachment};
 
 mod alerts;
-mod draft_exit;
-use draft_exit::ExitIntent;
 mod chrome;
+mod draft_exit;
 mod plugins;
-mod sync_loop;
+
+pub(crate) use draft_exit::ExitIntent;
 
 use crate::actions::{
-    CloseWindow, DismissTransient, GoToHorizons, GoToSummary, MinimizeWindow, NewTask,
-    OpenSettings, PrintDetail, PrintList, Quit, Search, ShowAll, ShowCompleted, ShowInbox,
+    DismissTransient, GoToHorizons, GoToSummary, MinimizeWindow, NewTask,
+    OpenSettings, PrintDetail, PrintList, Search, ShowAll, ShowCompleted, ShowInbox,
     ShowNext7Days, ShowShortcuts, ShowToday, ShowTomorrow, ShowTrash, ShowWontDo, StartStop,
     SyncNow, ToggleFullscreen, TogglePause, ToggleSidebar,
 };
 use crate::calendar_view::{self, CalendarView};
 use crate::countdown_view::CountdownView;
-use crate::focus_view::FocusView;
+use crate::focus_view::{FocusController, FocusView};
 use crate::habit_view::HabitView;
 use crate::horizons_view::{HorizonsEvent, HorizonsView};
 use crate::i18n;
 use crate::life_clock_view::{LifeClockEvent, LifeClockPaletteMode, LifeClockView};
 use crate::matrix_view::{self, MatrixView};
 use crate::release_notes::{self, ReleaseNotes};
-use crate::reminders::{self, Notice, Notices};
+use crate::reminders::ReminderController;
+use crate::runtime::AppRuntime;
 use crate::search_modal::{SearchEvent, SearchModal};
-use crate::settings_window::{self, SettingsEvent, SettingsWindow};
+use crate::settings_window;
 use crate::sidebar::{self, Section};
+use crate::sync_loop::SyncController;
 use crate::title_bar::{self, ShowReleaseNotes, TitleBar};
 use crate::todo_view::TodoView;
+use crate::window_registry::WindowRegistry;
+use crate::window_router::WindowRouter;
 
 /// Handles Escape for an active plugin modal: closes any open `Select` popover inside a `View`
 /// modal first, otherwise dismisses the modal via `plugin_ui::dismiss_active_plugin_modal`
@@ -49,7 +51,6 @@ pub(crate) fn dismiss_plugin_modal(cx: &mut App) -> bool {
 
 trait WorkspaceSection {
     fn set_section_active(&self, active: bool, cx: &mut App);
-    fn sync_section_external(&self, cx: &mut App);
     fn focus_section(&self, window: &mut Window, cx: &mut App);
     fn render_section(&self) -> AnyElement;
 }
@@ -60,10 +61,6 @@ macro_rules! impl_workspace_section {
             impl WorkspaceSection for gpui::Entity<$view> {
                 fn set_section_active(&self, active: bool, cx: &mut App) {
                     self.update(cx, |view, cx| view.set_active(active, cx));
-                }
-
-                fn sync_section_external(&self, cx: &mut App) {
-                    self.update(cx, |view, cx| view.sync_external(cx));
                 }
 
                 fn focus_section(&self, window: &mut Window, cx: &mut App) {
@@ -92,6 +89,7 @@ impl_workspace_section!(
 pub struct AppView {
     pub(crate) store: Rc<Store>,
     section: Section,
+    visible: bool,
     pub(crate) todo: gpui::Entity<TodoView>,
     pub(crate) calendar: gpui::Entity<CalendarView>,
     pub(crate) horizons: gpui::Entity<HorizonsView>,
@@ -102,28 +100,18 @@ pub struct AppView {
     pub(crate) habits: gpui::Entity<HabitView>,
     pub(crate) focus: gpui::Entity<FocusView>,
     plugin_views: HashMap<(String, String), gpui::Entity<PluginView>>,
-    window_handle: Option<gpui::WindowHandle<Self>>,
+    window_handle: gpui::WindowHandle<Self>,
     title_bar: gpui::Entity<TitleBar>,
     pub(crate) search: Option<gpui::Entity<SearchModal>>,
     search_return_focus: Option<gpui::FocusHandle>,
     draft_exit: Option<draft_exit::DraftExit>,
     pub(crate) account_menu_open: bool,
-    notices: Notices,
     notices_open: bool,
-    active_alerts: Vec<Notice>,
-    sync: crate::sync::SyncStatus,
-    sync_task: Option<gpui::Task<()>>,
-    sync_generation: u64,
-    cloud_sse_stop: Option<Arc<AtomicBool>>,
-    cloud_sse_task: Option<gpui::Task<()>>,
-    cloud_push_debounce: Option<gpui::Task<()>>,
-    /// Cached `store.sync_mode() != SyncMode::Off` so `render` never queries SQLite every frame.
-    pub(crate) has_sync_config: bool,
+    pub(crate) reminders: gpui::Entity<ReminderController>,
+    pub(crate) timer: gpui::Entity<FocusController>,
+    sync: gpui::Entity<SyncController>,
     /// Cached `tray::always_on_top` so `render_account_menu` never queries SQLite every frame.
     always_on_top: bool,
-    /// Cached tray tooltip derived from `focus.running_clock()` so unchanged notifications
-    /// skip redundant Win32 `Shell_NotifyIconW` calls and full `AppView` re-renders.
-    last_tray_tooltip: String,
     /// Settings → Features: the sections shown in the sidebar.
     pub(crate) features: fern_core::Features,
     /// Full rail item order including plugin sidebar views.
@@ -133,13 +121,11 @@ pub struct AppView {
     /// The rail icon currently being dragged, and the order before the drag started (for Escape).
     dragging_rail: Option<Section>,
     rail_drag_origin: Option<Vec<RailItemId>>,
-    pub(crate) settings: Option<gpui::WindowHandle<SettingsWindow>>,
     update_notice: Option<Rc<ReleaseNotes>>,
     /// The Statistics page opened from the account menu, which covers the whole window.
     statistics_open: bool,
     /// The sidebar icon under the pointer, whose name shows beside it.
     nav_hovered: Option<Section>,
-    _modal_escape_sub: gpui::Subscription,
     last_window_state: Option<desktop_common::window_state::MainWindowState>,
     window_bounds_save_task: Option<gpui::Task<()>>,
     #[cfg(test)]
@@ -147,104 +133,54 @@ pub struct AppView {
 }
 
 impl AppView {
-    pub fn try_quit(main_window: gpui::WindowHandle<Self>, cx: &mut App) -> bool {
-        let can_quit = main_window
-            .update(cx, |view, window, cx| {
-                let ok = view.prepare_exit(ExitIntent::Quit, window, cx);
-                if !ok {
-                    crate::tray::restore_main_window();
-                    window.activate_window();
-                } else {
-                    view.flush_window_state(cx);
-                    view.unmount_all_plugin_views(cx);
-                    view.close_settings(cx);
-                }
-                ok
-            })
-            .unwrap_or(true);
-        if !can_quit {
-            return false;
-        }
-        crate::shutdown::AppShutdown::run_once(cx);
-        cx.quit();
-        true
-    }
-
-    pub fn register_window_actions(main_window: gpui::WindowHandle<Self>, cx: &mut App) {
-        // Action dispatch may be using the active window. Wait until GPUI has put it back.
-        cx.on_action(move |_: &CloseWindow, cx| {
-            let target = cx.active_window().unwrap_or_else(|| main_window.into());
-            cx.defer(move |cx| {
-                if target == main_window.into() {
-                    let _ = main_window.update(cx, |view, window, cx| {
-                        if crate::tray::hide_to_tray() {
-                            return;
-                        }
-                        if view.prepare_exit(ExitIntent::Close, window, cx) {
-                            view.shutdown_for_main_window_close(cx);
-                            window.remove_window();
-                        }
-                    });
-                } else if let Some(settings) = target.downcast::<SettingsWindow>() {
-                    let _ = settings.update(cx, |settings, window, cx| settings.close(window, cx));
-                } else if let Some(sticky) = target.downcast::<crate::sticky_note::StickyNote>() {
-                    // StickyNote handles CloseWindow itself when focused; if Ctrl+W bubbles here
-                    // while unfocused, forget it before removing its window across every OS.
-                    let _ = sticky.update(cx, |note, window, cx| note.close_and_forget(window, cx));
-                } else {
-                    let _ = target.update(cx, |_, window, _| window.remove_window());
-                }
-            });
-        });
-        cx.on_action(move |_: &Quit, cx| {
-            cx.defer(move |cx| {
-                Self::try_quit(main_window, cx);
-            });
-        });
-    }
-
     #[cfg(test)]
     pub fn new(store: Rc<Store>, first_start: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initial_prefs = store.preferences().unwrap_or_default();
-        Self::new_with_preferences(store, initial_prefs, first_start, window, cx)
+        AppRuntime::install(store, initial_prefs, cx);
+        Self::workspace(first_start, window, cx)
     }
 
-    pub fn new_with_preferences(
-        store: Rc<Store>,
-        initial_prefs: fern_core::Preferences,
-        first_start: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub(crate) fn workspace(first_start: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let runtime = cx.global::<AppRuntime>();
+        let store = runtime.store.clone();
+        let store_features = runtime.preferences.features;
+        let rail_items = runtime.preferences.rail_items.clone();
+        let timer = runtime.focus.clone();
+        let reminders = runtime.reminders.clone();
+        let sync = runtime.sync.clone();
+        let window_handle = gpui::WindowHandle::<Self>::new(window.window_handle().window_id());
+        let restore_session = WindowRegistry::mru(cx).is_none();
+        WindowRegistry::focused(window_handle, cx);
         let app_view = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            #[cfg(not(windows))]
-            if crate::tray::hide_to_tray() {
-                return false;
-            }
-            app_view.update(cx, |view, cx| {
-                if !view.prepare_exit(ExitIntent::Close, window, cx) {
-                    return false;
-                }
-                view.shutdown_for_main_window_close(cx);
-                true
-            }).unwrap_or(true)
+            app_view.update(cx, |view, cx| view.prepare_close(window, cx)).unwrap_or(true)
         });
-        desktop_common::ActivePreferences::sync_from_preferences(
-            &initial_prefs,
-            desktop_common::sound::enabled(&store),
-            cx,
-        );
         desktop_common::motion::refresh(cx);
-        cx.observe_window_activation(window, |_, window, cx| {
+        cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
+                WindowRegistry::focused(this.window_handle, cx);
                 desktop_common::motion::refresh(cx);
             }
         }).detach();
-        let store_features = initial_prefs.features;
-        let rail_items = initial_prefs.rail_items.clone();
+        cx.observe_window_visibility(window, |this, visibility, _, cx| {
+            this.visible = visibility.is_visible();
+            this.sync_active_section(cx);
+            if this.visible {
+                cx.notify();
+            }
+        }).detach();
+        cx.observe(&timer, |_, _, cx| cx.notify()).detach();
+        cx.observe(&reminders, |_, _, cx| cx.notify()).detach();
+        cx.observe(&sync, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<WindowRegistry>(|_, cx| cx.notify()).detach();
+        cx.observe_global_in::<AppRuntime>(window, |this, window, cx| {
+            this.apply_settings_changes(window, cx);
+        }).detach();
         let initial_section = Section::Tasks;
-        let todo = cx.new(|cx| TodoView::new(store.clone(), window, cx));
+        let todo = cx.new(|cx| TodoView::for_workspace(store.clone(), window, restore_session, cx));
+        cx.subscribe(&todo, |_, _, crate::todo_view::OpenInNewWindow(view), cx| {
+            WindowRouter::request(Some(view.clone()), cx);
+        }).detach();
         let calendar = cx.new(|cx| CalendarView::new_inactive(store.clone(), window, cx));
         // A task clicked in the calendar opens in the task list with its details.
         cx.subscribe_in(&calendar, window, |this, _, calendar_view::OpenTask(id), window, cx| {
@@ -266,7 +202,7 @@ impl AppView {
         cx.subscribe_in(&calendar, window, |this, _, crate::task_detail::StartFocus(id, title, stopwatch), window, cx| {
             let (target, stopwatch) = ((*id, title.clone()), *stopwatch);
             if this.select(Section::Pomodoro, window, cx) {
-                this.focus.update(cx, |focus, cx| focus.start_for(Some(target.0), target.1, stopwatch, cx));
+                this.timer.update(cx, |focus, cx| focus.start_for(Some(target.0), target.1, stopwatch, cx));
             }
         })
         .detach();
@@ -281,7 +217,7 @@ impl AppView {
         cx.subscribe_in(&todo, window, |this, _, crate::task_detail::StartFocus(id, title, stopwatch), window, cx| {
             let (target, stopwatch) = ((*id, title.clone()), *stopwatch);
             if this.select(Section::Pomodoro, window, cx) {
-                this.focus.update(cx, |focus, cx| focus.start_for(Some(target.0), target.1, stopwatch, cx));
+                this.timer.update(cx, |focus, cx| focus.start_for(Some(target.0), target.1, stopwatch, cx));
             }
         })
         .detach();
@@ -295,7 +231,7 @@ impl AppView {
         cx.subscribe_in(&todo, window, |this, _, event: &crate::todo_view::StartHabitFocus, window, cx| {
             let (habit_id, title, stopwatch) = (event.habit_id, event.title.clone(), event.stopwatch);
             if this.select(Section::Pomodoro, window, cx) {
-                this.focus.update(cx, |focus, cx| focus.start_for_habit(Some(habit_id), title, stopwatch, cx));
+                this.timer.update(cx, |focus, cx| focus.start_for_habit(Some(habit_id), title, stopwatch, cx));
             }
         })
         .detach();
@@ -309,7 +245,7 @@ impl AppView {
                 } => {
                     let (target, stopwatch) = ((*task_id, title.clone()), *stopwatch);
                     if this.select(Section::Pomodoro, window, cx) {
-                        this.focus
+                        this.timer
                             .update(cx, |focus, cx| focus.start_for(Some(target.0), target.1, stopwatch, cx));
                     }
                 }
@@ -327,7 +263,7 @@ impl AppView {
         cx.subscribe_in(&matrix, window, |this, _, crate::task_detail::StartFocus(id, title, stopwatch), window, cx| {
             let (target, stopwatch) = ((*id, title.clone()), *stopwatch);
             if this.select(Section::Pomodoro, window, cx) {
-                this.focus.update(cx, |focus, cx| focus.start_for(Some(target.0), target.1, stopwatch, cx));
+                this.timer.update(cx, |focus, cx| focus.start_for(Some(target.0), target.1, stopwatch, cx));
             }
         })
         .detach();
@@ -347,24 +283,11 @@ impl AppView {
         cx.subscribe_in(&habits, window, |this, _, event: &crate::habit_view::StartFocus, window, cx| {
             let (habit_id, title, stopwatch) = (event.habit_id, event.title.clone(), event.stopwatch);
             if this.select(Section::Pomodoro, window, cx) {
-                this.focus.update(cx, |focus, cx| focus.start_for_habit(habit_id, title, stopwatch, cx));
+                this.timer.update(cx, |focus, cx| focus.start_for_habit(habit_id, title, stopwatch, cx));
             }
         })
         .detach();
-        let focus = cx.new(|cx| FocusView::new_inactive(store.clone(), cx));
-        cx.observe(&focus, |this, focus, cx| {
-            let tip = match focus.read(cx).running_clock() {
-                Some((clock, true)) => format!("Fern — {clock} (Paused)"),
-                Some((clock, false)) => format!("Fern — {clock}"),
-                None => "Fern".to_owned(),
-            };
-            if this.last_tray_tooltip != tip {
-                crate::tray::set_tooltip(&tip);
-                this.last_tray_tooltip = tip;
-                cx.notify();
-            }
-        })
-        .detach();
+        let focus = cx.new(|cx| FocusView::with_controller(timer.clone(), false, cx));
         cx.subscribe_in(&focus, window, |this, _, crate::focus_view::StatsClosed, window, cx| {
             this.statistics_open = false;
             this.sync_active_section(cx);
@@ -375,9 +298,6 @@ impl AppView {
             cx.notify();
         })
         .detach();
-        let window_handle = window.window_handle().downcast::<Self>();
-        let has_sync_config =
-            !matches!(store.sync_mode(), Ok(fern_core::sync::SyncMode::Off) | Err(_));
         let always_on_top = crate::tray::TrayPrefs::current(&store, cx).always_on_top;
         // Development builds can share the user database and must leave its update notice intact.
         let update_notice = if cfg!(all(debug_assertions, not(test))) {
@@ -395,9 +315,16 @@ impl AppView {
             this.open_settings(Some(notes.clone()), window, cx);
         })
         .detach();
-        cx.observe_global::<crate::tray::TrayPrefs>(|this, cx| {
-            this.always_on_top = cx.global::<crate::tray::TrayPrefs>().always_on_top;
-            cx.notify();
+        if always_on_top {
+            desktop_common::sticky_windows::set_topmost(window, true);
+        }
+        cx.observe_global_in::<crate::tray::TrayPrefs>(window, |this, window, cx| {
+            let topmost = cx.global::<crate::tray::TrayPrefs>().always_on_top;
+            if this.always_on_top != topmost {
+                this.always_on_top = topmost;
+                desktop_common::sticky_windows::set_topmost(window, topmost);
+                cx.notify();
+            }
         })
         .detach();
         cx.observe_global::<PluginBus>(|this, cx| {
@@ -405,39 +332,13 @@ impl AppView {
         })
         .detach();
         cx.observe_global::<desktop_common::celebration::Celebration>(|_, cx| cx.notify()).detach();
-        cx.observe_global::<i18n::CurrentLocale>(|_, cx| {
-            let code = cx.global::<i18n::CurrentLocale>().0.code().to_owned();
-            PluginHost::set_appearance(Some(code), None, cx);
-        })
-        .detach();
-        cx.observe_global::<desktop_common::data_version::DataVersion>(|this, cx| {
-            this.schedule_cloud_push_debounce(cx);
-        })
-        .detach();
-        cx.observe_global::<desktop_common::sync::LiveCloudSnapshot>(|this, cx| {
-            // Settings can discover a missing vault before the sync worker does.
-            if Self::cloud_needs_sign_in(cx)
-                && (this.cloud_sse_task.is_some() || this.sync_task.is_some() || this.cloud_push_debounce.is_some())
-            {
-                this.handle_cloud_session_expired(cx);
-            }
-            cx.notify();
-        })
-        .detach();
-        let _modal_escape_sub = cx.intercept_keystrokes(|event, _window, cx| {
-            if event.keystroke.key == "escape"
-                && !event.keystroke.modifiers.modified()
-                && dismiss_plugin_modal(cx)
-            {
-                cx.stop_propagation();
-            }
-        });
         // Mutated only by the debug-build dev state below.
         #[cfg_attr(not(debug_assertions), allow(unused_mut))]
         let mut this = Self {
             title_bar,
             store,
             section: initial_section,
+            visible: window.is_visible(),
             todo,
             calendar,
             horizons,
@@ -453,28 +354,19 @@ impl AppView {
             search_return_focus: None,
             draft_exit: None,
             account_menu_open: false,
-            notices: Notices::default(),
             notices_open: false,
-            active_alerts: Vec::new(),
-            sync: crate::sync::SyncStatus::Off,
-            sync_task: None,
-            sync_generation: 0,
-            cloud_sse_stop: None,
-            cloud_sse_task: None,
-            cloud_push_debounce: None,
-            has_sync_config,
+            reminders,
+            timer,
+            sync,
             always_on_top,
-            last_tray_tooltip: "Fern".to_owned(),
             features: store_features,
             rail_items,
             rail_scroll: gpui::ScrollHandle::new(),
             dragging_rail: None,
             rail_drag_origin: None,
-            settings: None,
             update_notice,
             statistics_open: false,
             nav_hovered: None,
-            _modal_escape_sub,
             last_window_state: (!window.is_fullscreen()).then(|| desktop_common::window_state::capture(window)),
             window_bounds_save_task: None,
             #[cfg(test)]
@@ -485,10 +377,6 @@ impl AppView {
             this.title_bar.update(cx, |_, cx| cx.notify());
         })
         .detach();
-        reminders::start(this.store.clone(), window.window_handle(), cx);
-        cx.set_global(crate::LiveSyncStatus(this.sync.clone()));
-        this.start_sync(cx);
-        settings_window::apply(&initial_prefs, window, cx);
         // "Follow System Dark Mode" tracks the system's appearance while the app runs.
         cx.observe_window_appearance(window, |this, window, cx| {
             let preferences = this.store.preferences().unwrap_or_default();
@@ -519,7 +407,7 @@ impl AppView {
         }));
     }
 
-    fn flush_window_state(&mut self, cx: &App) {
+    pub(crate) fn flush_window_state(&mut self, cx: &App) {
         self.todo.read(cx).save_tab_session();
         self.window_bounds_save_task = None;
         if let Some(state) = &self.last_window_state {
@@ -527,17 +415,19 @@ impl AppView {
         }
     }
 
-    fn shutdown_for_main_window_close(&mut self, cx: &mut Context<Self>) {
-        self.stop_cloud_realtime(cx);
-        self.flush_window_state(cx);
-        self.unmount_all_plugin_views(cx);
-        self.close_settings(cx);
-        PluginHost::shutdown(cx);
+    pub(crate) fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.prepare_exit(ExitIntent::Close, window, cx) {
+            crate::tray::restore_window(window);
+            window.activate_window();
+            return false;
+        }
+        self.finish_close(cx);
+        true
     }
 
-    pub fn prepare_for_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = self.prepare_to_leave_calendar(window, cx);
-        self.shutdown_for_main_window_close(cx);
+    pub(crate) fn finish_close(&mut self, cx: &mut Context<Self>) {
+        self.flush_window_state(cx);
+        self.unmount_all_plugin_views(cx);
     }
 
     fn prepare_to_leave_calendar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -587,18 +477,7 @@ impl AppView {
             } else {
                 !stats && current == sec
             };
-            widget.set_section_active(active, cx);
-        }
-    }
-
-    pub(crate) fn reload_from_external(&mut self, cx: &mut Context<Self>) {
-        crate::sticky_note::data_changed(cx.entity_id(), cx);
-        self.reload_all(cx);
-    }
-
-    fn sync_external_all(&self, cx: &mut Context<Self>) {
-        for (_, widget) in self.builtin_sections() {
-            widget.sync_section_external(cx);
+            widget.set_section_active(self.visible && active, cx);
         }
     }
 
@@ -670,7 +549,6 @@ impl AppView {
 
     fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(search) = self.search.take() else { return false };
-        SearchModal::clear_plugin_search_hits(cx);
         // Dismissing search should resume the same editor, tab or list. A result
         // that navigates elsewhere can then focus its own destination.
         if let Some(previous) = self.search_return_focus.take()
@@ -691,6 +569,7 @@ impl AppView {
         cx.subscribe_in(&search, window, |this, _, event, window, cx| {
             this.close_search(window, cx);
             match event {
+                SearchEvent::NewWindow => WindowRouter::request(None, cx),
                 SearchEvent::OpenTask(id) => {
                     this.open_task(*id, window, cx);
                 }
@@ -715,11 +594,11 @@ impl AppView {
                     let target = Section::Tasks;
                     if desktop_common::plugin_bus::PluginHooksGlobal::global(cx)
                         .is_some_and(|hooks| hooks.is_active())
-                        && let Some(win) = this.window_handle
                     {
+                        let win = this.window_handle;
                         let (lists, preferences) = this.quick_add_context();
                         crate::quick_add_window::run_quick_add_plugins(
-                            win,
+                            Some(win),
                             vec![query],
                             None,
                             None,
@@ -793,7 +672,6 @@ impl AppView {
             return false;
         }
         crate::sticky_note::data_changed(cx.entity_id(), cx);
-        self.reload_all(cx);
         true
     }
 
@@ -830,7 +708,7 @@ impl AppView {
         }
     }
 
-    fn show_view(&mut self, view: fern_core::View, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_view(&mut self, view: fern_core::View, window: &mut Window, cx: &mut Context<Self>) {
         if self.select(Section::Tasks, window, cx) {
             self.todo.update(cx, |todo, cx| todo.select_view(view, window, cx));
         }
@@ -846,36 +724,11 @@ impl AppView {
         cx.notify();
     }
 
-    fn close_settings(&mut self, cx: &mut Context<Self>) {
-        if let Some(settings) = self.settings.take() {
-            let _ = settings.update(cx, |settings, window, cx| settings.close_now(window, cx));
-        }
-    }
-
     fn apply_settings_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Sync preferences and feature flags before reloading views so every view sees them live.
-        let prefs = self.store.preferences().unwrap_or_default();
-        desktop_common::ActivePreferences::sync_from_preferences(
-            &prefs,
-            desktop_common::sound::enabled(&self.store),
-            cx,
-        );
+        let prefs = &cx.global::<AppRuntime>().preferences;
         self.features = prefs.features;
-        self.rail_items = prefs.rail_items;
-        // The default list, smart list visibility, mini calendar, week start and horizons flag show up in the views.
-        self.sync_external_all(cx);
-        self.has_sync_config =
-            !matches!(self.store.sync_mode(), Ok(fern_core::sync::SyncMode::Off) | Err(_));
-        self.sync_generation = self.sync_generation.wrapping_add(1);
-        self.refresh_cloud_snapshot_from_store(cx);
-        if self.has_sync_config {
-            self.start_sync(cx);
-        } else {
-            self.sync_task = None;
-            self.stop_cloud_realtime(cx);
-            if self.sync != crate::sync::SyncStatus::Off {
-                self.set_sync_status(crate::sync::SyncStatus::Off, cx);
-            }
+        if self.dragging_rail.is_none() {
+            self.rail_items = prefs.rail_items.clone();
         }
         if !self.section.enabled(self.features) {
             self.select(Section::Tasks, window, cx);
@@ -889,10 +742,10 @@ impl AppView {
     }
 
     fn sync_or_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if Self::cloud_needs_sign_in(cx) {
+        if SyncController::cloud_needs_sign_in(cx) {
             self.open_settings_page(settings_window::Page::Cloud, window, cx);
         } else {
-            self.sync_now(cx);
+            AppRuntime::sync_now(cx);
         }
     }
 
@@ -916,7 +769,7 @@ impl AppView {
         if notes.is_some() {
             self.close_search(window, cx);
         }
-        if let Some(settings) = self.settings {
+        if let Some(settings) = WindowRegistry::settings(cx) {
             let reused = settings.update(cx, |settings, settings_window, cx| {
                 if settings.is_closing() {
                     return false;
@@ -936,12 +789,9 @@ impl AppView {
                 cx.notify();
                 return;
             }
-            self.settings = None;
+            WindowRegistry::set_settings(None, cx);
         }
-        let weak_for_sync = cx.weak_entity();
-        let sync_now_cb: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
-            let _ = weak_for_sync.update(cx, |this, cx| this.sync_now(cx));
-        });
+        let sync_now_cb: Rc<dyn Fn(&mut App)> = Rc::new(AppRuntime::sync_now);
         let handle = match settings_window::open(
             self.store.clone(),
             notes,
@@ -956,19 +806,7 @@ impl AppView {
                 return;
             }
         };
-        if let Ok(settings) = handle.update(cx, |_, _, cx| cx.entity()) {
-            cx.subscribe_in(&settings, window, move |this, _, event, window, cx| match event {
-                SettingsEvent::Changed => this.apply_settings_changes(window, cx),
-                SettingsEvent::Dismissed => {
-                    if this.settings == Some(handle) {
-                        this.settings = None;
-                        cx.notify();
-                    }
-                }
-            })
-            .detach();
-        }
-        self.settings = Some(handle);
+        AppRuntime::watch_settings(handle, cx);
         cx.notify();
     }
 
@@ -1089,7 +927,7 @@ impl AppView {
             cx.notify();
         }
         #[cfg(not(test))]
-        if !crate::tray::hide_to_tray_if_enabled() {
+        if !crate::tray::hide_to_tray_if_enabled(window, cx) {
             window.minimize_window();
         }
     }
@@ -1100,17 +938,6 @@ impl AppView {
         cx.notify();
     }
 
-    /// Starts a Pomodoro (`stopwatch == false`) or stopwatch (`stopwatch == true`) from the tray
-    /// without opening the main window, and opens the floating mini clock.
-    pub fn start_focus_from_tray(&mut self, stopwatch: bool, cx: &mut Context<Self>) {
-        self.focus.update(cx, |focus, cx| focus.start_mode(stopwatch, cx));
-        crate::focus_view::focus_mini::open(self.focus.clone(), cx);
-    }
-
-    /// Opens or closes the floating focus mini window (global shortcut).
-    pub fn toggle_focus_mini(&mut self, cx: &mut Context<Self>) {
-        crate::focus_view::focus_mini::toggle(self.focus.clone(), cx);
-    }
 }
 
 impl Render for AppView {
@@ -1155,7 +982,7 @@ impl Render for AppView {
             .filter(|s| s.signed_in)
             .map(|snap| {
                 let status = theme.status();
-                let dot = if matches!(self.sync, crate::sync::SyncStatus::Failed(_)) {
+                let dot = if matches!(self.sync.read(cx).sync, crate::sync::SyncStatus::Failed(_)) {
                     Some(status.error)
                 } else {
                     match snap.realtime {
@@ -1180,26 +1007,26 @@ impl Render for AppView {
             PopoverAttachment::new(Placement::RightTop, self.render_account_menu(window, cx)).into_any_element()
         });
         let features = self.features;
-        let syncing = matches!(self.sync, crate::sync::SyncStatus::Running);
+        let syncing = matches!(self.sync.read(cx).sync, crate::sync::SyncStatus::Running);
         let sync_finished = ui::motion::change(
             "sync-finished", syncing, std::time::Duration::from_millis(940), window, cx,
-        ).is_some_and(|(previous, _)| previous && matches!(self.sync, crate::sync::SyncStatus::Done(_)));
-        let sync_button = self.has_sync_config.then(|| sidebar::SyncButton {
+        ).is_some_and(|(previous, _)| previous && matches!(self.sync.read(cx).sync, crate::sync::SyncStatus::Done(_)));
+        let sync_button = self.sync.read(cx).has_sync_config.then(|| sidebar::SyncButton {
             running: syncing,
             confirmed: sync_finished,
-            tooltip: self.sync_tooltip(i18n::t(cx), cx),
-            failed: matches!(self.sync, crate::sync::SyncStatus::Failed(_)),
+            tooltip: self.sync.read(cx).sync_tooltip(i18n::t(cx), cx),
+            failed: matches!(self.sync.read(cx).sync, crate::sync::SyncStatus::Failed(_)),
             on_click: Box::new(cx.listener(|this, _, window, cx| this.sync_or_sign_in(window, cx))),
         });
         let bell_panel = if self.notices_open {
             Some(self.render_notices(cx))
-        } else if self.settings.is_none() && self.search.is_none() && !self.account_menu_open {
+        } else if WindowRegistry::settings(cx).is_none() && self.search.is_none() && !self.account_menu_open {
             self.render_update_notice(cx)
         } else {
             None
         };
         let bell = sidebar::Bell {
-            unread: self.notices.unread,
+            unread: self.reminders.read(cx).notices.unread,
             on_click: Box::new(cx.listener(|this, _, _, cx| {
                 this.update_notice = None;
                 let open = !this.notices_open;
@@ -1209,7 +1036,7 @@ impl Render for AppView {
         };
 
         let main_panel = if !self.statistics_open {
-            let focus_clock = self.focus.read(cx).running_clock();
+            let focus_clock = self.timer.read(cx).running_clock();
             let plugin_view_entity = if let Section::Plugin {
                 ref plugin_id,
                 ref view_id,
@@ -1263,6 +1090,11 @@ impl Render for AppView {
             .min_h_0()
             .w_full()
             .key_context("Workspace")
+            .on_action(cx.listener(|this, _: &crate::actions::CloseWindow, window, cx| {
+                if this.prepare_close(window, cx) {
+                    window.remove_window();
+                }
+            }))
             .on_action(cx.listener(Self::minimize_window))
             .on_action(cx.listener(Self::toggle_fullscreen))
             .on_action(cx.listener(Self::new_task))
@@ -1312,10 +1144,10 @@ impl Render for AppView {
                 }
             }))
             .on_action(cx.listener(|this, _: &TogglePause, _, cx| {
-                this.focus.update(cx, |focus, cx| focus.toggle_pause_or_start(cx));
+                this.timer.update(cx, |focus, cx| focus.toggle_pause_or_start(cx));
             }))
             .on_action(cx.listener(|this, _: &StartStop, window, cx| {
-                this.focus.update(cx, |focus, cx| focus.start_or_end(window, cx));
+                this.timer.update(cx, |focus, cx| focus.start_or_end(window, cx));
             }))
             .items_start()
             .bg(theme.colors().background)
@@ -1373,6 +1205,7 @@ impl Render for AppView {
             .child(render_plugin_overlays(window, cx))
             .child(ui::motion::PanelExits)
             .children(self.render_draft_exit(window, cx))
+            .children(crate::task_detail::render_text_conflict(window, cx))
             // A ring under a finger held long enough: lifting it opens the context menu.
             .when_some(crate::touch::held(), |el, at| {
                 let accent = theme.colors().accent;

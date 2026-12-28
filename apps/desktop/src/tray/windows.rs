@@ -12,14 +12,14 @@ use windows::Win32::UI::Shell::{
     SetWindowSubclass, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos, GetSystemMetrics,
-    HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDI_APPLICATION, IMAGE_ICON, IsIconic, IsWindowVisible,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DestroyIcon, DestroyMenu, DestroyWindow, GetCursorPos, GetSystemMetrics,
+    HICON, IDI_APPLICATION, IMAGE_ICON, IsIconic, IsWindowVisible,
     LR_DEFAULTCOLOR, LoadIconW, LoadImageW, MF_CHECKED, MF_POPUP, MF_SEPARATOR,
     MF_STRING, MF_UNCHECKED, PostMessageW, RegisterWindowMessageW, SIZE_MINIMIZED, SM_CXSMICON,
-    SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetForegroundWindow, SetWindowPos, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW,
+    SetForegroundWindow, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
     TrackPopupMenu, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NCDESTROY, WM_NULL,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -69,7 +69,9 @@ struct State {
 }
 
 thread_local! {
-    // Only the main window installs this subclass. Its messages run on the UI thread.
+    // The hidden native window receives tray events and IPC even with no
+    // workspaces. Only a sole workspace can be minimized into the tray.
+    static MINIMIZE_TARGET: Cell<Option<HWND>> = const { Cell::new(None) };
     static STATE: Cell<Option<State>> = const { Cell::new(None) };
     static LABELS: RefCell<TrayLabels> = RefCell::new(TrayLabels::from_strings(i18n::Locale::En.strings()));
     static SENDER: RefCell<Option<UnboundedSender<TrayAction>>> = const { RefCell::new(None) };
@@ -123,11 +125,10 @@ pub(super) fn set_always_on_top(topmost: bool) {
     if let Some(mut state) = STATE.get() {
         state.always_on_top = topmost;
         STATE.set(Some(state));
-        apply_topmost(state.hwnd, topmost);
     }
 }
 
-pub(super) fn hide_to_tray() -> bool {
+fn hide(hwnd: HWND) -> bool {
     let Some(mut state) = STATE.get() else {
         return false;
     };
@@ -147,18 +148,18 @@ pub(super) fn hide_to_tray() -> bool {
     }
     state.hidden_in_tray = true;
     STATE.set(Some(state));
-    let _ = unsafe { ShowWindow(state.hwnd, SW_HIDE) };
+    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
     true
 }
 
-pub(super) fn hide_to_tray_if_enabled() -> bool {
+pub(super) fn hide_to_tray_if_enabled(window: &Window) -> bool {
     let Some(state) = STATE.get() else {
         return false;
     };
     if !state.enabled || state.quitting {
         return false;
     }
-    hide_to_tray()
+    desktop_common::win32::hwnd_from_window(window).is_some_and(hide)
 }
 
 pub(super) fn prepare_quit() {
@@ -166,21 +167,32 @@ pub(super) fn prepare_quit() {
         state.quitting = true;
         STATE.set(Some(state));
     }
+    set_minimize_target(None);
     remove_icon();
+    if let Some(state) = STATE.get() {
+        let _ = unsafe { DestroyWindow(state.hwnd) };
+    }
 }
 
-pub(super) fn restore_main_window() -> bool {
+pub(super) fn restore_window(window: &Window) -> bool {
+    let Some(hwnd) = desktop_common::win32::hwnd_from_window(window) else { return false };
     let Some(mut state) = STATE.get() else {
         return false;
     };
     state.hidden_in_tray = false;
     STATE.set(Some(state));
-    restore(state.hwnd);
+    restore(hwnd);
     true
 }
 
 pub(super) fn update_labels(labels: TrayLabels) {
     LABELS.with(|slot| *slot.borrow_mut() = labels);
+}
+
+pub(super) fn register_ipc_window(dir: &std::path::Path) {
+    if let Some(state) = STATE.get() {
+        crate::single_instance::register_ipc_window(dir, state.hwnd);
+    }
 }
 
 pub(super) fn prepare_channel() -> UnboundedReceiver<TrayAction> {
@@ -189,21 +201,30 @@ pub(super) fn prepare_channel() -> UnboundedReceiver<TrayAction> {
     rx
 }
 
-pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
-    let Some(hwnd) = desktop_common::win32::hwnd_from_window(window) else {
-        return;
+pub(super) fn init(_window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
+    // A hidden top-level window also receives the TaskbarCreated broadcast
+    // when Explorer restarts. A message-only window would miss it.
+    let hwnd = match unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW, w!("STATIC"), w!("Fern"), WS_POPUP,
+            0, 0, 0, 0, None, None, None, None,
+        )
+    } {
+        Ok(hwnd) => hwnd,
+        Err(err) => {
+            desktop_common::logging::log_error("tray", format!("failed to create tray window: {err}"));
+            return;
+        }
     };
     if !unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) }.as_bool() {
+        let _ = unsafe { DestroyWindow(hwnd) };
         desktop_common::logging::log_error("tray", "failed to install the notification area handler");
         return;
     }
     update_labels(labels);
-    if prefs.always_on_top {
-        apply_topmost(hwnd, true);
-    }
     let icon = add_icon(hwnd);
     if let Ok(dir) = crate::data_dir() {
-        crate::single_instance::register_window(&dir, hwnd);
+        crate::single_instance::register_ipc_window(&dir, hwnd);
     }
     STATE.set(Some(State {
         hwnd,
@@ -271,15 +292,6 @@ fn refresh_icon(state: &mut State) {
         state.icon_spec = Some(spec);
     } else if let Some(hicon) = owned {
         let _ = unsafe { DestroyIcon(hicon) };
-    }
-}
-
-fn apply_topmost(hwnd: HWND, topmost: bool) {
-    let after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
-    if let Err(err) =
-        unsafe { SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) }
-    {
-        desktop_common::logging::log_error("tray", format!("failed to update always-on-top: {err}"));
     }
 }
 
@@ -408,6 +420,54 @@ fn send_action(action: TrayAction) {
     });
 }
 
+pub(super) fn set_minimize_target(window: Option<&Window>) {
+    let next = window.and_then(desktop_common::win32::hwnd_from_window);
+    if MINIMIZE_TARGET.get() == next {
+        return;
+    }
+    if let Some(hwnd) = MINIMIZE_TARGET.take() {
+        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(minimize_proc), SUBCLASS_ID) };
+        if let Some(mut state) = STATE.get() && state.hidden_in_tray {
+            state.hidden_in_tray = false;
+            STATE.set(Some(state));
+            restore(hwnd);
+        }
+    }
+    if let Some(hwnd) = next
+        && unsafe { SetWindowSubclass(hwnd, Some(minimize_proc), SUBCLASS_ID, 0) }.as_bool()
+    {
+        MINIMIZE_TARGET.set(Some(hwnd));
+    }
+}
+
+unsafe extern "system" fn minimize_proc(
+    hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize,
+) -> LRESULT {
+    match message {
+        WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => {
+            let _ = unsafe { PostMessageW(Some(hwnd), HIDE_MINIMIZED, WPARAM(0), LPARAM(0)) };
+        }
+        HIDE_MINIMIZED => {
+            if STATE.get().is_some_and(|s| s.enabled && !s.hidden_in_tray)
+                && unsafe { IsIconic(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool() }
+            {
+                hide(hwnd);
+            }
+            return LRESULT(0);
+        }
+        WM_NCDESTROY => {
+            MINIMIZE_TARGET.set(None);
+            if let Some(mut state) = STATE.get() {
+                state.hidden_in_tray = false;
+                STATE.set(Some(state));
+            }
+            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(minimize_proc), SUBCLASS_ID) };
+        }
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+}
+
 unsafe extern "system" fn subclass_proc(
     hwnd: HWND,
     message: u32,
@@ -418,46 +478,7 @@ unsafe extern "system" fn subclass_proc(
 ) -> LRESULT {
     if let Some(mut state) = STATE.get() {
         match message {
-            WM_CLOSE if !state.quitting => {
-                if !state.icon_added {
-                    let icon = add_icon(hwnd);
-                    destroy_owned_icon(&mut state.owned_icon);
-                    state.icon_added = icon.added;
-                    state.v4 = icon.v4;
-                    state.owned_icon = icon.owned_icon;
-                    state.icon_spec = icon.spec;
-                }
-                if state.icon_added {
-                    state.hidden_in_tray = true;
-                    STATE.set(Some(state));
-                    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-                    return LRESULT(0);
-                }
-            }
-            WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize && state.enabled && !state.hidden_in_tray => {
-                let _ = unsafe { PostMessageW(Some(hwnd), HIDE_MINIMIZED, WPARAM(0), LPARAM(0)) };
-            }
-            HIDE_MINIMIZED => {
-                if state.enabled
-                    && !state.hidden_in_tray
-                    && unsafe { IsIconic(hwnd).as_bool() && IsWindowVisible(hwnd).as_bool() }
-                {
-                    if !state.icon_added {
-                        let icon = add_icon(hwnd);
-                        destroy_owned_icon(&mut state.owned_icon);
-                        state.icon_added = icon.added;
-                        state.v4 = icon.v4;
-                        state.owned_icon = icon.owned_icon;
-                        state.icon_spec = icon.spec;
-                    }
-                    if state.icon_added {
-                        state.hidden_in_tray = true;
-                        STATE.set(Some(state));
-                        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-                    }
-                }
-                return LRESULT(0);
-            }
+            WM_CLOSE if !state.quitting => return LRESULT(0),
             OPEN_CONTEXT_MENU => {
                 if !state.menu_open && !state.quitting {
                     state.menu_open = true;
@@ -484,17 +505,11 @@ unsafe extern "system" fn subclass_proc(
                     event == WM_RBUTTONUP
                 };
                 if is_select {
-                    state.hidden_in_tray = false;
-                    STATE.set(Some(state));
-                    restore(hwnd);
+                    send_action(TrayAction::Activate);
                 } else if is_context && !state.menu_open {
                     let _ = unsafe { PostMessageW(Some(hwnd), OPEN_CONTEXT_MENU, WPARAM(0), LPARAM(0)) };
                 }
                 return LRESULT(0);
-            }
-            WM_SIZE if state.hidden_in_tray && !unsafe { IsIconic(hwnd).as_bool() } => {
-                state.hidden_in_tray = false;
-                STATE.set(Some(state));
             }
             WM_SETTINGCHANGE if state.icon_added => {
                 refresh_icon(&mut state);
@@ -518,19 +533,13 @@ unsafe extern "system" fn subclass_proc(
                 state.v4 = icon.v4;
                 state.owned_icon = icon.owned_icon;
                 state.icon_spec = icon.spec;
+                STATE.set(Some(state));
                 if !icon.added && state.hidden_in_tray {
-                    state.hidden_in_tray = false;
-                    STATE.set(Some(state));
-                    restore(hwnd);
-                } else {
-                    STATE.set(Some(state));
+                    send_action(TrayAction::Activate);
                 }
             }
             msg if state.activate_instance != 0 && msg == state.activate_instance => {
-                state.hidden_in_tray = false;
-                STATE.set(Some(state));
-                restore(hwnd);
-                send_action(TrayAction::Activate);
+                send_action(TrayAction::Ipc);
                 return LRESULT(0);
             }
             msg if state.reload_data != 0 && msg == state.reload_data => {

@@ -6386,3 +6386,120 @@ fn project_tabs_narrow_pane_preserves_current_tab_and_header_actions(cx: &mut Te
         assert!(current_tab.left() >= wide.left() && current_tab.right() <= wide.right());
     }
 }
+
+#[gpui::test]
+fn workspace_commit_keeps_peer_scroll_selection_local_undo_and_active_row_draft(cx: &mut TestAppContext) {
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let ids: Vec<_> = (0..48).map(|i| db.add_task_at(&format!("Row {i}"), false).unwrap().id).collect();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let left = cx.add_window(|win, cx| TodoView::new(db.clone(), win, cx));
+    let right = cx.add_window(|win, cx| TodoView::for_workspace(db.clone(), win, false, cx));
+    cx.simulate_window_resize(right.into(), gpui::size(px(1200.), px(520.)));
+    right.update(cx, |v, window, cx| {
+        v.list_state.scroll_to(gpui::ListOffset { item_ix: 12, offset_in_item: px(13.) });
+        v.start_title_edit(ids[14], None, window, cx);
+        let (_, input, _) = v.title_edit.as_ref().unwrap();
+        input.update(cx, |input, cx| input.edit("My draft".into(), 2..2, window, cx));
+        cx.notify();
+    }).unwrap();
+    cx.run_until_parked();
+    let top = right.update(cx, |v, _, _| v.list_state.logical_scroll_top()).unwrap();
+    assert!(top.item_ix > 0);
+    let mut peer = gpui::VisualTestContext::from_window(right.into(), cx);
+    let anchor: &'static str = format!("task-row-{}", ids[12]).leak();
+    let before = peer.debug_bounds(anchor).unwrap().top();
+    left.update(cx, |v, _, cx| {
+        v.toggle(ids[35], true, cx);
+        assert!(v.undo.is_some());
+        db.set_title(ids[14], "Peer title").unwrap();
+        v.reload(cx);
+    }).unwrap();
+    cx.run_until_parked();
+    // The first completion adds a section heading above the visible tasks.
+    // The same partially visible row must stay at the same pixel offset.
+    assert_eq!(peer.debug_bounds(anchor).unwrap().top(), before);
+    right.update(cx, |v, _, cx| {
+        assert_eq!(v.view, View::Inbox);
+        assert_eq!(v.selected, Some(ids[14]));
+        assert!(v.undo.is_none());
+        let now = v.list_state.logical_scroll_top();
+        assert_eq!(now.offset_in_item, top.offset_in_item);
+        assert!(v.tasks.iter().any(|t| t.id == ids[14] && t.title == "Peer title"));
+        assert!(v.tasks.iter().any(|t| t.id == ids[35] && t.is_completed()));
+        let (_, input, _) = v.title_edit.as_ref().unwrap();
+        assert_eq!(input.read(cx).text(), "My draft");
+        assert_eq!(input.read(cx).selection(), 2..2);
+        v.finish_title_edit(true, cx);
+        assert!(!task_ui::task_detail::flush_window_text_edits(v.window_handle, cx));
+        assert_eq!(v.detail.read(cx).task_title(), Some("My draft"));
+        assert_eq!(db.task(ids[14]).unwrap().unwrap().title, "Peer title");
+    }).unwrap();
+}
+
+#[gpui::test]
+fn workspace_disk_reload_tracks_project_moves_deletions_and_late_selection(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.db");
+    let db = Rc::new(Store::open(&path).unwrap());
+    let inbox = db.add_task("Inbox task").unwrap().id;
+    let project = db.create_list("Client").unwrap().id;
+    let parent = db.create_list("Work").unwrap().id;
+    let outside = db.add_task("Referenced task").unwrap().id;
+    db.set_list(outside, Some(parent)).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        cx.set_global(desktop_common::DbPath(path));
+    });
+    let left = cx.add_window(|window, cx| TodoView::new(db.clone(), window, cx));
+    let right = cx.add_window(|window, cx| TodoView::for_workspace(db.clone(), window, false, cx));
+    right.update(cx, |view, window, cx| view.select_view(View::List(project), window, cx)).unwrap();
+    left.update(cx, |view, _, cx| {
+        view.drop_on_view(View::List(project), inbox, cx);
+        db.set_list_parent(project, Some(parent)).unwrap();
+        db.rename_list(project, "New name").unwrap();
+        view.reload(cx);
+    }).unwrap();
+    cx.run_until_parked();
+    right.update(cx, |view, _, cx| {
+        assert_eq!(view.view, View::List(project));
+        assert_eq!(view.tasks[0].id, inbox);
+        let current = view.lists.iter().find(|list| list.id == project).unwrap();
+        assert_eq!(current.parent_id, Some(parent));
+        assert_eq!(current.name, "New name");
+        // A task opened from a link may sit outside the selected project.
+        view.reload_external(cx);
+        view.select(outside, cx);
+    }).unwrap();
+    cx.run_until_parked();
+    right.update(cx, |view, _, cx| {
+        assert_eq!(view.selected, Some(outside));
+        assert_eq!(view.detail.read(cx).task_id(), Some(outside));
+        assert!(!view.refresh.is_dirty());
+    }).unwrap();
+    left.update(cx, |view, _, cx| {
+        view.set_view(View::List(project), cx);
+        view.delete(inbox, cx);
+    }).unwrap();
+    cx.run_until_parked();
+    right.update(cx, |view, _, cx| {
+        assert!(view.tasks.is_empty());
+        assert_eq!(view.view, View::List(project));
+        view.quick_add.input.update(cx, |input, cx| input.set_text("Unsent in Client", cx));
+    }).unwrap();
+    left.update(cx, |view, _, cx| {
+        db.delete_list(project).unwrap();
+        view.reload(cx);
+    }).unwrap();
+    cx.run_until_parked();
+    right.update(cx, |view, _, cx| {
+        assert_eq!(view.view, View::Inbox);
+        assert!(!view.lists.iter().any(|list| list.id == project));
+        assert_eq!(view.unavailable_task_text(cx), "Unsent in Client");
+    }).unwrap();
+}

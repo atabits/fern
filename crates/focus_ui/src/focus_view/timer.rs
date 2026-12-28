@@ -6,13 +6,10 @@ use crate::focus_timer::{format_clock, format_stopwatch_clock, pomo_length_ms};
 
 use super::*;
 
-impl FocusView {
+impl FocusController {
     fn prepare_start(&mut self, cx: &mut Context<Self>) -> bool {
         if self.finish_prompt {
             return false;
-        }
-        if self.refresh.is_dirty() {
-            self.reload(cx);
         }
         self.finish(cx);
         if self.running.is_some() {
@@ -124,10 +121,8 @@ impl FocusView {
 
     pub(super) fn set_stopwatch_mode(&mut self, stopwatch: bool, cx: &mut Context<Self>) {
         self.settings.stopwatch_mode = stopwatch;
-        if let Err(err) = self.store.set_setting(MODE_SETTING, if stopwatch { "stopwatch" } else { "pomo" }) {
-            desktop_common::logging::log_error("focus_ui", format!("failed to save the focus mode: {err:#}"));
-        }
-        cx.notify();
+        let mode = if stopwatch { "stopwatch" } else { "pomo" };
+        self.setting_saved(self.store.set_setting(MODE_SETTING, mode), cx);
     }
 
     fn start_timer(&mut self, task: Option<FocusTarget>, on_break: Option<BreakKind>, timer: FocusTimer, cx: &mut Context<Self>) {
@@ -143,7 +138,6 @@ impl FocusView {
             }
         });
         self.running = Some(Running { timer, task, on_break, _ticker: ticker });
-        self.sync_ambient_sound();
         cx.notify();
     }
 
@@ -201,11 +195,7 @@ impl FocusView {
 
     fn set_white_noise(&mut self, preset: desktop_common::sound::WhiteNoise, cx: &mut Context<Self>) {
         self.settings.white_noise = preset;
-        if let Err(err) = desktop_common::sound::set_white_noise(&self.store, preset) {
-            desktop_common::logging::log_error("focus_ui", format!("failed to save white noise setting: {err:#}"));
-        }
-        self.sync_ambient_sound();
-        cx.notify();
+        self.setting_saved(desktop_common::sound::set_white_noise(&self.store, preset), cx);
     }
 
     pub(crate) fn cycle_white_noise(&mut self, cx: &mut Context<Self>) {
@@ -301,6 +291,10 @@ impl FocusView {
             });
             let start = running.timer.started_at;
             let stopwatch = running.timer.is_stopwatch();
+            let goal = self.minutes(DAILY_GOAL_SETTING);
+            let today = Local::now().date_naive();
+            let today_minutes = || self.store.focus_sessions().ok().map(|sessions| focus_stats(&sessions, today).today_minutes);
+            let below_goal = goal > 0 && today_minutes().is_some_and(|minutes| minutes < goal);
             if let Err(err) = self
                 .store
                 .add_focus_session_for(target.task_id, target.habit_id, &target.title, start, start + elapsed, stopwatch)
@@ -313,21 +307,26 @@ impl FocusView {
                 return;
             }
             self.auto_checkin_habit(target.habit_id, elapsed, cx);
+            desktop_common::data_version::data_changed_scoped(
+                cx.entity_id(),
+                desktop_common::data_version::DataScope::FOCUS,
+                cx,
+            );
+            if below_goal && today_minutes().is_some_and(|minutes| minutes >= goal) {
+                use desktop_common::celebration::{Milestone, celebrate};
+                celebrate(Milestone::FocusGoal, cx);
+            }
         }
         if running.on_break.is_none() {
             if completed && !running.timer.is_stopwatch() { self.cycle.complete(running.timer.completed_at()); }
             else { self.cycle.reset(); }
         }
         self.message = None;
-        let before = self.session_summary.stats.today_minutes;
-        self.reload(cx);
-        let goal = self.minutes(DAILY_GOAL_SETTING);
-        if goal > 0 && before < goal && self.session_summary.stats.today_minutes >= goal {
-            use desktop_common::celebration::{Milestone, celebrate};
-            celebrate(Milestone::FocusGoal, cx);
-        }
+        cx.notify();
     }
+}
 
+impl FocusView {
     /// A timer of the Pomodoro list: its icon, name, today's minutes and play; its "…" has Edit,
     /// Archive (or Restore) and Delete.
     pub(super) fn render_timer(&self, timer: &fern_core::focus::FocusTimer, today_minutes: i64, cx: &mut Context<Self>) -> AnyElement {
@@ -431,12 +430,15 @@ impl FocusView {
                         .icon_size(IconSize::Small)
                         .icon_color(Color::Accent)
                         .tooltip(Tooltip::text(strings.focus_start))
-                        .on_click(cx.listener(move |this, _, _, cx| this.start_from_timer(&played, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.controller.update(cx, |timer, cx| timer.start_from_timer(&played, cx)))),
                 )
             })
             .into_any_element()
     }
 
+}
+
+impl FocusController {
     pub(super) fn sync_ambient_sound(&mut self) {
         let active = self
             .running

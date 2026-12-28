@@ -1,9 +1,12 @@
+//! One poller, push debounce, and realtime subscription per open profile.
+
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use desktop_common::sync::{CloudSyncSnapshot, LiveCloudSnapshot, RealtimeStatus};
-use desktop_sync::exchange::{SyncPeer, run_sync_exchange};
+use desktop_sync::exchange::{SyncPeer, run_sync_exchange_with_commits};
 use fern_core::Store;
 use fern_core::cloud::CloudSessionState;
 use fern_core::sync::SyncMode;
@@ -11,12 +14,11 @@ use futures::StreamExt as _;
 use ui::prelude::*;
 
 use crate::i18n;
-
-use super::AppView;
+use crate::runtime::AppRuntime;
 
 const CLOUD_PUSH_DEBOUNCE: Duration = Duration::from_secs(2);
 
-pub(super) fn format_sync_error(err: &anyhow::Error, strings: &i18n::Strings) -> String {
+pub(crate) fn format_sync_error(err: &anyhow::Error, strings: &i18n::Strings) -> String {
     if desktop_common::sync::needs_cloud_sign_in(err) {
         return strings.cloud_reauth_hint.to_owned();
     }
@@ -63,13 +65,77 @@ fn jittered_backoff_ms(base_secs: u64) -> u64 {
     base_ms.saturating_add(rnd % base_ms)
 }
 
-impl AppView {
-    pub(super) fn cloud_needs_sign_in(cx: &App) -> bool {
+pub(crate) struct SyncController {
+    store: Rc<Store>,
+    pub(crate) sync: crate::sync::SyncStatus,
+    pub(crate) has_sync_config: bool,
+    sync_task: Option<gpui::Task<()>>,
+    sync_generation: u64,
+    cloud_sse_stop: Option<Arc<AtomicBool>>,
+    cloud_sse_task: Option<gpui::Task<()>>,
+    cloud_push_debounce: Option<gpui::Task<()>>,
+}
+
+impl SyncController {
+    pub(crate) fn new(store: Rc<Store>, cx: &mut Context<Self>) -> Self {
+        let mut controller = Self {
+            store,
+            sync: crate::sync::SyncStatus::Off,
+            has_sync_config: false,
+            sync_task: None,
+            sync_generation: 0,
+            cloud_sse_stop: None,
+            cloud_sse_task: None,
+            cloud_push_debounce: None,
+        };
+        cx.observe_global::<desktop_common::data_version::DataVersion>(|this, cx| {
+            this.schedule_cloud_push_debounce(cx);
+        }).detach();
+        cx.observe_global::<LiveCloudSnapshot>(|this, cx| {
+            if Self::cloud_needs_sign_in(cx)
+                && (this.cloud_sse_task.is_some() || this.sync_task.is_some() || this.cloud_push_debounce.is_some())
+            {
+                this.handle_cloud_session_expired(cx);
+            }
+            cx.notify();
+        }).detach();
+        cx.set_global(crate::LiveSyncStatus(controller.sync.clone()));
+        controller.reconfigure(cx);
+        controller
+    }
+
+    #[cfg(test)]
+    pub(crate) fn polling(&self) -> bool {
+        self.sync_task.is_some()
+    }
+
+    pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
+        self.cloud_push_debounce = None;
+        self.sync_task = None;
+        self.stop_cloud_realtime(cx);
+    }
+
+    pub(crate) fn reconfigure(&mut self, cx: &mut Context<Self>) {
+        self.sync_generation = self.sync_generation.wrapping_add(1);
+        self.has_sync_config = !matches!(self.store.sync_mode(), Ok(SyncMode::Off) | Err(_));
+        if self.has_sync_config {
+            self.start_sync(cx);
+        } else {
+            self.stop(cx);
+            self.refresh_cloud_snapshot_from_store(cx);
+            if self.sync != crate::sync::SyncStatus::Off {
+                self.set_sync_status(crate::sync::SyncStatus::Off, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn cloud_needs_sign_in(cx: &App) -> bool {
         cx.try_global::<LiveCloudSnapshot>()
             .is_some_and(|g| g.0.signed_in && g.0.realtime == RealtimeStatus::SessionExpired)
     }
 
-    pub(super) fn refresh_cloud_snapshot_from_store(&self, cx: &mut Context<Self>) {
+    fn refresh_cloud_snapshot_from_store(&self, cx: &mut Context<Self>) {
         let prev = cx
             .try_global::<LiveCloudSnapshot>()
             .map(|g| g.0.clone())
@@ -92,7 +158,7 @@ impl AppView {
         cx.set_global(LiveCloudSnapshot(next));
     }
 
-    pub(super) fn set_cloud_realtime_status(&mut self, realtime: RealtimeStatus, cx: &mut Context<Self>) {
+    fn set_cloud_realtime_status(&mut self, realtime: RealtimeStatus, cx: &mut Context<Self>) {
         let mut snap = cx
             .try_global::<LiveCloudSnapshot>()
             .map(|g| g.0.clone())
@@ -104,7 +170,7 @@ impl AppView {
         }
     }
 
-    pub(super) fn schedule_cloud_push_debounce(&mut self, cx: &mut Context<Self>) {
+    fn schedule_cloud_push_debounce(&mut self, cx: &mut Context<Self>) {
         if desktop_common::is_dev_state() || Self::cloud_needs_sign_in(cx) {
             return;
         }
@@ -124,7 +190,7 @@ impl AppView {
         }));
     }
 
-    pub(super) fn stop_cloud_realtime(&mut self, cx: &mut Context<Self>) {
+    fn stop_cloud_realtime(&mut self, cx: &mut Context<Self>) {
         if let Some(flag) = self.cloud_sse_stop.take() {
             flag.store(true, Ordering::Relaxed);
         }
@@ -134,7 +200,7 @@ impl AppView {
 
     /// Pause until sign-in. Only the coordinator may clear revoked credentials,
     /// never a delayed UI callback that might outlive the session.
-    pub(super) fn handle_cloud_session_expired(&mut self, cx: &mut Context<Self>) {
+    fn handle_cloud_session_expired(&mut self, cx: &mut Context<Self>) {
         if let Some(flag) = self.cloud_sse_stop.take() {
             flag.store(true, Ordering::Relaxed);
         }
@@ -148,7 +214,7 @@ impl AppView {
 
     /// Maintains a lightweight Server-Sent Events push stream while signed into Fern Cloud so
     /// edits made on Web or another Desktop appear in sub-second latency.
-    pub(super) fn start_cloud_realtime(&mut self, cx: &mut Context<Self>) {
+    fn start_cloud_realtime(&mut self, cx: &mut Context<Self>) {
         self.stop_cloud_realtime(cx);
         if desktop_common::is_dev_state() {
             return;
@@ -249,7 +315,7 @@ impl AppView {
 
     /// Syncs on start, whenever there are local changes to send, and every few minutes to fetch
     /// other devices' changes. Screenshots of the debug build do not sync.
-    pub(super) fn start_sync(&mut self, cx: &mut Context<Self>) {
+    fn start_sync(&mut self, cx: &mut Context<Self>) {
         self.refresh_cloud_snapshot_from_store(cx);
         if Self::cloud_needs_sign_in(cx) {
             self.handle_cloud_session_expired(cx);
@@ -342,7 +408,7 @@ impl AppView {
 
     /// One sync with Fern Cloud or self-hosted `fern-server`: sends local changes, applies
     /// remote changes, transfers E2EE attachments, and refreshes active views.
-    pub fn sync_now(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_now(&mut self, cx: &mut Context<Self>) {
         if Self::cloud_needs_sign_in(cx) {
             self.handle_cloud_session_expired(cx);
             return;
@@ -370,7 +436,11 @@ impl AppView {
             }
             let started_gen = self.sync_generation;
             self.set_sync_status(crate::sync::SyncStatus::Running, cx);
+            let (tx, mut commits) = futures::channel::mpsc::unbounded();
             let bg_sync = cx.background_spawn(async move {
+                let committed = || {
+                    let _ = tx.unbounded_send(());
+                };
                 let bg_store = Store::open(&db_path)?;
                 match bg_store.sync_mode()? {
                     SyncMode::Off => Ok(BgSyncOutcome::Off),
@@ -379,7 +449,7 @@ impl AppView {
                         let e2ee_key = initial_session.e2ee_key()?;
                         let mut latest_session = initial_session;
                         let user_id = meta.user_id.clone();
-                        let outcome = run_sync_exchange(
+                        let outcome = run_sync_exchange_with_commits(
                             &bg_store,
                             SyncPeer::Cloud,
                             Some(&e2ee_key),
@@ -390,6 +460,7 @@ impl AppView {
                                 Ok(answer)
                             },
                             |store| store.cloud_meta().ok().flatten().as_ref() == Some(&meta),
+                            committed,
                         )?;
                         match outcome {
                             Some(outcome) => Ok(BgSyncOutcome::Done {
@@ -402,12 +473,13 @@ impl AppView {
                     SyncMode::SelfHosted(config) => {
                         let e2ee_key = bg_store.sync_passphrase_key()?;
                         let post_cfg = config.clone();
-                        let outcome = run_sync_exchange(
+                        let outcome = run_sync_exchange_with_commits(
                             &bg_store,
                             SyncPeer::SelfHosted,
                             e2ee_key.as_ref(),
                             |body| crate::sync::post(&post_cfg, body),
                             |store| store.sync_config().ok().flatten().as_ref() == Some(&config),
+                            committed,
                         )?;
                         match outcome {
                             Some(outcome) => Ok(BgSyncOutcome::Done {
@@ -420,6 +492,11 @@ impl AppView {
                 }
             });
             cx.spawn(async move |this, cx| {
+                // Drain changes as each transaction finishes, including changes
+                // committed before a later network failure or account switch.
+                while commits.next().await.is_some() {
+                    cx.update(AppRuntime::publish_external_change);
+                }
                 let result: anyhow::Result<BgSyncOutcome> = bg_sync.await;
                 this.update(cx, |this, cx| {
                     if this.sync_generation != started_gen {
@@ -449,9 +526,6 @@ impl AppView {
                                         outcome.conflicts_preserved
                                     ),
                                 );
-                            }
-                            if outcome.applied > 0 {
-                                this.reload_all(cx);
                             }
                             this.sync_files(target, cx);
                         }
@@ -511,8 +585,8 @@ impl AppView {
                                 ),
                             );
                         }
-                        if outcome.applied > 0 {
-                            this.reload_all(cx);
+                        if outcome.applied > 0 || outcome.conflicts_preserved > 0 {
+                            AppRuntime::publish_external_change(cx);
                         }
                         this.sync_files(SyncTarget::SelfHosted(config), cx);
                     }
@@ -602,7 +676,7 @@ impl AppView {
                     }
                 };
                 if outcome.downloaded {
-                    this.reload_all(cx);
+                    desktop_common::data_version::data_reloaded(cx);
                 }
                 let still_matches = match (&check_mode, this.store.sync_mode().ok()) {
                     (SyncMode::Cloud(a), Some(SyncMode::Cloud(b))) => a.user_id == b.user_id && a.server_url == b.server_url,
@@ -654,13 +728,13 @@ impl AppView {
         .detach();
     }
 
-    pub(super) fn set_sync_status(&mut self, status: crate::sync::SyncStatus, cx: &mut Context<Self>) {
+    fn set_sync_status(&mut self, status: crate::sync::SyncStatus, cx: &mut Context<Self>) {
         self.sync = status.clone();
         cx.set_global(crate::LiveSyncStatus(status));
         cx.notify();
     }
 
-    pub(super) fn complete_sync(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {
+    pub(crate) fn complete_sync(&mut self, result: anyhow::Result<()>, cx: &mut Context<Self>) {
         let status = match result {
             Ok(()) => crate::sync::SyncStatus::Done(chrono::Local::now().naive_local()),
             Err(err) => {
@@ -674,32 +748,8 @@ impl AppView {
         self.set_sync_status(status, cx);
     }
 
-    /// Re-reads every view, after changes came from another device.
-    pub(super) fn reload_all(&mut self, cx: &mut Context<Self>) {
-        let prefs = self.store.preferences().unwrap_or_default();
-        desktop_common::ActivePreferences::sync_from_preferences(
-            &prefs,
-            desktop_common::sound::enabled(&self.store),
-            cx,
-        );
-        self.features = prefs.features;
-        self.rail_items = prefs.rail_items;
-        self.has_sync_config = !matches!(self.store.sync_mode(), Ok(SyncMode::Off) | Err(_));
-        self.refresh_cloud_snapshot_from_store(cx);
-        if !self.has_sync_config {
-            self.sync_task = None;
-            self.stop_cloud_realtime(cx);
-            if self.sync != crate::sync::SyncStatus::Off {
-                self.set_sync_status(crate::sync::SyncStatus::Off, cx);
-            }
-        }
-        self.sync_external_all(cx);
-        self.sync_title_bar_appearance(cx);
-        cx.notify();
-    }
-
     /// The sync button's tooltip: "Sync" (or "Fern Cloud (E2EE)") and how the last sync went.
-    pub(super) fn sync_tooltip(&self, strings: &'static i18n::Strings, cx: &App) -> String {
+    pub(crate) fn sync_tooltip(&self, strings: &'static i18n::Strings, cx: &App) -> String {
         let status = match &self.sync {
             crate::sync::SyncStatus::Off if self.has_sync_config => strings.sync_never.to_owned(),
             crate::sync::SyncStatus::Off => strings.sync_off.to_owned(),

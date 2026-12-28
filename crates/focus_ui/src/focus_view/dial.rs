@@ -16,10 +16,11 @@ pub(super) struct Dial {
 
 impl FocusView {
     pub(super) fn update_dial(&self, cx: &mut Context<Self>) {
+        let timer = self.controller.read(cx);
         let target = Dial {
-            timer: self.running.as_ref().map(|r| r.timer),
-            on_break: self.running.as_ref().is_some_and(|r| r.on_break.is_some()),
-            completed: self.last_finish,
+            timer: timer.running.as_ref().map(|r| r.timer),
+            on_break: timer.running.as_ref().is_some_and(|r| r.on_break.is_some()),
+            completed: timer.last_finish,
         };
         if *self.dial.read(cx) != target {
             self.dial.update(cx, |dial, cx| {

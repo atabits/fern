@@ -1,7 +1,8 @@
 use super::*;
 use super::chrome::reorder_visible_rail_items;
-use super::sync_loop::format_sync_error;
-use crate::reminders::Target;
+use crate::actions::{CloseWindow, Quit};
+use crate::sync_loop::format_sync_error;
+use crate::reminders::{Notice, Target};
 use desktop_common::plugin_bus::PluginNavAction;
 
 fn builtins_of(items: &[RailItemId]) -> Vec<fern_core::RailSection> {
@@ -30,11 +31,11 @@ fn update_notification_opens_the_installed_notes_without_an_updater(cx: &mut gpu
     assert!(notice.left() >= bell.right());
     assert_eq!(notice.bottom(), bell.bottom());
     assert!(notice.top() >= cx.update(|window, cx| title_bar::height(window, cx)) && notice.bottom() <= px(400.));
-    assert!(cx.update(|_, cx| app.read(cx).settings.is_none()));
+    assert!(cx.update(|_, cx| WindowRegistry::settings(cx).is_none()));
     cx.simulate_click(button.center(), gpui::Modifiers::default());
     let settings_window = cx.update(|_, cx| {
         assert!(app.read(cx).update_notice.is_none());
-        app.read(cx).settings.unwrap()
+        WindowRegistry::settings(cx).unwrap()
     });
     let mut settings_cx = gpui::VisualTestContext::from_window(settings_window.into(), cx);
     assert!(settings_cx.debug_bounds("release-notes-page").is_some());
@@ -47,9 +48,9 @@ fn settings_shortcut_opens_the_cloud_mcp_guide_without_enabling_sync(cx: &mut gp
         assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
     });
     let store = Rc::new(Store::open_in_memory().unwrap());
-    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store.clone(), true, window, cx));
+    let (_, cx) = cx.add_window_view(|window, cx| AppView::new(store.clone(), true, window, cx));
     cx.simulate_keystrokes("secondary-,");
-    let handle = cx.update(|_, cx| app.read(cx).settings.unwrap());
+    let handle = cx.update(|_, cx| WindowRegistry::settings(cx).unwrap());
     let mut settings = gpui::VisualTestContext::from_window(handle.into(), cx);
     let nav = settings.debug_bounds("settings-sync").unwrap();
     settings.simulate_click(nav.center(), gpui::Modifiers::default());
@@ -68,7 +69,7 @@ fn settings_shortcut_opens_the_cloud_mcp_guide_without_enabling_sync(cx: &mut gp
     });
     assert!(settings.debug_bounds("cloud-mcp-steps").is_none());
     settings.simulate_keystrokes("escape");
-    cx.update(|_, cx| assert!(app.read(cx).settings.is_none()));
+    cx.update(|_, cx| assert!(WindowRegistry::settings(cx).is_none()));
     assert!(store.cloud_meta().unwrap().is_none());
     assert_eq!(store.sync_mode().unwrap(), fern_core::sync::SyncMode::Off);
 }
@@ -88,19 +89,19 @@ fn escape_dismisses_focused_ui_and_keeps_the_main_view(cx: &mut gpui::TestAppCon
     let settings_window = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.open_settings(None, window, cx);
-            app.settings.unwrap()
+            WindowRegistry::settings(cx).unwrap()
         })
     });
     let mut settings_cx = gpui::VisualTestContext::from_window(settings_window.into(), cx);
     settings_cx.simulate_keystrokes("escape");
     cx.update(|_, cx| {
-        assert!(app.read(cx).settings.is_none());
+        assert!(WindowRegistry::settings(cx).is_none());
         assert_eq!(cx.windows().len(), 1);
     });
     cx.simulate_keystrokes("escape escape");
     cx.update(|_, cx| {
         assert_eq!(app.read(cx).section, Section::Tasks);
-        assert!(app.read(cx).settings.is_none());
+        assert!(WindowRegistry::settings(cx).is_none());
     });
 }
 
@@ -172,7 +173,6 @@ fn window_close_and_quit_finish_the_calendar_draft(cx: &mut gpui::TestAppContext
         app.select(Section::Calendar, window, cx);
         app
     });
-    cx.update(|window, cx| AppView::register_window_actions(window.window_handle().downcast().unwrap(), cx));
     cx.simulate_resize(gpui::size(px(1200.), px(650.)));
 
     for (index, (title, action)) in [
@@ -207,8 +207,8 @@ fn tray_quit_finishes_the_calendar_draft(cx: &mut gpui::TestAppContext) {
         app
     });
     let (tx, rx) = futures::channel::mpsc::unbounded();
-    cx.update(|window, cx| {
-        crate::tray::connect(rx, window.window_handle().downcast().unwrap(), store.clone(), cx);
+    cx.update(|_, cx| {
+        crate::tray::connect(rx, store.clone(), cx);
     });
     cx.simulate_resize(gpui::size(px(1200.), px(650.)));
 
@@ -234,7 +234,7 @@ fn settings_scroll_below_the_header_in_a_short_window(cx: &mut gpui::TestAppCont
     let settings_window = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.open_settings(None, window, cx);
-            app.settings.unwrap()
+            WindowRegistry::settings(cx).unwrap()
         })
     });
     let mut settings_cx = gpui::VisualTestContext::from_window(settings_window.into(), cx);
@@ -269,15 +269,15 @@ fn settings_scroll_below_the_header_in_a_short_window(cx: &mut gpui::TestAppCont
 }
 
 #[gpui::test]
-fn settings_window_is_separate_single_instance_and_updates_main_window_live(cx: &mut gpui::TestAppContext) {
-    cx.update(theme::init);
+fn settings_window_is_separate_single_instance_and_updates_workspace_live(app_cx: &mut gpui::TestAppContext) {
+    app_cx.update(theme::init);
     let store = Rc::new(Store::open_in_memory().unwrap());
-    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store.clone(), true, window, cx));
+    let (app, cx) = app_cx.add_window_view(|window, cx| AppView::new(store.clone(), true, window, cx));
 
     let first = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.open_settings(None, window, cx);
-            app.settings.unwrap()
+            WindowRegistry::settings(cx).unwrap()
         })
     });
     cx.update(|_, cx| assert_eq!(cx.windows().len(), 2));
@@ -287,7 +287,7 @@ fn settings_window_is_separate_single_instance_and_updates_main_window_live(cx: 
     let second = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.open_settings(None, window, cx);
-            app.settings.unwrap()
+            WindowRegistry::settings(cx).unwrap()
         })
     });
     assert_eq!(first, second);
@@ -305,7 +305,7 @@ fn settings_window_is_separate_single_instance_and_updates_main_window_live(cx: 
     cx.update(|_, cx| {
         assert!(!app.read(cx).features.calendar);
         assert_eq!(app.read(cx).section, Section::Tasks);
-        assert!(app.read(cx).settings.is_some());
+        assert!(WindowRegistry::settings(cx).is_some());
         assert_eq!(cx.windows().len(), 2);
     });
 
@@ -313,19 +313,19 @@ fn settings_window_is_separate_single_instance_and_updates_main_window_live(cx: 
     let shortcuts_item = settings_cx.debug_bounds("settings-shortcuts").unwrap();
     settings_cx.simulate_click(shortcuts_item.center(), gpui::Modifiers::default());
     cx.update(|_, cx| {
-        assert!(app.read(cx).settings.is_some());
+        assert!(WindowRegistry::settings(cx).is_some());
         assert_eq!(cx.windows().len(), 2);
         let page = first.read_with(cx, |settings, _| settings.current_page()).unwrap();
         assert_eq!(page, settings_window::Page::Shortcuts);
     });
     assert!(settings_cx.debug_bounds("settings-shortcuts-page").is_some());
 
-    // Closing Settings via native close clears AppView::settings.
+    // Closing Settings via native close clears the singleton handle.
     assert!(settings_cx.simulate_close());
     // `simulate_close` only runs `on_window_should_close`; mirror the OS removing the window.
     first.update(&mut settings_cx, |_, window, _| window.remove_window()).unwrap();
     cx.update(|_, cx| {
-        assert!(app.read(cx).settings.is_none());
+        assert!(WindowRegistry::settings(cx).is_none());
         assert_eq!(cx.windows().len(), 1);
     });
 
@@ -333,7 +333,7 @@ fn settings_window_is_separate_single_instance_and_updates_main_window_live(cx: 
     let shortcuts_win = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.open_settings_page(settings_window::Page::Shortcuts, window, cx);
-            app.settings.unwrap()
+            WindowRegistry::settings(cx).unwrap()
         })
     });
     cx.update(|_, cx| {
@@ -344,20 +344,24 @@ fn settings_window_is_separate_single_instance_and_updates_main_window_live(cx: 
     assert!(reopened_cx.simulate_close());
     shortcuts_win.update(&mut reopened_cx, |_, window, _| window.remove_window()).unwrap();
     cx.update(|_, cx| {
-        assert!(app.read(cx).settings.is_none());
+        assert!(WindowRegistry::settings(cx).is_none());
         assert_eq!(cx.windows().len(), 1);
     });
 
-    // Reopen Settings and verify closing the main window also closes the Settings window.
+    // Settings belongs to the profile. Only application exit closes it.
     cx.update(|window, cx| app.update(cx, |app, cx| app.open_settings(None, window, cx)));
     cx.update(|_, cx| {
-        assert!(app.read(cx).settings.is_some());
+        assert!(WindowRegistry::settings(cx).is_some());
         assert_eq!(cx.windows().len(), 2);
     });
+    let workspace = cx.window_handle().downcast::<AppView>().unwrap();
     assert!(cx.simulate_close());
-    cx.update(|_, cx| {
-        assert!(app.read(cx).settings.is_none());
-        assert_eq!(cx.windows().len(), 1);
+    workspace.update(app_cx, |_, window, _| window.remove_window()).unwrap();
+    app_cx.run_until_parked();
+    app_cx.update(|cx| {
+        assert!(WindowRegistry::mru(cx).is_none());
+        assert_eq!(WindowRegistry::settings(cx).is_some(), cfg!(target_os = "macos"));
+        assert_eq!(cx.windows().len(), usize::from(cfg!(target_os = "macos")));
     });
 }
 
@@ -492,15 +496,15 @@ fn cancelling_completion_from_a_reminder_keeps_the_alert_and_original_task(cx: &
             Arc::new(|_| Ok(Decision::Allow)),
         ), cx);
         app.update(cx, |app, cx| {
-            app.push_active_alerts(vec![notice.clone()], cx);
-            app.add_notices(vec![notice.clone()], cx);
+            app.reminders.update(cx, |alerts, cx| alerts.push_active_alerts(vec![notice.clone()], cx));
+            app.reminders.update(cx, |alerts, cx| alerts.add_notices(vec![notice.clone()], cx));
             app.answer_notice(&notice, Reply::Action(NoticeAction::Complete), window, cx);
         });
     });
     cx.run_until_parked();
     cx.update(|_, cx| {
-        assert!(app.read(cx).has_active_alert(notice.target));
-        assert!(app.read(cx).notices.items.contains(&notice));
+        assert!(app.read(cx).reminders.read(cx).has_active_alert(notice.target));
+        assert!(app.read(cx).reminders.read(cx).notices.items.contains(&notice));
     });
     assert_eq!(store.task(task.id).unwrap(), Some(task));
 }
@@ -517,7 +521,7 @@ fn active_alert_banner_snoozes_and_completes_task(cx: &mut gpui::TestAppContext)
 
     let at = chrono::Local::now().naive_local();
     cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
+        app.read(cx).reminders.clone().update(cx, |app, cx| {
             app.push_active_alerts(
                 vec![Notice { target: Target::Task(t1.id), title: t1.title.clone(), at, constant: true, has_goal: false }],
                 cx,
@@ -536,7 +540,7 @@ fn active_alert_banner_snoozes_and_completes_task(cx: &mut gpui::TestAppContext)
 
     // Push second alert -> click "Done" -> marks task completed and removes card.
     cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
+        app.read(cx).reminders.clone().update(cx, |app, cx| {
             app.push_active_alerts(
                 vec![Notice { target: Target::Task(t2.id), title: t2.title.clone(), at, constant: false, has_goal: false }],
                 cx,
@@ -560,25 +564,25 @@ fn tray_focus_starts_pomo_and_stopwatch_without_switching_section(cx: &mut gpui:
     cx.run_until_parked();
 
     // Starting Pomo from tray starts a countdown timer while keeping the main section unchanged.
-    cx.update(|_, cx| app.update(cx, |app, cx| app.start_focus_from_tray(false, cx)));
+    cx.update(|_, cx| AppRuntime::start_focus_from_tray(false, cx));
     cx.run_until_parked();
     cx.update(|_, cx| {
         let view = app.read(cx);
         assert_eq!(view.section, Section::Tasks);
         let now = chrono::Local::now().timestamp_millis();
-        let (_, _, running, paused) = view.focus.read(cx).clock_state(now, i18n::t(cx));
+        let (_, _, running, paused) = view.timer.read(cx).clock_state(now, i18n::t(cx));
         assert!(running);
         assert!(!paused);
     });
 
     // Starting Stopwatch switches the timer to stopwatch mode and runs it.
-    cx.update(|_, cx| app.update(cx, |app, cx| app.start_focus_from_tray(true, cx)));
+    cx.update(|_, cx| AppRuntime::start_focus_from_tray(true, cx));
     cx.run_until_parked();
     cx.update(|_, cx| {
         let view = app.read(cx);
         assert_eq!(view.section, Section::Tasks);
         let now = chrono::Local::now().timestamp_millis();
-        let (clock, _, running, paused) = view.focus.read(cx).clock_state(now, i18n::t(cx));
+        let (clock, _, running, paused) = view.timer.read(cx).clock_state(now, i18n::t(cx));
         assert!(running);
         assert!(!paused);
         assert!(clock.starts_with("00:"), "expected stopwatch starting at 00:.., got {clock}");
@@ -628,7 +632,7 @@ fn complete_sync_updates_live_sync_status_global_with_localized_error(cx: &mut g
     let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store, false, window, cx));
 
     cx.update(|_, cx| {
-        app.update(cx, |app, cx| {
+        app.read(cx).sync.clone().update(cx, |app, cx| {
             app.complete_sync(
                 Err(anyhow::Error::new(fern_core::e2ee::E2eeError::WrongPassphrase)),
                 cx,
@@ -752,7 +756,7 @@ fn settings_window_reopen_while_closing_spawns_fresh_window_and_ignores_stale_di
     let first = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.open_settings(None, window, cx);
-            app.settings.unwrap()
+            WindowRegistry::settings(cx).unwrap()
         })
     });
 
@@ -766,13 +770,13 @@ fn settings_window_reopen_while_closing_spawns_fresh_window_and_ignores_stale_di
             .unwrap();
         app.update(cx, |app, cx| {
             app.open_settings_page(settings_window::Page::Plugins, window, cx);
-            app.settings.unwrap()
+            WindowRegistry::settings(cx).unwrap()
         })
     });
     assert_ne!(first, second, "must not reuse a closing SettingsWindow handle");
     cx.run_until_parked();
     cx.update(|_, cx| {
-        assert_eq!(app.read(cx).settings, Some(second));
+        assert_eq!(WindowRegistry::settings(cx), Some(second));
         assert_eq!(
             second.read_with(cx, |s, _| s.current_page()).unwrap(),
             settings_window::Page::Plugins
@@ -999,7 +1003,7 @@ fn disabling_life_clock_feature_falls_back_to_task_section(cx: &mut gpui::TestAp
     let settings_window = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.open_settings_page(settings_window::Page::Features, window, cx);
-            app.settings.unwrap()
+            WindowRegistry::settings(cx).unwrap()
         })
     });
     let mut settings_cx = gpui::VisualTestContext::from_window(settings_window.into(), cx);
@@ -1052,7 +1056,7 @@ fn horizons_section_in_rail_and_disabling_feature_falls_back_cleanly(
     let settings_window = cx.update(|window, cx| {
         app.update(cx, |app, cx| {
             app.open_settings_page(settings_window::Page::Features, window, cx);
-            app.settings.unwrap()
+            WindowRegistry::settings(cx).unwrap()
         })
     });
     let mut settings_cx = gpui::VisualTestContext::from_window(settings_window.into(), cx);
@@ -1146,8 +1150,8 @@ mod ux_perf_tests {
         };
         cx.update(|_, cx| {
             app.update(cx, |app, cx| {
-                app.add_notices(vec![notice.clone()], cx);
-                app.push_active_alerts(vec![notice], cx);
+                app.reminders.update(cx, |alerts, cx| alerts.add_notices(vec![notice.clone()], cx));
+                app.reminders.update(cx, |alerts, cx| alerts.push_active_alerts(vec![notice], cx));
                 app.set_notices_open(true, cx);
             });
         });
@@ -1176,7 +1180,7 @@ mod ux_perf_tests {
         cx.run_until_parked();
 
         cx.update(|_, cx| {
-            let view = app.read(cx);
+            let view = app.read(cx).reminders.read(cx);
             assert!(view.notices.items.is_empty());
             assert_eq!(view.notices.unread, 0);
             assert!(!view.has_active_alert(Target::Task(task.id)));
@@ -1200,17 +1204,17 @@ mod ux_perf_tests {
         cx.run_until_parked();
 
         cx.update(|_, cx| {
-            let view = app.read(cx);
+            let view = app.read(cx).sync.read(cx);
             assert!(!view.has_sync_config);
-            assert!(view.sync_task.is_none());
+            assert!(!view.polling());
             assert_eq!(view.sync, crate::sync::SyncStatus::Off);
         });
 
         // Manual sync_now when unconfigured must stay Off without starting background work.
-        cx.update(|_, cx| app.update(cx, |app, cx| app.sync_now(cx)));
+        cx.update(|_, cx| AppRuntime::sync_now(cx));
         cx.run_until_parked();
         cx.update(|_, cx| {
-            assert_eq!(app.read(cx).sync, crate::sync::SyncStatus::Off);
+            assert_eq!(app.read(cx).sync.read(cx).sync, crate::sync::SyncStatus::Off);
         });
 
         drop(app);
@@ -1396,7 +1400,7 @@ fn active_alert_blocks_click_through_while_leaving_rest_of_window_interactive(
     cx.update(|window, cx| {
         app.update(cx, |view, cx| {
             view.show_view(fern_core::View::All, window, cx);
-            view.push_active_alerts(vec![notice], cx);
+            view.reminders.update(cx, |alerts, cx| alerts.push_active_alerts(vec![notice], cx));
         });
     });
     cx.run_until_parked();
@@ -1414,7 +1418,7 @@ fn active_alert_blocks_click_through_while_leaving_rest_of_window_interactive(
     cx.simulate_click(inside_alert, gpui::Modifiers::default());
     cx.run_until_parked();
     cx.update(|_, cx| {
-        assert!(app.read(cx).has_active_alert(Target::Task(task.id)));
+        assert!(app.read(cx).reminders.read(cx).has_active_alert(Target::Task(task.id)));
     });
     assert!(!store.task(task.id).unwrap().unwrap().is_completed());
 
@@ -1444,7 +1448,6 @@ fn project_tabs_native_close_and_quit_return_to_inactive_draft_without_submittin
         v.todo.update(cx, |todo, cx| todo.focus_new_task(window, cx));
         v
     });
-    cx.update(|window, cx| AppView::register_window_actions(window.window_handle().downcast().unwrap(), cx));
     cx.simulate_resize(gpui::size(px(960.), px(640.)));
     cx.simulate_input("Local draft");
     cx.run_until_parked();
@@ -1463,7 +1466,7 @@ fn project_tabs_native_close_and_quit_return_to_inactive_draft_without_submittin
     assert!(cx.debug_bounds("draft-exit-body").is_none());
     cx.update(|window, cx| app.update(cx, |app, cx| {
         assert!(app.todo.focus_handle(cx).is_focused(window));
-        assert!(!app.prepare_update_exit(window, cx));
+        assert!(!app.prepare_exit(ExitIntent::Restart, window, cx));
     }));
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
@@ -1477,7 +1480,7 @@ fn project_tabs_native_close_and_quit_return_to_inactive_draft_without_submittin
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].title, "Local draft");
     assert_eq!(tasks[0].list_id, Some(source));
-    cx.update(|win, cx| app.update(cx, |v, cx| assert!(v.prepare_update_exit(win, cx))));
+    cx.update(|win, cx| app.update(cx, |v, cx| assert!(v.prepare_exit(ExitIntent::Restart, win, cx))));
 }
 
 #[gpui::test]
@@ -1505,7 +1508,7 @@ fn project_tabs_exit_prompt_click_never_commits_a_temporary_column(cx: &mut gpui
     cx.run_until_parked();
     assert!(store.tasks().unwrap().is_empty(), "window controls cannot submit a task");
     let (tx, rx) = futures::channel::mpsc::unbounded();
-    cx.update(|window, cx| crate::tray::connect(rx, window.window_handle().downcast().unwrap(), store.clone(), cx));
+    cx.update(|_, cx| crate::tray::connect(rx, store.clone(), cx));
     tx.unbounded_send(crate::tray::TrayAction::Quit).unwrap();
     cx.run_until_parked();
     let back = cx.debug_bounds("draft-return").unwrap().center();
@@ -1525,4 +1528,462 @@ fn project_tabs_exit_prompt_click_never_commits_a_temporary_column(cx: &mut gpui
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(store.tasks().unwrap()[0].title, "Only after submit");
+}
+
+fn workspace_setup(cx: &mut gpui::TestAppContext) -> Rc<Store> {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_reduce_motion(true);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        assert!(crate::keymap::load_default(&assets::Assets, cx).unwrap().is_empty());
+        cx.set_global(crate::tray::TrayPrefs {
+            minimize_to_tray: true,
+            ..crate::tray::TrayPrefs::load(&store)
+        });
+    });
+    store
+}
+
+#[gpui::test]
+fn two_workspaces_observe_commits_and_the_original_can_close_during_focus(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    // An invalid URL exercises the polling lifecycle without contacting a server.
+    store.set_sync_config(&fern_core::sync::SyncConfig {
+        server: "://".to_owned(),
+        token: "test".to_owned(),
+        passphrase: String::new(),
+    }).unwrap();
+    let a = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    let services = a.update(cx, |view, _, cx| {
+        view.timer.update(cx, |timer, cx| timer.start_mode(true, cx));
+        (view.sync.entity_id(), view.reminders.entity_id(), view.timer.entity_id())
+    }).unwrap();
+    cx.simulate_keystrokes(a.into(), "secondary-shift-n");
+    cx.run_until_parked();
+    let b = cx.read(|cx| {
+        let handles = WindowRegistry::workspaces(cx);
+        assert_eq!(handles.len(), 2);
+        assert_eq!(handles[1], a);
+        handles[0]
+    });
+    let mut peer = gpui::VisualTestContext::from_window(b.into(), cx);
+    peer.simulate_resize(gpui::size(px(1200.), px(770.)));
+    let a_views = a.update(cx, |view, _, cx| {
+        assert!(view.add_quick_task_with("Changed in the first window", None, None, None, cx));
+        (view.todo.entity_id(), view.focus.entity_id(), view.calendar.entity_id())
+    }).unwrap();
+    cx.run_until_parked();
+    let id = store.tasks().unwrap()[0].id;
+    let selector = format!("task-row-{id}").leak();
+    assert!(peer.debug_bounds(selector).is_some());
+    b.update(cx, |view, _, cx| {
+        assert_ne!(view.todo.entity_id(), a_views.0);
+        assert_ne!(view.focus.entity_id(), a_views.1);
+        assert_ne!(view.calendar.entity_id(), a_views.2);
+        assert!(Rc::ptr_eq(&store, &view.store));
+        assert_eq!(services, (view.sync.entity_id(), view.reminders.entity_id(), view.timer.entity_id()));
+        assert!(view.timer.read(cx).running_clock().is_some());
+    }).unwrap();
+
+    // The active workspace follows real GPUI activation notifications.
+    a.update(cx, |_, window, _| window.activate_window()).unwrap();
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(WindowRegistry::workspaces(cx), [a, b]));
+    cx.simulate_keystrokes(a.into(), "secondary-w");
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(WindowRegistry::workspaces(cx), [b]);
+        assert!(!cx.has_global::<crate::shutdown::AppShutdown>());
+        let runtime = cx.global::<AppRuntime>();
+        assert_eq!(services, (runtime.sync.entity_id(), runtime.reminders.entity_id(), runtime.focus.entity_id()));
+        assert!(runtime.sync.read(cx).polling());
+        assert!(runtime.reminders.read(cx).polling());
+        assert!(runtime.focus.read(cx).running_clock().is_some());
+    });
+    assert!(peer.debug_bounds(selector).is_some());
+    b.update(cx, |view, _, cx| {
+        assert!(view.add_quick_task_with("After closing the first window", None, None, None, cx));
+    }).unwrap();
+    assert_eq!(store.tasks().unwrap().len(), 2);
+}
+
+#[gpui::test]
+fn closing_the_last_workspace_with_tray_keeps_services_and_ipc_can_reopen(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    let a = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    let timer = a.update(cx, |view, _, _| view.timer.entity_id()).unwrap();
+    a.update(cx, |view, window, cx| {
+        assert!(view.prepare_close(window, cx));
+        window.remove_window();
+    }).unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(WindowRegistry::workspaces(cx).is_empty());
+        assert!(cx.global::<AppRuntime>().reminders.read(cx).polling());
+        crate::handle_ipc_command(crate::single_instance::IpcCommand::Reload, cx);
+        assert!(WindowRegistry::mru(cx).is_none());
+        crate::handle_ipc_command(crate::single_instance::IpcCommand::Activate, cx);
+    });
+    cx.run_until_parked();
+    let b = cx.read(|cx| WindowRegistry::mru(cx).unwrap());
+    assert_ne!(a, b);
+    b.update(cx, |view, _, _| assert_eq!(view.timer.entity_id(), timer)).unwrap();
+    cx.update(|cx| crate::handle_ipc_command(crate::single_instance::IpcCommand::Activate, cx));
+    cx.read(|cx| assert_eq!(WindowRegistry::workspaces(cx), [b]));
+}
+
+#[gpui::test]
+fn workspace_registry_keeps_focus_order_and_applies_last_window_policy(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    cx.update(|cx| cx.global_mut::<crate::tray::TrayPrefs>().minimize_to_tray = false);
+    let a = cx.add_window(|window, cx| AppView::new(store, false, window, cx));
+    let b = cx.update(|cx| WindowRouter::open(None, cx).unwrap());
+    let c = cx.update(|cx| WindowRouter::open(None, cx).unwrap());
+    cx.run_until_parked();
+    cx.read(|cx| assert_eq!(WindowRegistry::workspaces(cx), [c, b, a]));
+    for handle in [a, b, a] {
+        handle.update(cx, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+    }
+    cx.read(|cx| assert_eq!(WindowRegistry::workspaces(cx), [a, b, c]));
+    for (handle, remaining) in [(b, vec![a, c]), (a, vec![c]), (c, vec![])] {
+        handle.update(cx, |view, window, cx| {
+            assert!(view.prepare_close(window, cx));
+            window.remove_window();
+        }).unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(WindowRegistry::workspaces(cx), remaining);
+            let quit = remaining.is_empty() && !cfg!(target_os = "macos");
+            assert_eq!(cx.has_global::<crate::shutdown::AppShutdown>(), quit);
+            assert_eq!(cx.global::<AppRuntime>().reminders.read(cx).polling(), !quit);
+        });
+    }
+    #[cfg(target_os = "macos")]
+    cx.update(|cx| {
+        WindowRouter::activate(cx);
+        assert_eq!(WindowRegistry::workspaces(cx).len(), 1);
+    });
+}
+
+#[gpui::test]
+fn workspace_search_and_context_menus_open_independent_destinations(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    let project = store.create_list("Project in another window").unwrap().id;
+    let task = store.add_task("Only in this project").unwrap().id;
+    store.set_list(task, Some(project)).unwrap();
+    let a = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    let mut first = gpui::VisualTestContext::from_window(a.into(), cx);
+    first.simulate_resize(gpui::size(px(1400.), px(820.)));
+    first.run_until_parked();
+    let open_context = |first: &mut gpui::VisualTestContext, selector: &'static str| {
+        let at = first.debug_bounds(selector).unwrap().center();
+        first.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+        first.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+        first.run_until_parked();
+        let open = first.debug_bounds("list-menu-new-window").unwrap().center();
+        first.simulate_click(open, gpui::Modifiers::default());
+        first.run_until_parked();
+    };
+    open_context(&mut first, format!("lists-item-list-{project}").leak());
+    let b = cx.read(|cx| WindowRegistry::mru(cx).unwrap());
+    assert_ne!(a, b);
+    let mut second = gpui::VisualTestContext::from_window(b.into(), cx);
+    second.simulate_resize(gpui::size(px(1400.), px(820.)));
+    let selector = format!("task-row-{task}").leak();
+    assert!(second.debug_bounds(selector).is_some());
+    assert!(first.debug_bounds(selector).is_none());
+    open_context(&mut second, "lists-item-view-Inbox");
+    let c = cx.read(|cx| WindowRegistry::mru(cx).unwrap());
+    assert_ne!(b, c);
+    let mut third = gpui::VisualTestContext::from_window(c.into(), cx);
+    third.simulate_resize(gpui::size(px(1400.), px(820.)));
+    assert!(third.debug_bounds(selector).is_none());
+    third.simulate_keystrokes("secondary-k");
+    third.simulate_input("New Window");
+    third.simulate_keystrokes("enter");
+    third.run_until_parked();
+    cx.read(|cx| assert_eq!(WindowRegistry::workspaces(cx).len(), 4));
+    assert_eq!(store.tasks().unwrap().len(), 1);
+}
+
+#[gpui::test]
+fn workspace_quit_rechecks_each_approval_and_cancel_preserves_every_draft(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    let a = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    let b = cx.update(|cx| WindowRouter::open(None, cx).unwrap());
+    let mut first = gpui::VisualTestContext::from_window(a.into(), cx);
+    let mut second = gpui::VisualTestContext::from_window(b.into(), cx);
+    first.simulate_keystrokes("secondary-n");
+    first.simulate_input("First draft");
+    second.simulate_keystrokes("secondary-n");
+    second.simulate_input("Second draft");
+    second.simulate_keystrokes("secondary-q");
+    second.run_until_parked();
+    assert!(second.debug_bounds("draft-exit-body").is_some());
+    assert!(first.debug_bounds("draft-exit-body").is_none());
+    second.simulate_keystrokes("tab enter");
+    second.run_until_parked();
+    assert!(first.debug_bounds("draft-exit-body").is_some());
+    assert!(second.debug_bounds("draft-exit-body").is_none());
+    // The earlier approval applied only to the unchanged draft.
+    second.simulate_keystrokes("secondary-n");
+    second.simulate_input(" amended");
+    b.update(cx, |app, _, cx| {
+        assert_eq!(app.todo.read(cx).unavailable_task_text(cx), "Second draft amended");
+        assert!(!crate::shutdown::ExitCoordinator::approved(b.window_id(), ExitIntent::Quit, app.todo.read(cx), cx));
+    }).unwrap();
+    first.simulate_keystrokes("tab enter");
+    first.run_until_parked();
+    assert!(second.debug_bounds("draft-exit-body").is_some());
+    second.simulate_keystrokes("escape");
+    second.run_until_parked();
+    assert!(store.tasks().unwrap().is_empty());
+    cx.read(|cx| {
+        assert!(!cx.has_global::<crate::shutdown::ExitCoordinator>());
+        assert!(!cx.has_global::<crate::shutdown::AppShutdown>());
+        assert!(cx.global::<AppRuntime>().reminders.read(cx).polling());
+    });
+    for (window, expected) in [(a, "First draft"), (b, "Second draft amended")] {
+        window.update(cx, |view, _, cx| {
+            assert_eq!(view.todo.read(cx).unavailable_task_text(cx), expected);
+        }).unwrap();
+    }
+}
+
+#[gpui::test]
+fn workspace_close_flushes_only_its_row_title_and_preserves_settings(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    let a_task = store.add_task("First task").unwrap().id;
+    let b_task = store.add_task("Second task").unwrap().id;
+    let a = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    let b = cx.update(|cx| WindowRouter::open(None, cx).unwrap());
+    a.update(cx, |app, window, cx| app.open_settings(None, window, cx)).unwrap();
+    cx.run_until_parked();
+    let settings = cx.read(|cx| WindowRegistry::settings(cx).unwrap());
+    for (window, task, draft) in [(a, a_task, "First change"), (b, b_task, "Second change")] {
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(px(1250.), px(760.)));
+        let title = visual.debug_bounds(format!("task-title-field-{task}").leak()).unwrap();
+        visual.simulate_click(title.center(), gpui::Modifiers::default());
+        visual.simulate_keystrokes("secondary-a");
+        visual.simulate_input(draft);
+    }
+    a.update(cx, |app, window, cx| {
+        assert!(app.prepare_close(window, cx));
+        window.remove_window();
+    }).unwrap();
+    cx.run_until_parked();
+    assert_eq!(store.task(a_task).unwrap().unwrap().title, "First change");
+    assert_eq!(store.task(b_task).unwrap().unwrap().title, "Second task");
+    b.update(cx, |app, window, cx| {
+        assert_eq!(WindowRegistry::settings(cx), Some(settings));
+        app.open_settings(None, window, cx);
+        assert_eq!(WindowRegistry::settings(cx), Some(settings));
+        assert!(app.prepare_close(window, cx));
+    }).unwrap();
+    assert_eq!(store.task(b_task).unwrap().unwrap().title, "Second change");
+}
+
+#[gpui::test]
+fn workspace_hidden_when_cli_changes_data_catches_up_on_show_and_routes_deep_links(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    let a = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    let b = cx.update(|cx| WindowRouter::open(None, cx).unwrap());
+    let mut peer = gpui::VisualTestContext::from_window(b.into(), cx);
+    peer.simulate_resize(gpui::size(px(1200.), px(760.)));
+    peer.simulate_visibility_change(gpui::WindowVisibility::Hidden);
+    let task = store.add_task("While hidden").unwrap().id;
+    cx.update(|cx| crate::handle_ipc_command(crate::single_instance::IpcCommand::Reload, cx));
+    cx.run_until_parked();
+    b.update(cx, |view, _, _| assert!(!view.visible)).unwrap();
+    peer.simulate_visibility_change(gpui::WindowVisibility::Visible);
+    peer.run_until_parked();
+    assert!(peer.debug_bounds(format!("task-row-{task}").leak()).is_some());
+    for handle in [a, b] {
+        handle.update(cx, |view, window, cx| {
+            assert!(view.select(Section::Calendar, window, cx));
+        }).unwrap();
+    }
+    cx.update(|cx| crate::handle_ipc_command(
+        crate::single_instance::IpcCommand::DeepLink(fern_core::link::task_link(task)), cx,
+    ));
+    cx.run_until_parked();
+    a.update(cx, |view, _, _| assert_eq!(view.section, Section::Calendar)).unwrap();
+    b.update(cx, |view, _, _| assert_eq!(view.section, Section::Tasks)).unwrap();
+    cx.read(|cx| assert_eq!(WindowRegistry::workspaces(cx), [b, a]));
+}
+
+#[gpui::test]
+fn workspace_close_blocks_for_conflicting_row_edits_and_keeps_the_draft(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    let task = store.add_task("Original").unwrap().id;
+    let a = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    let b = cx.update(|cx| WindowRouter::open(None, cx).unwrap());
+    let mut first = gpui::VisualTestContext::from_window(a.into(), cx);
+    let mut second = gpui::VisualTestContext::from_window(b.into(), cx);
+    let selector = &*format!("task-title-field-{task}").leak();
+    for (visual, draft) in [(&mut first, "First edit"), (&mut second, "My edit")] {
+        visual.simulate_resize(gpui::size(px(1250.), px(760.)));
+        let title = visual.debug_bounds(selector).unwrap();
+        visual.simulate_click(title.center(), gpui::Modifiers::default());
+        visual.simulate_keystrokes("secondary-a");
+        visual.simulate_input(draft);
+    }
+    first.simulate_keystrokes("enter");
+    first.run_until_parked();
+    assert_eq!(store.task(task).unwrap().unwrap().title, "First edit");
+    assert!(!second.simulate_close());
+    second.run_until_parked();
+    assert!(second.debug_bounds("text-conflict-actions").is_some());
+    assert!(first.debug_bounds("text-conflict-actions").is_none());
+    second.simulate_keystrokes("enter");
+    assert!(cx.read_from_clipboard().unwrap().text().unwrap().contains("My edit"));
+    assert_eq!(store.task(task).unwrap().unwrap().title, "First edit");
+    store.set_title(task, "Third edit").unwrap();
+    cx.update(|cx| crate::handle_ipc_command(crate::single_instance::IpcCommand::Reload, cx));
+    second.simulate_keystrokes("tab enter");
+    second.run_until_parked();
+    assert!(second.debug_bounds("text-conflict-actions").is_some());
+    assert_eq!(store.task(task).unwrap().unwrap().title, "Third edit");
+    second.simulate_keystrokes("tab enter");
+    second.run_until_parked();
+    assert!(second.debug_bounds("text-conflict-actions").is_none());
+    assert_eq!(store.task(task).unwrap().unwrap().title, "My edit");
+    assert!(second.simulate_close());
+}
+
+#[gpui::test]
+fn workspace_quit_waits_for_both_drafts_before_stopping_services(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    let a = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    let b = cx.update(|cx| WindowRouter::open(None, cx).unwrap());
+    let mut first = gpui::VisualTestContext::from_window(a.into(), cx);
+    let mut second = gpui::VisualTestContext::from_window(b.into(), cx);
+    for visual in [&mut first, &mut second] {
+        visual.simulate_keystrokes("secondary-n");
+        visual.simulate_input("Unsent");
+    }
+    cx.update(|cx| {
+        let focus = cx.global::<AppRuntime>().focus.clone();
+        focus.update(cx, |timer, cx| timer.start_mode(true, cx));
+    });
+    second.simulate_keystrokes("secondary-q");
+    second.run_until_parked();
+    second.simulate_keystrokes("tab enter");
+    second.run_until_parked();
+    assert!(first.debug_bounds("draft-exit-body").is_some());
+    cx.read(|cx| {
+        assert!(!cx.has_global::<crate::shutdown::AppShutdown>());
+        let runtime = cx.global::<AppRuntime>();
+        assert!(runtime.reminders.read(cx).polling());
+        assert!(runtime.focus.read(cx).running_clock().is_some());
+    });
+    first.simulate_keystrokes("tab enter");
+    first.run_until_parked();
+    cx.read(|cx| {
+        assert!(cx.has_global::<crate::shutdown::AppShutdown>());
+        assert!(!cx.has_global::<crate::shutdown::ExitCoordinator>());
+        let runtime = cx.global::<AppRuntime>();
+        assert!(!runtime.reminders.read(cx).polling());
+        assert!(runtime.focus.read(cx).running_clock().is_none());
+    });
+    assert!(store.tasks().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn workspace_quick_add_reuses_the_launcher_and_routes_after_its_origin_closes(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    let survivor = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    let origin = cx.update(|cx| WindowRouter::open(None, cx).unwrap());
+    let launcher = cx.update(|cx| {
+        crate::quick_add_window::open(cx);
+        let first = WindowRegistry::quick_add(cx).unwrap();
+        crate::quick_add_window::open(cx);
+        assert_eq!(WindowRegistry::quick_add(cx), Some(first));
+        first
+    });
+    let mut capture = gpui::VisualTestContext::from_window(launcher.into(), cx);
+    capture.simulate_input("From the launcher");
+    origin.update(cx, |app, window, cx| {
+        assert!(app.prepare_close(window, cx));
+        window.remove_window();
+    }).unwrap();
+    capture.run_until_parked();
+    cx.read(|cx| assert_eq!(WindowRegistry::mru(cx), Some(survivor)));
+    capture.simulate_keystrokes("enter");
+    capture.run_until_parked();
+    let tasks = store.tasks().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].title, "From the launcher");
+    cx.read(|cx| {
+        assert!(WindowRegistry::quick_add(cx).is_none());
+        assert_eq!(WindowRegistry::workspaces(cx), [survivor]);
+    });
+}
+
+#[gpui::test]
+fn workspace_plugin_manager_lives_until_global_shutdown(cx: &mut gpui::TestAppContext) {
+    use plugin_ui::{PluginHost, PluginHostConfig};
+
+    let store = workspace_setup(cx);
+    let root = std::env::temp_dir().join(format!("fern-plugins-{}", uuid::Uuid::now_v7()));
+    let manager = cx.update(|cx| {
+        PluginHost::init(PluginHostConfig {
+            plugins_dir: root.join("plugins"),
+            registry_cache_dir: root.join("cache"),
+            db_path: None,
+            secrets_vault_path: root.join("test.vault"),
+            secrets_key_path: root.join("test.key"),
+            safe_mode: false,
+            locale: "en".to_owned(),
+            theme_appearance: "light".to_owned(),
+            hot_reload: false,
+        }, cx).unwrap();
+        PluginHost::global(cx).unwrap().manager().unwrap().clone()
+    });
+    let first = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    let second = cx.update(|cx| WindowRouter::open(None, cx).unwrap());
+    for workspace in [first, second] {
+        workspace.update(cx, |app, window, cx| {
+            assert!(app.prepare_close(window, cx));
+            window.remove_window();
+        }).unwrap();
+        cx.run_until_parked();
+        assert!(manager.plugins().is_ok());
+        cx.read(|cx| assert!(PluginHost::global(cx).unwrap().manager().is_some()));
+    }
+    cx.update(|cx| {
+        assert!(crate::shutdown::ExitCoordinator::quit(cx));
+        assert!(PluginHost::global(cx).unwrap().manager().is_none());
+    });
+}
+
+#[gpui::test]
+fn workspace_failed_restart_preserves_editors_and_services(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    let first = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    let second = cx.update(|cx| WindowRouter::open(None, cx).unwrap());
+    let mut editor = gpui::VisualTestContext::from_window(first.into(), cx);
+    editor.simulate_keystrokes("secondary-n");
+    editor.simulate_input("Still here");
+    cx.update(|cx| {
+        let timer = cx.global::<AppRuntime>().focus.clone();
+        timer.update(cx, |timer, cx| timer.start_mode(true, cx));
+        let result = crate::shutdown::ExitCoordinator::launch_update(cx, || anyhow::bail!("launch failed"));
+        assert!(result.is_err());
+        assert!(!cx.has_global::<crate::shutdown::AppShutdown>());
+        assert_eq!(WindowRegistry::workspaces(cx), [second, first]);
+        let runtime = cx.global::<AppRuntime>();
+        assert!(runtime.reminders.read(cx).polling());
+        assert!(runtime.focus.read(cx).running_clock().is_some());
+    });
+    first.update(cx, |app, _, cx| {
+        assert_eq!(app.todo.read(cx).unavailable_task_text(cx), "Still here");
+    }).unwrap();
+    second.update(cx, |app, _, cx| {
+        assert!(app.add_quick_task_with("After failed update", None, None, None, cx));
+    }).unwrap();
+    assert_eq!(store.tasks().unwrap()[0].title, "After failed update");
 }

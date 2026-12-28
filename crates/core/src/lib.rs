@@ -55,6 +55,7 @@ pub use quick_add::{ParsedTask, Recognition, parse_quick_add, parse_quick_add_on
 pub use recurrence::{Frequency, Recurrence};
 pub use store::{
     BackupEntry, FolderDropTarget, MAX_SUBTASK_DEPTH, SCHEMA_VERSION, Store, TableCounts,
+    TaskTextPatch, TextCommit, TextEdit,
     is_safe_attachment_name, list_backups,
 };
 pub use list_tree::ListTree;

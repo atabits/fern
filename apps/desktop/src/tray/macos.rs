@@ -11,7 +11,7 @@ use objc2::{AnyThread as _, MainThreadMarker, MainThreadOnly, define_class, msg_
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDidBecomeActiveNotification,
     NSControlStateValueOff, NSControlStateValueOn,
-    NSFloatingWindowLevel, NSImage, NSMenu, NSMenuItem, NSNormalWindowLevel, NSStatusBar,
+    NSImage, NSMenu, NSMenuItem, NSStatusBar,
     NSStatusItem, NSVariableStatusItemLength, NSWindow, NSWindowButton,
     NSWindowDidMiniaturizeNotification,
 };
@@ -81,7 +81,7 @@ define_class!(
             let action = STATE.with(|slot| {
                 let Ok(borrow) = slot.try_borrow() else { return None };
                 let state = borrow.as_ref()?;
-                Some((state.window.clone(), state.enabled && !state.quitting))
+                Some((state.window.clone()?, state.enabled && !state.quitting))
             });
             if let Some((window, hide_to_tray)) = action {
                 if hide_to_tray {
@@ -123,7 +123,7 @@ define_class!(
                             state.hiding_from_minimize = false;
                             return None;
                         }
-                        Some(state.window.clone())
+                        state.window.clone()
                     });
                     if let Some(window) = window {
                         if window.isMiniaturized() {
@@ -152,7 +152,7 @@ struct MinimizeButtonBinding {
 }
 
 struct State {
-    window: Retained<NSWindow>,
+    window: Option<Retained<NSWindow>>,
     orig_minimize_binding: Option<MinimizeButtonBinding>,
     status_item: Retained<NSStatusItem>,
     // Declared before `target` so `NSMenu` (whose items weakly target `FernTrayTarget`)
@@ -232,7 +232,7 @@ fn sync_minimize_button(state: &State) {
     let Some(binding) = state.orig_minimize_binding.as_ref() else {
         return;
     };
-    let Some(button) = state.window.standardWindowButton(NSWindowButton::MiniaturizeButton) else {
+    let Some(button) = state.window.as_ref().and_then(|w| w.standardWindowButton(NSWindowButton::MiniaturizeButton)) else {
         return;
     };
     if state.enabled && !state.quitting {
@@ -244,7 +244,7 @@ fn sync_minimize_button(state: &State) {
             button.setAction(Some(sel!(onMinimizeButton:)));
         }
     } else {
-        // SAFETY: Restores the button's original AppKit target and selector captured in `init()`.
+        // SAFETY: Restores the button's original AppKit target and selector for this window.
         unsafe {
             button.setTarget(binding.target.as_deref());
             button.setAction(binding.action);
@@ -315,14 +315,8 @@ pub(super) fn prepare_channel() -> UnboundedReceiver<TrayAction> {
     rx
 }
 
-pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
+pub(super) fn init(_window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    let Some(ns_window) = desktop_common::sticky_windows::macos_ns_window(window) else { return };
-
-    if prefs.always_on_top {
-        ns_window.setLevel(NSFloatingWindowLevel);
-    }
-
     let status_bar = NSStatusBar::systemStatusBar();
     let status_item = status_bar.statusItemWithLength(NSVariableStatusItemLength);
     apply_status_icon(&status_item, mtm);
@@ -338,36 +332,18 @@ pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
     rebuild_menu(&menu, &target, labels, prefs.always_on_top, mtm);
     status_item.setMenu(Some(&menu));
 
-    let orig_minimize_binding = ns_window
-        .standardWindowButton(NSWindowButton::MiniaturizeButton)
-        .map(|button| MinimizeButtonBinding {
-            target: button.target(),
-            action: button.action(),
-        });
-
-    let target_obj: &AnyObject = &target;
-    let window_obj: &AnyObject = &ns_window;
-    // SAFETY: `target` implements both selectors and is unregistered in `prepare_quit()`
-    // before dropping.
+    // SAFETY: The observer is removed before releasing the target.
     unsafe {
-        let center = NSNotificationCenter::defaultCenter();
-        center.addObserver_selector_name_object(
-            target_obj,
+        NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+            &target,
             sel!(onAppDidBecomeActive:),
             Some(NSApplicationDidBecomeActiveNotification),
             None,
         );
-        center.addObserver_selector_name_object(
-            target_obj,
-            sel!(onWindowDidMiniaturize:),
-            Some(NSWindowDidMiniaturizeNotification),
-            Some(window_obj),
-        );
     }
-
     let state = State {
-        window: ns_window,
-        orig_minimize_binding,
+        window: None,
+        orig_minimize_binding: None,
         status_item,
         menu,
         target,
@@ -381,9 +357,6 @@ pub(super) fn init(window: &Window, prefs: TrayPrefs, labels: TrayLabels) {
         focus_title: String::new(),
         badge_count: None,
     };
-    if state.enabled {
-        sync_minimize_button(&state);
-    }
     if state.hide_dock_icon {
         apply_dock_policy(true, false, mtm);
     }
@@ -459,7 +432,6 @@ pub(super) fn set_always_on_top(topmost: bool) {
         let mut borrow = slot.borrow_mut();
         let Some(state) = borrow.as_mut() else { return };
         state.always_on_top = topmost;
-        state.window.setLevel(if topmost { NSFloatingWindowLevel } else { NSNormalWindowLevel });
         rebuild_menu(&state.menu, &state.target, state.labels, topmost, mtm);
     });
 }
@@ -474,37 +446,62 @@ pub(super) fn update_labels(labels: TrayLabels) {
     });
 }
 
-pub(super) fn hide_to_tray() -> bool {
-    let window = STATE.with(|slot| {
-        let Ok(borrow) = slot.try_borrow() else { return None };
-        let state = borrow.as_ref()?;
-        (!state.quitting).then(|| state.window.clone())
-    });
-    let Some(window) = window else { return false };
-    window.orderOut(None);
-    true
-}
-
-pub(super) fn hide_to_tray_if_enabled() -> bool {
-    let window = STATE.with(|slot| {
-        let Ok(borrow) = slot.try_borrow() else { return None };
-        let state = borrow.as_ref()?;
-        (state.enabled && !state.quitting).then(|| state.window.clone())
-    });
-    let Some(window) = window else { return false };
-    window.orderOut(None);
-    true
-}
-
-pub(super) fn restore_main_window() -> bool {
-    let Some(mtm) = MainThreadMarker::new() else { return false };
-    let window = STATE.with(|slot| {
-        let Ok(mut borrow) = slot.try_borrow_mut() else { return None };
-        let state = borrow.as_mut()?;
+pub(super) fn set_minimize_target(window: Option<&Window>) {
+    let next = window.and_then(desktop_common::sticky_windows::macos_ns_window);
+    STATE.with(|slot| {
+        let mut borrow = slot.borrow_mut();
+        let Some(state) = borrow.as_mut() else { return };
+        let center = NSNotificationCenter::defaultCenter();
         state.hiding_from_minimize = false;
-        Some(state.window.clone())
+        if let Some(previous) = &state.window {
+            // SAFETY: This removes only our selector for the previous workspace.
+            unsafe {
+                center.removeObserver_name_object(
+                    &state.target, Some(NSWindowDidMiniaturizeNotification), Some(previous),
+                );
+            }
+            let enabled = state.enabled;
+            state.enabled = false;
+            sync_minimize_button(state);
+            state.enabled = enabled;
+        }
+        state.window = next;
+        state.orig_minimize_binding = None;
+        if let Some(window) = &state.window {
+            state.orig_minimize_binding = window.standardWindowButton(NSWindowButton::MiniaturizeButton)
+                .map(|button| MinimizeButtonBinding { target: button.target(), action: button.action() });
+            // SAFETY: The target implements this selector and outlives the registration.
+            unsafe {
+                center.addObserver_selector_name_object(
+                    &state.target, sel!(onWindowDidMiniaturize:),
+                    Some(NSWindowDidMiniaturizeNotification), Some(window),
+                );
+            }
+            sync_minimize_button(state);
+        }
     });
-    let Some(window) = window else { return false };
+}
+
+pub(super) fn hide_to_tray_if_enabled(window: &Window) -> bool {
+    let enabled = STATE.with(|slot| slot.try_borrow().is_ok_and(|s| {
+        s.as_ref().is_some_and(|s| s.enabled && !s.quitting)
+    }));
+    if !enabled {
+        return false;
+    }
+    let Some(window) = desktop_common::sticky_windows::macos_ns_window(window) else { return false };
+    window.orderOut(None);
+    true
+}
+
+pub(super) fn restore_window(window: &Window) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(window) = desktop_common::sticky_windows::macos_ns_window(window) else { return false };
+    STATE.with(|slot| {
+        if let Ok(mut borrow) = slot.try_borrow_mut() && let Some(state) = borrow.as_mut() {
+            state.hiding_from_minimize = false;
+        }
+    });
     let app = NSApplication::sharedApplication(mtm);
     app.unhide(None);
     // `activateIgnoringOtherApps(true)` works on macOS 12+ (`activate` is 14+ only)

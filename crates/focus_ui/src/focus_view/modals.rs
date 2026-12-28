@@ -65,21 +65,37 @@ impl FocusView {
     /// Opens a focus record's dialog, its note in the field.
     pub(super) fn open_record(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         let note = self.sessions.iter().find(|s| s.id == id).map(|s| s.note.clone()).unwrap_or_default();
+        self.original_record_note.clone_from(&note);
         self.record_note.update(cx, |input, cx| input.set_text(note, cx));
         window.focus(&self.record_note.focus_handle(cx), cx);
         self.open_record = Some(id);
         cx.notify();
     }
 
-    /// Closes the dialog, keeping what was written in the note.
-    pub(super) fn close_record(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.open_record.take() {
-            let note = self.record_note.read(cx).text().to_owned();
+    /// A workspace may close with a record still open, even in an inactive section.
+    pub fn flush_record_note(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.open_record else { return true };
+        let note = self.record_note.read(cx).text().to_owned();
+        if note != self.original_record_note {
             if let Err(err) = self.store.set_focus_note(id, &note) {
                 desktop_common::logging::log_error("focus_ui", format!("failed to save the focus note: {err:#}"));
+                self.message = Some(i18n::t(cx).task_save_failed.to_owned());
+                cx.notify();
+                return false;
             }
-            self.pending_focus = Some(PendingFocus::View);
+            self.original_record_note = note;
+            desktop_common::data_version::data_changed_scoped(
+                cx.entity_id(), desktop_common::data_version::DataScope::FOCUS, cx,
+            );
             self.reload(cx);
+        }
+        true
+    }
+
+    /// Closes the dialog, keeping what was written in the note.
+    pub(super) fn close_record(&mut self, cx: &mut Context<Self>) {
+        if self.flush_record_note(cx) && self.open_record.take().is_some() {
+            self.pending_focus = Some(PendingFocus::View);
         }
         cx.notify();
     }
@@ -595,7 +611,7 @@ impl FocusView {
         // AddTimerWindow::GetDefaultTimer (RVA 0x000c6170) inherits PomoDuration.
         let timer = timer.unwrap_or_else(|| {
             let mut timer = fern_core::focus::FocusTimer::new("");
-            timer.minutes = self.minutes(POMO_SETTING);
+            timer.minutes = self.controller.read(cx).minutes(POMO_SETTING);
             timer
         });
         let name = cx.new(|cx| {
@@ -626,15 +642,18 @@ impl FocusView {
             self.timer_draft = Some(draft);
             return;
         }
-        let mut timer = draft.timer;
+        let mut timer = draft.timer.clone();
         timer.minutes = minutes.unwrap_or(timer.minutes);
         timer.name = draft.name.read(cx).text().trim().to_owned();
         if let Err(err) = self.store.save_focus_timer(&timer) {
             desktop_common::logging::log_error("focus_ui", format!("failed to save the timer: {err:#}"));
-            if !timer.name.is_empty() {
-                return;
-            }
+            self.timer_draft = Some(draft);
+            cx.notify();
+            return;
         }
+        desktop_common::data_version::data_changed_scoped(
+            cx.entity_id(), desktop_common::data_version::DataScope::FOCUS, cx,
+        );
         self.reload(cx);
     }
 
@@ -1001,13 +1020,13 @@ impl FocusView {
                         .child(
                             IconButton::new(SharedString::from(format!("{id}-less")), IconName::Minus)
                                 .tooltip(Tooltip::text(format!("-1 {}", strings.duration_min_short)))
-                                .on_click(cx.listener(move |this, _, _, cx| this.set_minutes(setting, -1, cx))),
+                                .on_click(cx.listener(move |this, _, _, cx| this.controller.update(cx, |timer, cx| timer.set_minutes(setting, -1, cx)))),
                         )
-                        .child(div().min_w(px(28.)).flex().justify_center().child(Label::new(self.minutes(setting).to_string())))
+                        .child(div().min_w(px(28.)).flex().justify_center().child(Label::new(self.controller.read(cx).minutes(setting).to_string())))
                         .child(
                             IconButton::new(SharedString::from(format!("{id}-more")), IconName::Plus)
                                 .tooltip(Tooltip::text(format!("+1 {}", strings.duration_min_short)))
-                                .on_click(cx.listener(move |this, _, _, cx| this.set_minutes(setting, 1, cx))),
+                                .on_click(cx.listener(move |this, _, _, cx| this.controller.update(cx, |timer, cx| timer.set_minutes(setting, 1, cx)))),
                         )
                         .child(Label::new(strings.minutes).size(LabelSize::XSmall).color(Color::Muted))
                 };
@@ -1022,7 +1041,7 @@ impl FocusView {
                     .child(row("short-break", strings.focus_short_break, SHORT_BREAK_SETTING, cx))
                     .child(row("long-break", strings.focus_long_break, LONG_BREAK_SETTING, cx))
                     .child({
-                        let goal = self.minutes(DAILY_GOAL_SETTING);
+                        let goal = self.controller.read(cx).minutes(DAILY_GOAL_SETTING);
                         let value = if goal == 0 {
                             strings.focus_goal_off.to_owned()
                         } else {
@@ -1034,17 +1053,17 @@ impl FocusView {
                             .child(
                                 IconButton::new("daily-goal-less", IconName::Minus)
                                     .tooltip(Tooltip::text(format!("-15 {}", strings.duration_min_short)))
-                                    .on_click(cx.listener(|this, _, _, cx| this.set_minutes(DAILY_GOAL_SETTING, -15, cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.controller.update(cx, |timer, cx| timer.set_minutes(DAILY_GOAL_SETTING, -15, cx)))),
                             )
                             .child(div().min_w(px(44.)).flex().justify_center().child(Label::new(value).size(LabelSize::Small)))
                             .child(
                                 IconButton::new("daily-goal-more", IconName::Plus)
                                     .tooltip(Tooltip::text(format!("+15 {}", strings.duration_min_short)))
-                                    .on_click(cx.listener(|this, _, _, cx| this.set_minutes(DAILY_GOAL_SETTING, 15, cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.controller.update(cx, |timer, cx| timer.set_minutes(DAILY_GOAL_SETTING, 15, cx)))),
                             )
                     })
                     .child({
-                        let current = self.white_noise();
+                        let current = self.controller.read(cx).white_noise();
                         let label = strings.focus_white_noise_names[current.index()];
                         let hover_bg = cx.theme().colors().ghost_element_hover;
                         h_flex()
@@ -1077,7 +1096,7 @@ impl FocusView {
                                     ),
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.cycle_white_noise(cx);
+                                this.controller.update(cx, |timer, cx| timer.cycle_white_noise(cx));
                             }))
                     })
                     .child(self.render_automation(cx))
@@ -1177,7 +1196,7 @@ impl FocusView {
     pub(super) fn render_white_noise_button(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
-        let noise = self.white_noise();
+        let noise = self.controller.read(cx).white_noise();
         let active_noise = noise != desktop_common::sound::WhiteNoise::Off;
         let name = strings.focus_white_noise_names[noise.index()];
         h_flex()
@@ -1199,7 +1218,7 @@ impl FocusView {
                 el.child(Label::new(name).size(LabelSize::XSmall).color(Color::Accent))
             })
             .on_click(cx.listener(|this, _, _, cx| {
-                this.cycle_white_noise(cx);
+                this.controller.update(cx, |timer, cx| timer.cycle_white_noise(cx));
             }))
     }
 }

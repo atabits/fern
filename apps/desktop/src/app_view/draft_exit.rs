@@ -1,9 +1,9 @@
-//! One cancellable decision for the main window, menu, tray and update restart.
-//! Hiding to the tray never gets here. No approval survives cancellation.
+//! One workspace’s part in a close, application quit or update restart.
 use super::*;
+use crate::shutdown::ExitCoordinator;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ExitIntent {
+pub(crate) enum ExitIntent {
     Close,
     Quit,
     Restart,
@@ -11,6 +11,7 @@ pub(super) enum ExitIntent {
 
 pub(super) struct DraftExit {
     intent: ExitIntent,
+    drafts: todo_ui::TaskDraftSnapshot,
     previous: Option<gpui::FocusHandle>,
     focus: gpui::FocusHandle,
     discard: bool,
@@ -18,29 +19,40 @@ pub(super) struct DraftExit {
 }
 
 impl AppView {
-    pub(crate) fn prepare_update_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.prepare_exit(ExitIntent::Restart, window, cx)
-    }
-
-    pub(super) fn prepare_exit(&mut self, intent: ExitIntent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn prepare_exit(&mut self, intent: ExitIntent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(dialog) = &mut self.draft_exit {
+            if intent == ExitIntent::Close && dialog.intent != intent {
+                ExitCoordinator::cancel(cx);
+            }
+            dialog.intent = intent;
             dialog.discard = false;
             window.focus(&dialog.focus, cx);
             cx.notify();
             return false;
         }
-        if !self.prepare_to_leave_calendar(window, cx) {
+        if !self.todo.update(cx, |todo, cx| todo.flush_title_edit(cx))
+            || !crate::task_detail::flush_window_text_edits(window.window_handle(), cx)
+            || !self.focus.update(cx, |focus, cx| focus.flush_record_note(cx))
+            || !self.prepare_to_leave_calendar(window, cx)
+        {
+            ExitCoordinator::cancel(cx);
             return false;
+        }
+        if ExitCoordinator::approved(window.window_handle().window_id(), intent, self.todo.read(cx), cx) {
+            return true;
         }
         if !self.todo.update(cx, |todo, cx| todo.begin_draft_exit(cx)) {
             return true;
         }
         let focus = cx.focus_handle();
         self.draft_exit = Some(DraftExit {
-            intent, previous: window.focused(cx), focus: focus.clone(), discard: false, recovery: None,
+            intent,
+            drafts: self.todo.read(cx).draft_snapshot(cx),
+            previous: window.focused(cx),
+            focus: focus.clone(),
+            discard: false,
+            recovery: None,
         });
-        crate::tray::restore_main_window();
-        window.activate_window();
         window.focus(&focus, cx);
         cx.notify();
         false
@@ -48,6 +60,7 @@ impl AppView {
 
     pub(super) fn cancel_draft_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(prompt) = self.draft_exit.take() {
+            ExitCoordinator::cancel(cx);
             self.todo.update(cx, |todo, _| todo.cancel_draft_exit());
             if let Some(focus) = prompt.previous {
                 window.focus(&focus, cx);
@@ -58,6 +71,7 @@ impl AppView {
 
     fn review_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = &self.draft_exit else { return };
+        ExitCoordinator::cancel(cx);
         if let Some(text) = &dialog.recovery {
             if !text.is_empty() {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
@@ -90,7 +104,10 @@ impl AppView {
     fn discard_and_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.draft_exit.take() else { return };
         self.todo.update(cx, |todo, _| todo.cancel_draft_exit());
-        if dialog.recovery.is_some() {
+        if dialog.recovery.is_some() || dialog.drafts != self.todo.read(cx).draft_snapshot(cx) {
+            // A background action changed a draft while the prompt was open.
+            // Require a fresh decision for the new text.
+            ExitCoordinator::cancel(cx);
             if let Some(previous) = dialog.previous {
                 window.focus(&previous, cx);
             }
@@ -99,22 +116,16 @@ impl AppView {
         }
         match dialog.intent {
             ExitIntent::Close => {
-                self.shutdown_for_main_window_close(cx);
-                window.remove_window();
-            }
-            ExitIntent::Quit => {
-                self.flush_window_state(cx);
-                self.unmount_all_plugin_views(cx);
-                self.close_settings(cx);
-                App::defer(cx, |cx| {
-                    crate::shutdown::AppShutdown::run_once(cx);
-                    cx.quit();
-                });
-            }
-            ExitIntent::Restart => {
-                if let Some(updater) = crate::updater::updater(cx) {
-                    updater.update(cx, |updater, cx| updater.restart_confirmed(cx));
+                if crate::task_detail::flush_window_text_edits(window.window_handle(), cx) {
+                    self.finish_close(cx);
+                    window.remove_window();
                 }
+            }
+            ExitIntent::Quit | ExitIntent::Restart => {
+                if let Some(previous) = dialog.previous {
+                    window.focus(&previous, cx);
+                }
+                ExitCoordinator::resume(window.window_handle().window_id(), dialog.intent, dialog.drafts, cx);
             }
         }
         cx.notify();
@@ -145,10 +156,11 @@ impl AppView {
             Some(_) => t.copy_plain_text,
             None => t.draft_exit_return,
         };
-        let leave = if recovery.is_some() { t.cancel } else if dialog.intent == ExitIntent::Restart {
-            t.restart_to_update
-        } else {
-            t.draft_exit_discard
+        let (message, leave) = match (recovery, dialog.intent) {
+            (Some(_), _) => (t.draft_exit_unavailable, t.cancel),
+            (_, ExitIntent::Close) => (t.draft_close_detail, t.draft_close_discard),
+            (_, ExitIntent::Restart) => (t.draft_exit_detail, t.restart_to_update),
+            (_, ExitIntent::Quit) => (t.draft_exit_detail, t.draft_exit_discard),
         };
         let ring = |active| if active && dialog.focus.is_focused(window) { colors.accent } else { gpui::transparent_black() };
         let action = |id: &'static str, name: &'static str, active| {
@@ -176,7 +188,7 @@ impl AppView {
                 .child(div().text_size(px(17.)).font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(colors.text).child(t.draft_exit_title))
                 .child(div().text_size(px(14.)).line_height(px(20.)).text_color(colors.text_muted)
-                    .child(if recovery.is_some() { t.draft_exit_unavailable } else { t.draft_exit_detail }))
+                    .child(message))
                 .when_some(recovery, |el, text| el.child(div().min_w_0().child(Label::new(text.clone()).truncate())))
                 .child(actions))
             .into_any_element())

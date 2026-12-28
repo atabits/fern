@@ -9,9 +9,10 @@ use std::rc::Rc;
 use fern_core::{BadgeCountMode, Store};
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
-use gpui::{App, Global, Window, WindowHandle};
+use gpui::{App, Global, Window};
 
-use crate::app_view::AppView;
+use crate::runtime::AppRuntime;
+use crate::window_router::WindowRouter;
 use crate::i18n::{self, CurrentLocale, Strings};
 
 #[cfg(target_os = "linux")]
@@ -40,14 +41,11 @@ mod platform {
     pub(super) fn set_tooltip(_tip: &str) {}
     pub(super) fn set_enabled(_is_enabled: bool) {}
     pub(super) fn set_always_on_top(_topmost: bool) {}
-    pub(super) fn hide_to_tray() -> bool {
-        false
-    }
-    pub(super) fn hide_to_tray_if_enabled() -> bool {
+    pub(super) fn hide_to_tray_if_enabled(_window: &Window) -> bool {
         false
     }
     pub(super) fn prepare_quit() {}
-    pub(super) fn restore_main_window() -> bool {
+    pub(super) fn restore_window(_window: &Window) -> bool {
         false
     }
     pub(super) fn update_labels(_labels: TrayLabels) {}
@@ -143,6 +141,8 @@ pub enum TrayAction {
     ToggleAlwaysOnTop,
     Activate,
     #[cfg(windows)]
+    Ipc,
+    #[cfg(windows)]
     Reload,
     Quit,
 }
@@ -228,17 +228,23 @@ fn refresh_badge_count(store: &Store, mode: BadgeCountMode) {
     platform::set_badge_count(count);
 }
 
-/// Hides the main window into the system tray instead of closing it.
-/// Returns `false` when the tray is unavailable (e.g. in tests or unsupported Wayland WMs)
-/// or when quitting.
-pub fn hide_to_tray() -> bool {
-    platform::hide_to_tray()
+/// When more than one workspace is open, use normal minimization. This
+/// keeps each window individually reachable from the OS window switcher.
+pub fn hide_to_tray_if_enabled(window: &Window, cx: &App) -> bool {
+    crate::window_registry::WindowRegistry::workspaces(cx).len() == 1
+        && platform::hide_to_tray_if_enabled(window)
 }
 
-/// Hides the main window into the system tray only if "Minimize to tray" is enabled.
-/// Returns `false` when disabled, unavailable, or quitting so callers can minimize normally.
-pub fn hide_to_tray_if_enabled() -> bool {
-    platform::hide_to_tray_if_enabled()
+/// Native minimize buttons on macOS and Windows can bypass GPUI actions.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) fn update_minimize_target(cx: &mut App) {
+    let workspaces = crate::window_registry::WindowRegistry::workspaces(cx);
+    if let [only] = workspaces.as_slice()
+        && only.update(cx, |_, window, _| platform::set_minimize_target(Some(window))).is_ok()
+    {
+        return;
+    }
+    platform::set_minimize_target(None);
 }
 
 /// Marks the app as quitting and removes the tray icon so the window can close cleanly.
@@ -246,9 +252,14 @@ pub fn prepare_quit() {
     platform::prepare_quit();
 }
 
-/// Restores the main window from the system tray (or minimized state) and brings it to front.
-pub fn restore_main_window() -> bool {
-    platform::restore_main_window()
+#[cfg(windows)]
+pub(crate) fn register_ipc_window(dir: &std::path::Path) {
+    platform::register_ipc_window(dir);
+}
+
+/// Restore the requested workspace, even if it was hidden by a native minimize button.
+pub fn restore_window(window: &Window) -> bool {
+    platform::restore_window(window)
 }
 
 pub fn update_labels(strings: &'static Strings) {
@@ -272,7 +283,6 @@ pub fn init(window: &Window, store: &Store, cx: &mut App) {
 
 pub fn connect(
     mut rx: UnboundedReceiver<TrayAction>,
-    main_window: WindowHandle<AppView>,
     store: Rc<Store>,
     cx: &mut App,
 ) {
@@ -300,9 +310,6 @@ pub fn connect(
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(60))
                     .await;
-                if main_window.update(cx, |_, _, _| ()).is_err() {
-                    break;
-                }
                 let today = chrono::Local::now().date_naive();
                 if today != last_day {
                     last_day = today;
@@ -319,10 +326,10 @@ pub fn connect(
         while let Some(action) = rx.next().await {
             match action {
                 TrayAction::StartPomo => {
-                    let _ = main_window.update(cx, |view, _, cx| view.start_focus_from_tray(false, cx));
+                    cx.update(|cx| AppRuntime::start_focus_from_tray(false, cx));
                 }
                 TrayAction::StartStopwatch => {
-                    let _ = main_window.update(cx, |view, _, cx| view.start_focus_from_tray(true, cx));
+                    cx.update(|cx| AppRuntime::start_focus_from_tray(true, cx));
                 }
                 TrayAction::ToggleAlwaysOnTop => {
                     cx.update(|cx| {
@@ -332,30 +339,20 @@ pub fn connect(
                         }
                     });
                 }
-                TrayAction::Activate => {
-                    #[cfg(windows)]
-                    if let Some(cmd) = crate::data_dir()
-                        .ok()
+                TrayAction::Activate => cx.update(WindowRouter::activate),
+                #[cfg(windows)]
+                TrayAction::Ipc => {
+                    let command = crate::data_dir().ok()
                         .and_then(|dir| crate::single_instance::take_pending_command(&dir))
-                    {
-                        crate::handle_ipc_command(cmd, main_window, cx);
-                        continue;
-                    }
-                    let _ = main_window.update(cx, |_, window, _| {
-                        restore_main_window();
-                        window.activate_window();
-                    });
+                        .unwrap_or(crate::single_instance::IpcCommand::Activate);
+                    cx.update(|cx| crate::handle_ipc_command(command, cx));
                 }
                 #[cfg(windows)]
                 TrayAction::Reload => {
-                    crate::handle_ipc_command(
-                        crate::single_instance::IpcCommand::Reload,
-                        main_window,
-                        cx,
-                    );
+                    cx.update(|cx| crate::handle_ipc_command(crate::single_instance::IpcCommand::Reload, cx));
                 }
                 TrayAction::Quit => {
-                    if cx.update(|cx| AppView::try_quit(main_window, cx)) {
+                    if cx.update(crate::shutdown::ExitCoordinator::quit) {
                         break;
                     }
                 }

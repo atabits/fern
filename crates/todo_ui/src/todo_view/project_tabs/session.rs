@@ -99,7 +99,7 @@ impl TodoView {
 
     /// Called from normal close, quit and update/restart, never on every scroll event.
     pub fn save_tab_session(&self) {
-        if self.load_error.is_some() || self.loaded_view.as_ref() != Some(&self.view) {
+        if !self.projects.saved.saves_session() || self.load_error.is_some() || self.loaded_view.as_ref() != Some(&self.view) {
             return;
         }
         let current = self.current_tab_position();
@@ -147,7 +147,7 @@ impl TodoView {
     /// Validate against the first real snapshot. Missing projects may be temporarily
     /// unavailable during sync. Ignore their session position without pruning OPEN.
     pub(in crate::todo_view) fn restore_tab_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.load_error.is_some() {
+        if !self.projects.saved.saves_session() || self.load_error.is_some() {
             return;
         }
         let Some(data) = self.store.setting(SESSION).ok().flatten()

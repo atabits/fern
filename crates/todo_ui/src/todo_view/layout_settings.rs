@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::*;
 use crate::resize::{self, DraggedEdge, Panel};
@@ -45,7 +46,43 @@ pub(super) const VIEW_SETTING_NAMES: [&str; 11] = [
     "sort",
 ];
 
+/// Additional windows inherit the saved layout once, including views they
+/// have not visited yet. A background read keeps an immutable copy.
+pub(super) type WindowLayout = Arc<HashMap<String, String>>;
+
 impl TodoView {
+    pub(super) fn initial_layout(store: &Store) -> WindowLayout {
+        let mut prefixes = VIEW_SETTING_NAMES.map(|name| format!("{name}:")).to_vec();
+        prefixes.push("timeline_scale:".to_owned());
+        let prefixes: Vec<_> = prefixes.iter().map(String::as_str).collect();
+        let settings = store.settings_batch(&[
+            "timeline_secondary_tz", "timeline_color_by", "timeline_show_weekends",
+            "collapsed_folders", "collapsed_tags", "tags_collapsed",
+        ], &prefixes).unwrap_or_else(|err| {
+            desktop_common::logging::log_warn("todo", format!("cannot load window layout: {err:#}"));
+            HashMap::new()
+        });
+        Arc::new(settings)
+    }
+
+    pub(super) fn set_layout_setting(&mut self, key: &str, value: &str) -> anyhow::Result<()> {
+        if let Some(layout) = &mut self.local_layout {
+            Arc::make_mut(layout).insert(key.to_owned(), value.to_owned());
+            Ok(())
+        } else {
+            self.store.set_setting(key, value)
+        }
+    }
+
+    pub(super) fn clear_layout_setting(&mut self, key: &str) -> anyhow::Result<()> {
+        if let Some(layout) = &mut self.local_layout {
+            Arc::make_mut(layout).remove(key);
+            Ok(())
+        } else {
+            self.store.delete_setting(key)
+        }
+    }
+
     pub(super) fn view_setting_keys(view_key: &str) -> Vec<String> {
         VIEW_SETTING_NAMES.iter().map(|name| format!("{name}:{view_key}")).collect()
     }
@@ -101,11 +138,16 @@ impl TodoView {
     /// Loads all per-view flags and sort/group settings from SQLite in a single batched query so
     /// `render()`, `rows()`, `board_columns()`, and `move_task_drag()` perform zero DB queries.
     pub(super) fn reload_view_settings(&mut self) {
-        let view_key = self.view_key();
-        let keys = Self::view_setting_keys(&view_key);
-        let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-        let settings = self.store.settings_batch(&key_refs, &[]).unwrap_or_default();
-        self.reload_view_settings_from(&settings);
+        if let Some(settings) = self.local_layout.clone() {
+            self.reload_view_settings_from(&settings);
+        } else {
+            let keys = Self::view_setting_keys(&self.view_key());
+            let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+            let result = self.store.settings_batch(&key_refs, &[]);
+            if let Some(settings) = self.check(result) {
+                self.reload_view_settings_from(&settings);
+            }
+        }
     }
 
     /// Cached per-list switch of the header's "…" menu ("Show Completed", "Show Details", etc.).
@@ -151,7 +193,7 @@ impl TodoView {
             } else {
                 HashMap::new()
             };
-            self.store.set_setting(&key, mode.key())?;
+            self.set_layout_setting(&key, mode.key())?;
             Ok(ranks)
         })();
         let Some(ranks) = self.check(result) else {
@@ -194,7 +236,7 @@ impl TodoView {
     pub(super) fn toggle_view_flag(&mut self, name: &str, default: bool, cx: &mut Context<Self>) {
         let key = format!("{name}:{}", self.view_key());
         let value = !self.view_flag(name, default);
-        let result = self.store.set_setting(&key, if value { "1" } else { "0" });
+        let result = self.set_layout_setting(&key, if value { "1" } else { "0" });
         self.check(result);
         self.reload_view_settings();
         self.overlays.header_menu_open = false;
@@ -202,7 +244,7 @@ impl TodoView {
             if value {
                 self.collapsed_sections.remove(&Section::Completed);
             }
-            self.reload(cx);
+            self.reload_inner(false, false, cx);
         } else {
             self.sync_kanban_column_state(cx);
             cx.notify();
@@ -225,7 +267,7 @@ impl TodoView {
         self.close_card(cx);
         let key = self.view_key();
         for (name, on) in [("kanban", kanban), ("timeline", timeline)] {
-            let result = self.store.set_setting(&format!("{name}:{key}"), if on { "1" } else { "0" });
+            let result = self.set_layout_setting(&format!("{name}:{key}"), if on { "1" } else { "0" });
             self.check(result);
         }
         self.reload_view_settings();
@@ -248,9 +290,9 @@ impl TodoView {
     pub(super) fn set_sort(&mut self, sort: Option<SortBy>, group: Option<GroupBy>, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.view_key();
         let result = sort
-            .map(|s| self.store.set_setting(&format!("sort:{key}"), s.key()))
+            .map(|s| self.set_layout_setting(&format!("sort:{key}"), s.key()))
             .into_iter()
-            .chain(group.map(|g| self.store.set_setting(&format!("group:{key}"), g.key())))
+            .chain(group.map(|g| self.set_layout_setting(&format!("group:{key}"), g.key())))
             .collect::<anyhow::Result<Vec<()>>>();
         self.check(result);
         self.reload_view_settings();
@@ -312,7 +354,7 @@ impl TodoView {
             cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
             this.update(cx, |this, _| {
                 for (key, width) in [("lists_width", this.lists_width), ("detail_width", this.detail_width)] {
-                    if let Err(err) = this.store.set_setting(key, &width.round().to_string()) {
+                    if let Err(err) = this.set_layout_setting(key, &width.round().to_string()) {
                         desktop_common::logging::log_error(
                             "todo_ui",
                             format!("failed to save the panel width: {err:#}"),

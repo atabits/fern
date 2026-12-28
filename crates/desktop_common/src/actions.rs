@@ -9,6 +9,7 @@ actions!(
         ZoomIn,
         ZoomOut,
         ResetZoom,
+        NewWindow,
         CloseWindow,
         NewTask,
         Search,

@@ -448,7 +448,7 @@ impl TodoView {
     pub(super) fn set_kanban_column_size(&mut self, size: u8, cx: &mut Context<Self>) {
         let size = size.min(2);
         let key = ["s", "m", "l"][size as usize];
-        let result = self.store.set_setting("kanban:column_size", key);
+        let result = self.set_layout_setting("kanban:column_size", key);
         self.check(result);
         self.kanban.column_size = size;
         cx.notify();
@@ -456,7 +456,7 @@ impl TodoView {
 
     pub(super) fn toggle_kanban_column_color(&mut self, cx: &mut Context<Self>) {
         let next = !self.kanban.column_color;
-        let result = self.store.set_setting("kanban:column_color", if next { "1" } else { "0" });
+        let result = self.set_layout_setting("kanban:column_color", if next { "1" } else { "0" });
         self.check(result);
         self.kanban.column_color = next;
         cx.notify();
@@ -464,7 +464,7 @@ impl TodoView {
 
     pub(super) fn toggle_kanban_quick_add(&mut self, cx: &mut Context<Self>) {
         let next = !self.kanban.quick_add;
-        let result = self.store.set_setting("kanban:quick_add", if next { "1" } else { "0" });
+        let result = self.set_layout_setting("kanban:quick_add", if next { "1" } else { "0" });
         self.check(result);
         self.kanban.quick_add = next;
         if next {
@@ -479,7 +479,7 @@ impl TodoView {
     pub(super) fn toggle_kanban_workflow(&mut self, cx: &mut Context<Self>) {
         let next = !self.kanban.workflow;
         let key = format!("kanban_workflow:{}", self.view_key());
-        let result = self.store.set_setting(&key, if next { "1" } else { "0" });
+        let result = self.set_layout_setting(&key, if next { "1" } else { "0" });
         self.check(result);
         self.kanban.workflow = next;
         self.sync_kanban_column_state(cx);
@@ -488,7 +488,7 @@ impl TodoView {
 
     pub(super) fn set_section_color(&mut self, section: Id, color: Option<&str>, cx: &mut Context<Self>) {
         let value = color.unwrap_or("");
-        let result = self.store.set_setting(&format!("kanban:section_color:{section}"), value);
+        let result = self.set_layout_setting(&format!("kanban:section_color:{section}"), value);
         self.check(result);
         if value.is_empty() {
             self.kanban.section_colors.remove(&section);
@@ -707,11 +707,11 @@ impl TodoView {
     pub(super) fn persist_board_folds(&mut self) {
         let key = format!("kanban:folds:{}", self.view_key());
         let result = if self.kanban.folded_tasks.is_empty() && self.kanban.folded_sub.is_empty() {
-            self.store.delete_setting(&key)
+            self.clear_layout_setting(&key)
         } else {
             serde_json::to_string(&(&self.kanban.folded_tasks, &self.kanban.folded_sub))
                 .map_err(anyhow::Error::from)
-                .and_then(|value| self.store.set_setting(&key, &value))
+                .and_then(|value| self.set_layout_setting(&key, &value))
         };
         self.check(result);
     }
@@ -1294,7 +1294,7 @@ impl TodoView {
                                                         .tooltip(Tooltip::text(strings.close))
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             cx.stop_propagation();
-                                                            let _ = this.store.set_setting(&format!("kanban:hide_new_section:{}", this.view_key()), "1");
+                                                            let _ = this.set_layout_setting(&format!("kanban:hide_new_section:{}", this.view_key()), "1");
                                                             this.hide_new_section = true;
                                                             cx.notify();
                                                         })),

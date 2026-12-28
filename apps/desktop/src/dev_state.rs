@@ -169,7 +169,7 @@ pub(crate) fn apply(this: &mut AppView, window: &mut Window, cx: &mut Context<Ap
         && let Some(task) = this.store.tasks().unwrap_or_default().into_iter().find(|t| t.title.contains(needle))
     {
         this.select(Section::Pomodoro, window, cx);
-        this.focus.update(cx, |focus, cx| focus.start(Some((task.id, task.title)), cx));
+        this.timer.update(cx, |focus, cx| focus.start(Some((task.id, task.title)), cx));
     }
     if state.contains("section=focus") {
         this.select(Section::Pomodoro, window, cx);
@@ -261,7 +261,7 @@ pub(crate) fn apply(this: &mut AppView, window: &mut Window, cx: &mut Context<Ap
         let (needle, ago) = spec.split_once('>').unwrap_or((spec, "0"));
         let at = chrono::Local::now().naive_local() - chrono::Duration::hours(ago.parse().unwrap_or(0));
         if let Some(task) = this.store.tasks().unwrap_or_default().into_iter().find(|t| t.title.contains(needle)) {
-            this.add_notices(
+            this.reminders.update(cx, |alerts, cx| alerts.add_notices(
                 vec![Notice {
                     target: Target::Task(task.id),
                     title: task.title,
@@ -270,9 +270,9 @@ pub(crate) fn apply(this: &mut AppView, window: &mut Window, cx: &mut Context<Ap
                     has_goal: false,
                 }],
                 cx,
-            );
+            ));
         } else if let Some(habit) = this.store.habits().unwrap_or_default().into_iter().find(|h| h.name.contains(needle)) {
-            this.add_notices(
+            this.reminders.update(cx, |alerts, cx| alerts.add_notices(
                 vec![Notice {
                     target: Target::Habit(habit.id),
                     title: habit.name,
@@ -281,7 +281,7 @@ pub(crate) fn apply(this: &mut AppView, window: &mut Window, cx: &mut Context<Ap
                     has_goal: habit.goal.is_some(),
                 }],
                 cx,
-            );
+            ));
         }
     }
     // `theme=light|dark|system`, saved like a pick in the Settings.
@@ -358,14 +358,14 @@ pub(crate) fn apply(this: &mut AppView, window: &mut Window, cx: &mut Context<Ap
             ..Default::default()
         };
         this.store.set_sync_config(&config).ok();
-        this.has_sync_config = !config.server.trim().is_empty() && !config.token.trim().is_empty();
+        crate::runtime::AppRuntime::settings_changed(cx);
     }
     // `settings=<page>[><menu>]` opens the Settings window (see `SettingsWindow::dev_open`).
     if let Some(spec) = state.split(';').find_map(|part| part.strip_prefix("settings=")) {
         let spec = spec.to_owned();
         cx.defer_in(window, move |this, window, cx| {
             this.open_settings(None, window, cx);
-            if let Some(settings) = this.settings {
+            if let Some(settings) = crate::window_registry::WindowRegistry::settings(cx) {
                 let _ = settings.update(cx, |settings, _, cx| settings.dev_open(&spec, cx));
             }
         });

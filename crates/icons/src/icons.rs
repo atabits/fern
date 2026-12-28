@@ -109,6 +109,7 @@ pub enum IconName {
     PriorityHigh,
     PriorityLow,
     PriorityMedium,
+    PriorityNone,
     Quote,
     RefreshCw,
     Repeat,

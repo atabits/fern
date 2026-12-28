@@ -837,7 +837,7 @@ impl TodoView {
                 .child(
                     bar_btn(
                         "batch-bar-high",
-                        IconName::Flag,
+                        task_rows::priority_icon(Priority::High),
                         strings.priority_high,
                         task_rows::priority_color(Priority::High, &theme).map_or(Color::Icon, Color::Custom),
                     )

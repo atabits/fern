@@ -1051,12 +1051,23 @@ fn plan_task_drop_forbids_nesting_open_task_under_completed_subtask() {
 }
 
 #[test]
-fn priorities_have_distinct_shapes_without_color() {
+fn priority_choices_use_bars_or_dash_and_unset_buttons_use_a_flag() {
     use icons::IconName;
-    let levels = [Priority::None, Priority::Low, Priority::Medium, Priority::High];
-    assert_eq!(levels.map(priority_icon), [
-        IconName::Minus, IconName::PriorityLow, IconName::PriorityMedium, IconName::PriorityHigh,
-    ]);
+    let levels = [
+        Priority::None,
+        Priority::Low,
+        Priority::Medium,
+        Priority::High,
+    ];
+    assert_eq!(
+        levels.map(priority_icon),
+        [
+            IconName::PriorityNone,
+            IconName::PriorityLow,
+            IconName::PriorityMedium,
+            IconName::PriorityHigh,
+        ]
+    );
     assert_eq!(priority_button_icon(Priority::None), IconName::Flag);
     for p in &levels[1..] {
         assert_eq!(priority_button_icon(*p), priority_icon(*p));

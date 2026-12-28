@@ -768,7 +768,16 @@ impl Store {
             for tag in patch.remove_tags.iter().chain(&patch.add_tags) {
                 anyhow::ensure!(!Self::sanitize_tag_name(tag).is_empty(), "tag cannot be empty");
             }
+            // Tag membership compares sanitized names, so diff with the same normalization.
+            let remove_tags: Vec<String> =
+                patch.remove_tags.iter().map(|t| Self::sanitize_tag_name(t)).collect();
+            let add_tags: Vec<String> =
+                patch.add_tags.iter().map(|t| Self::sanitize_tag_name(t)).collect();
 
+            // A note converted to a task in the same patch can receive a parent.
+            if patch.kind == Some(Kind::Task) && task.kind != Kind::Task {
+                self.set_kind(id, Kind::Task)?;
+            }
             if let Some(Some(parent_id)) = patch.parent_id {
                 self.check_parent_placement(parent_id, patch.list_id)?;
                 if task.parent_id != Some(parent_id) {
@@ -783,6 +792,7 @@ impl Store {
                 }
             }
             if let Some(kind) = patch.kind
+                && kind != Kind::Task
                 && task.kind != kind
             {
                 self.set_kind(id, kind)?;
@@ -845,11 +855,11 @@ impl Store {
                 task.tags.iter().map(|tag| tag.to_lowercase()).collect();
             let mut projected_tags: Vec<String> =
                 if patch.clear_tags { Vec::new() } else { task.tags.clone() };
-            for remove in &patch.remove_tags {
+            for remove in &remove_tags {
                 let needle = remove.to_lowercase();
                 projected_tags.retain(|tag| tag.to_lowercase() != needle);
             }
-            for add in &patch.add_tags {
+            for add in &add_tags {
                 let needle = add.to_lowercase();
                 if !projected_tags.iter().any(|tag| tag.to_lowercase() == needle) {
                     projected_tags.push(add.clone());
@@ -863,14 +873,14 @@ impl Store {
                     self.set_tags(id, &[])?;
                     working.clear();
                 }
-                for remove in &patch.remove_tags {
+                for remove in &remove_tags {
                     if working.remove(&remove.to_lowercase())
                         && !self.set_task_tag(id, remove, false)?
                     {
                         anyhow::bail!("failed to remove tag {remove:?} from task {id}");
                     }
                 }
-                for add in &patch.add_tags {
+                for add in &add_tags {
                     if working.insert(add.to_lowercase()) && !self.set_task_tag(id, add, true)? {
                         anyhow::bail!("failed to add tag {add:?} to task {id}");
                     }

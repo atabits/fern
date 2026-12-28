@@ -1299,7 +1299,7 @@ fn invalid_parents_and_conflicting_lists_never_create_or_modify_tasks() {
 }
 
 #[test]
-fn note_list_defaults_conflict_with_parent_and_clearing_a_note_is_a_noop() {
+fn note_list_parent_defaults_to_a_task_subtask_and_clearing_a_note_is_a_noop() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("tasks.db")).unwrap();
     let journal = store
@@ -1312,14 +1312,18 @@ fn note_list_defaults_conflict_with_parent_and_clearing_a_note_is_a_noop() {
     let parent = store.add_task("Task in a note list").unwrap();
     store.set_list(parent.id, Some(journal.id)).unwrap();
     let parent = parent.id.to_string();
+    let run = |args: &[&str]| parse_json_stdout(&run_cli(dir.path(), args));
+    // A subtask is always a task, even when its parent lives in a note list.
+    let implicit = run(&["add", "Implicit child", "--parent", &parent, "--json"]);
+    assert_eq!(implicit["kind"], "task");
+    assert_eq!(implicit["parent_id"], parent);
     assert_json_error(
         dir.path(),
-        &["add", "Implicit note", "--parent", &parent, "--json"],
+        &["add", "Explicit note", "--parent", &parent, "--kind", "note", "--json"],
         5,
         "conflict",
     );
-    assert_eq!(store.tasks().unwrap().len(), 1);
-    let run = |args: &[&str]| parse_json_stdout(&run_cli(dir.path(), args));
+    assert_eq!(store.tasks().unwrap().len(), 2);
     let child = run(&[
         "add", "Child", "--parent", &parent, "--kind", "task", "--json",
     ]);
@@ -1982,4 +1986,37 @@ fn update_control_only_tag_is_usage_error_and_keeps_tags() {
 
     let current = parse_json_stdout(&run_cli(dir.path(), &["get", &id, "--json"]));
     assert_eq!(current["tags"], serde_json::json!(["keep"]));
+}
+
+#[test]
+fn update_converts_a_note_to_a_task_and_attaches_a_parent_in_one_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("tasks.db")).unwrap();
+    let parent = store.add_task("Parent").unwrap().id.to_string();
+    let note = store.add_task("Note").unwrap();
+    store.set_kind(note.id, Kind::Note).unwrap();
+    let note = note.id.to_string();
+    let run = |args: &[&str]| parse_json_stdout(&run_cli(dir.path(), args));
+    let updated = run(&["update", &note, "--kind", "task", "--parent", &parent, "--json"]);
+    assert_eq!(updated["kind"], "task");
+    assert_eq!(updated["parent_id"], parent);
+
+    // Without converting, a note still cannot become a subtask.
+    let other = store.add_task("Other note").unwrap();
+    store.set_kind(other.id, Kind::Note).unwrap();
+    let other = other.id.to_string();
+    assert_json_error(
+        dir.path(),
+        &["update", &other, "--parent", &parent, "--json"],
+        5,
+        "conflict",
+    );
+    // A task cannot become a note subtask.
+    let task = store.add_task("Task").unwrap().id.to_string();
+    assert_json_error(
+        dir.path(),
+        &["update", &task, "--kind", "note", "--parent", &parent, "--json"],
+        5,
+        "conflict",
+    );
 }

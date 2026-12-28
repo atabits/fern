@@ -126,6 +126,26 @@ impl AppView {
         cx.notify();
     }
 
+    pub(super) fn render_rail_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (target, at) = self.rail_menu?;
+        let menu = popover(cx)
+            .debug_selector(|| "rail-window-menu".to_owned())
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.rail_menu = None;
+                cx.notify();
+            }))
+            .child(ListItem::new("rail-open-window")
+                .start_slot(Icon::new(IconName::SquareArrowOutUpRight))
+                .child(Label::new(i18n::t(cx).open_in_new_window))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.rail_menu = None;
+                    target.open(cx);
+                    cx.notify();
+                })))
+            .into_any_element();
+        Some(task_ui::task_menu::place(at, menu))
+    }
+
     pub(super) fn render_account_menu(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();

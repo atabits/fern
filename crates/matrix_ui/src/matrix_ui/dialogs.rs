@@ -133,11 +133,8 @@ impl MatrixView {
         let is_note = task.kind == Kind::Note;
         let read_only = self.is_task_read_only(id);
 
-        div()
+        let panel = div()
             .id("matrix-task-ctx")
-            .absolute()
-            .left(pos.x)
-            .top(pos.y)
             .occlude()
             .child(
                 popover(cx)
@@ -157,6 +154,19 @@ impl MatrixView {
                                 cx.emit(OpenTask(id));
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        div().debug_selector(|| "matrix-task-new-window".to_owned()).child(
+                            ListItem::new("mctx-new-window")
+                                .height(px(32.))
+                                .start_slot(Icon::new(IconName::SquareArrowOutUpRight).color(Color::Muted))
+                                .child(Label::new(strings.open_in_new_window).truncate())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.task_menu = None;
+                                    desktop_common::window_requests::FocusedTarget::Task(id).open(cx);
+                                    cx.notify();
+                                })),
+                        ),
                     )
                     .when(!read_only && !is_note, |el| {
                         let theme = cx.theme().clone();
@@ -289,7 +299,8 @@ impl MatrixView {
                         )
                     }),
             )
-            .into_any_element()
+            .into_any_element();
+        task_ui::task_menu::place(pos, panel)
     }
 
     pub(super) fn render_profile_switcher(&self, cx: &mut Context<Self>) -> AnyElement {

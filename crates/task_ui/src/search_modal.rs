@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use chrono::Local;
 use desktop_common::plugin_bus::{PluginBus, PluginCommandSpec, PluginSearchHit};
+use desktop_common::window_requests::FocusedTarget;
 use fern_core::search::{DateRange, TagRule, TaskFilter};
 use fern_core::{Habit, Id, Kind, List, Priority, Store, Tag, Task, View};
 use gpui::{
@@ -46,6 +47,7 @@ enum Menu {
 #[derive(Clone)]
 pub enum SearchEvent {
     NewWindow,
+    OpenFocused(FocusedTarget),
     OpenTask(Id),
     OpenHabit(Id),
     OpenView(View),
@@ -79,7 +81,7 @@ enum SearchRow {
     Habit { idx: usize, selectable_idx: usize },
     Tag { idx: usize, selectable_idx: usize },
     List { idx: usize, selectable_idx: usize },
-    NewWindow { selectable_idx: usize },
+    WindowCommand { idx: usize, selectable_idx: usize },
     PluginCommand { idx: usize, selectable_idx: usize },
     PluginHit { idx: usize, selectable_idx: Option<usize> },
 }
@@ -91,7 +93,7 @@ impl SearchRow {
             | Self::Habit { selectable_idx, .. }
             | Self::Tag { selectable_idx, .. }
             | Self::List { selectable_idx, .. }
-            | Self::NewWindow { selectable_idx }
+            | Self::WindowCommand { selectable_idx, .. }
             | Self::PluginCommand { selectable_idx, .. } => Some(selectable_idx),
             Self::PluginHit { selectable_idx, .. } => selectable_idx,
             Self::Heading(_) | Self::ViewMore => None,
@@ -108,7 +110,8 @@ pub struct SearchModal {
     tags: Vec<Tag>,
     lists: Vec<List>,
     pinned_count: usize,
-    new_window_command: bool,
+    window_context: Option<(Option<FocusedTarget>, fern_core::Features)>,
+    window_commands: Vec<(SharedString, SearchEvent)>,
     plugin_commands: Vec<PluginCommandSpec>,
     plugin_hits: Vec<PluginSearchHit>,
     last_plugin_query: String,
@@ -186,7 +189,8 @@ impl SearchModal {
             tags: Vec::new(),
             lists: Vec::new(),
             pinned_count: 0,
-            new_window_command: true,
+            window_context: None,
+            window_commands: vec![(strings.new_window.into(), SearchEvent::NewWindow)],
             plugin_commands: Vec::new(),
             plugin_hits: Vec::new(),
             last_plugin_query: String::new(),
@@ -214,6 +218,45 @@ impl SearchModal {
         modal.load_project_shortcuts();
         modal.rebuild_results_rows(false);
         modal
+    }
+
+    /// Capture the selection before the search input takes keyboard focus.
+    pub fn with_window_commands(
+        mut self,
+        selection: Option<FocusedTarget>,
+        features: fern_core::Features,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        self.window_context = Some((selection, features));
+        self.sync_plugin_results(cx);
+        self
+    }
+
+    fn filter_window_commands(&mut self, query: &str, cx: &App) {
+        self.window_commands.clear();
+        if self.filter != Filter::All {
+            return;
+        }
+        let strings = i18n::t(cx);
+        let mut add = |name: SharedString, event| {
+            if query.is_empty() || !task_rows::match_ranges(&name, query).is_empty() {
+                self.window_commands.push((name, event));
+            }
+        };
+        add(strings.new_window.into(), SearchEvent::NewWindow);
+        let Some((selection, features)) = self.window_context else { return };
+        if let Some(target) = selection {
+            add(strings.open_in_new_window.into(), SearchEvent::OpenFocused(target));
+        }
+        for (target, name, enabled) in [
+            (FocusedTarget::Today, strings.today, true),
+            (FocusedTarget::Calendar, strings.section_calendar, features.calendar),
+            (FocusedTarget::Focus, strings.section_pomodoro, features.focus),
+        ] {
+            if enabled {
+                add(format!("{name} · {}", strings.open_focused_window).into(), SearchEvent::OpenFocused(target));
+            }
+        }
     }
 
     fn emit_close(&mut self, event: SearchEvent, cx: &mut Context<Self>) {
@@ -377,8 +420,7 @@ impl SearchModal {
         } else {
             self.plugin_commands.clear();
         }
-        self.new_window_command = self.filter == Filter::All
-            && (query.is_empty() || !task_rows::match_ranges(i18n::t(cx).new_window, &query).is_empty());
+        self.filter_window_commands(&query, cx);
         let count = self.visible_events().len();
         if count == 0 {
             self.selected = 0;
@@ -391,7 +433,7 @@ impl SearchModal {
 
     fn rebuild_results_rows(&mut self, has_query: bool) {
         self.results_rows.clear();
-        if !has_query && self.lists.is_empty() && !self.new_window_command {
+        if !has_query && self.lists.is_empty() && self.window_commands.is_empty() {
             self.results_list_state.reset(0);
             return;
         }
@@ -447,10 +489,12 @@ impl SearchModal {
                 selectable += 1;
             }
         }
-        if self.new_window_command {
+        if !self.window_commands.is_empty() {
             self.results_rows.push(SearchRow::Heading(SearchGroup::Window));
-            self.results_rows.push(SearchRow::NewWindow { selectable_idx: selectable });
-            selectable += 1;
+            for idx in 0..self.window_commands.len() {
+                self.results_rows.push(SearchRow::WindowCommand { idx, selectable_idx: selectable });
+                selectable += 1;
+            }
         }
         if self.filter == Filter::All && !self.plugin_commands.is_empty() {
             self.results_rows
@@ -810,9 +854,7 @@ impl SearchModal {
         if self.shows(Filter::Lists) {
             events.extend(self.lists.iter().map(|l| SearchEvent::OpenView(View::List(l.id))));
         }
-        if self.new_window_command {
-            events.push(SearchEvent::NewWindow);
-        }
+        events.extend(self.window_commands.iter().map(|(_, event)| event.clone()));
         if self.filter == Filter::All {
             events.extend(self.plugin_commands.iter().map(|cmd| SearchEvent::RunPluginCommand {
                 plugin_id: cmd.plugin_id.clone(),
@@ -1193,13 +1235,17 @@ impl SearchModal {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(SearchEvent::OpenView(view.clone()))))
                     .into_any_element()
             }
-            SearchRow::NewWindow { selectable_idx } => {
-                ListItem::new("search-new-window")
+            SearchRow::WindowCommand { idx, selectable_idx } => {
+                let Some((name, event)) = self.window_commands.get(idx) else {
+                    return div().into_any_element();
+                };
+                let event = event.clone();
+                ListItem::new(("search-window", idx))
                     .height(px(30.))
                     .toggle_state(selectable_idx == selected_index)
                     .start_slot(Icon::new(IconName::SquareArrowOutUpRight).color(Color::Accent))
-                    .child(div().text_size(px(13.)).line_height(px(17.)).child(self.highlighted(strings.new_window, query, cx)))
-                    .on_click(cx.listener(|this, _, _, cx| this.emit_close(SearchEvent::NewWindow, cx)))
+                    .child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).child(self.highlighted(name, query, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.emit_close(event.clone(), cx)))
                     .into_any_element()
             }
             SearchRow::PluginCommand { idx, selectable_idx } => {
@@ -1473,6 +1519,18 @@ impl Render for SearchModal {
         let panel = v_flex()
             .opacity(0.50 + 0.50 * entrance)
             .id("search-modal-card")
+            .on_action(cx.listener(|this, _: &crate::actions::OpenInNewWindow, _, cx| {
+                if this.pending_search {
+                    this.refresh(cx);
+                }
+                let target = match this.visible_events().get(this.selected) {
+                    Some(SearchEvent::OpenTask(id)) => FocusedTarget::Task(*id),
+                    Some(SearchEvent::OpenView(View::List(id))) => FocusedTarget::Project(*id),
+                    Some(SearchEvent::OpenFocused(target)) => *target,
+                    _ => return,
+                };
+                this.emit_close(SearchEvent::OpenFocused(target), cx);
+            }))
             .relative()
             .child(ui::motion::panel_edge(0., -4.))
             .debug_selector(|| "search-modal-card".to_owned())

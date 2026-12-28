@@ -394,7 +394,7 @@ pub static EN: Strings = Strings {
         "Pin", "Color", "Expand / Collapse", "Align to top", "Align to left", "Align to right",
         // Zoom (63..66)
         "Zoom in", "Zoom out", "Reset zoom",
-        "New Window", "Close Window",
+        "New Window", "Close Window", "Open in New Window",
     ],
     shortcut_groups: [
         "General",
@@ -1090,6 +1090,12 @@ pub static EN: Strings = Strings {
     window_menu: "Window",
     new_window: "New Window",
     open_in_new_window: "Open in New Window",
+    open_focused_window: "Open in Focused Window",
+    expand_to_workspace: "Expand to Workspace",
+    move_to_new_window: "Move to New Window",
+    move_to_window: "Move to Window…",
+    tab_move_failed: "Couldn’t move this tab. Your drafts are still here.",
+    window_item_unavailable: "This item is no longer available.",
     close_window: "Close Window",
     editing_elsewhere: "Editing in another window",
     text_conflict: "This task changed while you were editing it.",

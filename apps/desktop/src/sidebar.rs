@@ -332,6 +332,7 @@ pub fn render(
     rail_scroll: &ScrollHandle,
     on_hover: impl Fn(Section, bool, &mut App) + Clone + 'static,
     on_select: impl Fn(Section, &mut Window, &mut App) + Clone + 'static,
+    on_context: impl Fn(Section, gpui::Point<Pixels>, &mut App) + Clone + 'static,
     on_start_drag: impl Fn(Section, &mut App) + Clone + 'static,
     on_avatar: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     avatar_badge: AvatarBadge,
@@ -385,6 +386,7 @@ pub fn render(
             .and_then(|svg| rasterize_rail_svg(svg, icon_color, cx));
         let tooltip_el = is_hovered.then(|| side_tooltip(entry.title, cx));
         let on_select = on_select.clone();
+        let on_context = on_context.clone();
         let on_hover = on_hover.clone();
         let on_start_drag = on_start_drag.clone();
         let section_id = section.id();
@@ -397,6 +399,7 @@ pub fn render(
         };
         let hover_section = section.clone();
         let click_section = section.clone();
+        let context_section = section.clone();
         let drag_section = section.clone();
         // During drag the empty slot participates in layout just like its neighbors.
         let slot = div()
@@ -416,6 +419,11 @@ pub fn render(
             .justify_center()
             .cursor_pointer()
             .on_click(move |_, window, cx| on_select(click_section.clone(), window, cx))
+            .when(matches!(section, Section::Calendar | Section::Pomodoro), |el| {
+                el.on_mouse_down(gpui::MouseButton::Right, move |event, _, cx| {
+                    on_context(context_section.clone(), event.position, cx);
+                })
+            })
             .on_drag(payload, move |dragged, _, _, cx| {
                 on_start_drag(drag_section.clone(), cx);
                 cx.new(|_| dragged.clone())

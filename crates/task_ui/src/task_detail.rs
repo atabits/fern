@@ -474,8 +474,20 @@ impl TaskDetail {
         self.session.task.as_ref().map(|t| t.id)
     }
 
+    fn open_in_new_window(&self, cx: &mut App) {
+        if self.session.draft.is_none()
+            && let Some(task) = self.session.task.as_ref().filter(|task| !task.is_deleted())
+        {
+            desktop_common::window_requests::FocusedTarget::Task(task.id).open(cx);
+        }
+    }
+
     pub fn task_title(&self) -> Option<&str> {
         self.session.task.as_ref().map(|task| task.title.as_str())
+    }
+
+    pub fn task_kind(&self) -> Option<fern_core::Kind> {
+        self.session.task.as_ref().map(|task| task.kind)
     }
 
     pub fn focus_title(&self, window: &mut Window, cx: &mut App) {

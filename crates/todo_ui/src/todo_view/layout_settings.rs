@@ -54,8 +54,10 @@ impl TodoView {
     pub(super) fn initial_layout(store: &Store) -> WindowLayout {
         let mut prefixes = VIEW_SETTING_NAMES.map(|name| format!("{name}:")).to_vec();
         prefixes.push("timeline_scale:".to_owned());
+        prefixes.push("kanban:section_color:".to_owned());
         let prefixes: Vec<_> = prefixes.iter().map(String::as_str).collect();
         let settings = store.settings_batch(&[
+            "kanban:column_size", "kanban:column_color", "kanban:quick_add",
             "timeline_secondary_tz", "timeline_color_by", "timeline_show_weekends",
             "collapsed_folders", "collapsed_tags", "tags_collapsed",
         ], &prefixes).unwrap_or_else(|err| {
@@ -274,9 +276,6 @@ impl TodoView {
         self.timeline.from = Self::today();
         self.overlays.header_menu_open = false;
         self.sync_kanban_column_state(cx);
-        if kanban {
-            self.restore_project_drafts(cx);
-        }
         if was_board != self.uses_board_layout() {
             self.sync_layout_selection(cx);
         }

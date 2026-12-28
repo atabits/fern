@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use desktop_common::plugin_bus::PluginBus;
+use desktop_common::window_requests::FocusedTarget;
 use fern_core::{RailItemId, Store, link::DeepLink};
 use gpui::Focusable as _;
 use plugin_ui::{PluginHost, PluginView, render_plugin_overlays};
@@ -11,7 +12,9 @@ use ui::{Placement, PopoverAttachment};
 mod alerts;
 mod chrome;
 mod draft_exit;
+mod focused;
 mod plugins;
+mod tab_transfer;
 
 pub(crate) use draft_exit::ExitIntent;
 
@@ -101,6 +104,8 @@ pub struct AppView {
     pub(crate) focus: gpui::Entity<FocusView>,
     plugin_views: HashMap<(String, String), gpui::Entity<PluginView>>,
     window_handle: gpui::WindowHandle<Self>,
+    focused: Option<focused::FocusedChrome>,
+    window_drag: desktop_common::window_chrome::WindowDragState,
     title_bar: gpui::Entity<TitleBar>,
     pub(crate) search: Option<gpui::Entity<SearchModal>>,
     search_return_focus: Option<gpui::FocusHandle>,
@@ -126,6 +131,7 @@ pub struct AppView {
     statistics_open: bool,
     /// The sidebar icon under the pointer, whose name shows beside it.
     nav_hovered: Option<Section>,
+    rail_menu: Option<(FocusedTarget, gpui::Point<Pixels>)>,
     last_window_state: Option<desktop_common::window_state::MainWindowState>,
     window_bounds_save_task: Option<gpui::Task<()>>,
     #[cfg(test)]
@@ -137,10 +143,15 @@ impl AppView {
     pub fn new(store: Rc<Store>, first_start: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initial_prefs = store.preferences().unwrap_or_default();
         AppRuntime::install(store, initial_prefs, cx);
-        Self::workspace(first_start, window, cx)
+        Self::document(first_start, None, window, cx)
     }
 
-    pub(crate) fn workspace(first_start: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn document(
+        first_start: bool,
+        target: Option<FocusedTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let runtime = cx.global::<AppRuntime>();
         let store = runtime.store.clone();
         let store_features = runtime.preferences.features;
@@ -149,8 +160,12 @@ impl AppView {
         let reminders = runtime.reminders.clone();
         let sync = runtime.sync.clone();
         let window_handle = gpui::WindowHandle::<Self>::new(window.window_handle().window_id());
-        let restore_session = WindowRegistry::mru(cx).is_none();
-        WindowRegistry::focused(window_handle, cx);
+        let restore_session = target.is_none() && WindowRegistry::mru(cx).is_none();
+        if let Some(target) = target {
+            WindowRegistry::register_entity(target, window_handle, cx);
+        } else {
+            WindowRegistry::activated(window_handle, cx);
+        }
         let app_view = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             app_view.update(cx, |view, cx| view.prepare_close(window, cx)).unwrap_or(true)
@@ -158,7 +173,7 @@ impl AppView {
         desktop_common::motion::refresh(cx);
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                WindowRegistry::focused(this.window_handle, cx);
+                WindowRegistry::activated(this.window_handle, cx);
                 desktop_common::motion::refresh(cx);
             }
         }).detach();
@@ -176,10 +191,27 @@ impl AppView {
         cx.observe_global_in::<AppRuntime>(window, |this, window, cx| {
             this.apply_settings_changes(window, cx);
         }).detach();
-        let initial_section = Section::Tasks;
-        let todo = cx.new(|cx| TodoView::for_workspace(store.clone(), window, restore_session, cx));
+        let initial_section = match target {
+            Some(FocusedTarget::Calendar) => Section::Calendar,
+            Some(FocusedTarget::Focus) => Section::Pomodoro,
+            _ => Section::Tasks,
+        };
+        let todo = cx.new(|cx| match target {
+            Some(target) => TodoView::for_focused_window(store.clone(), target, window, cx),
+            None => TodoView::for_workspace(store.clone(), window, restore_session, cx),
+        });
+        if target.is_some() {
+            cx.observe(&todo, |this, _, cx| {
+                if this.focused.is_some() {
+                    cx.notify();
+                }
+            }).detach();
+        }
         cx.subscribe(&todo, |_, _, crate::todo_view::OpenInNewWindow(view), cx| {
             WindowRouter::request(Some(view.clone()), cx);
+        }).detach();
+        cx.subscribe(&todo, |this, _, request: &todo_ui::MoveTab, cx| {
+            WindowRouter::request_tab_move(this.window_handle, request.clone(), cx);
         }).detach();
         let calendar = cx.new(|cx| CalendarView::new_inactive(store.clone(), window, cx));
         // A task clicked in the calendar opens in the task list with its details.
@@ -298,9 +330,9 @@ impl AppView {
             cx.notify();
         })
         .detach();
-        let always_on_top = crate::tray::TrayPrefs::current(&store, cx).always_on_top;
+        let always_on_top = target.is_none() && crate::tray::TrayPrefs::current(&store, cx).always_on_top;
         // Development builds can share the user database and must leave its update notice intact.
-        let update_notice = if cfg!(all(debug_assertions, not(test))) {
+        let update_notice = if target.is_some() || cfg!(all(debug_assertions, not(test))) {
             None
         } else {
             release_notes::take_update_notice(&store, first_start)
@@ -320,7 +352,7 @@ impl AppView {
         }
         cx.observe_global_in::<crate::tray::TrayPrefs>(window, |this, window, cx| {
             let topmost = cx.global::<crate::tray::TrayPrefs>().always_on_top;
-            if this.always_on_top != topmost {
+            if this.focused.is_none() && this.always_on_top != topmost {
                 this.always_on_top = topmost;
                 desktop_common::sticky_windows::set_topmost(window, topmost);
                 cx.notify();
@@ -350,6 +382,8 @@ impl AppView {
             focus,
             plugin_views: HashMap::new(),
             window_handle,
+            focused: target.map(|_| focused::FocusedChrome::new(window)),
+            window_drag: Default::default(),
             search: None,
             search_return_focus: None,
             draft_exit: None,
@@ -367,7 +401,8 @@ impl AppView {
             update_notice,
             statistics_open: false,
             nav_hovered: None,
-            last_window_state: (!window.is_fullscreen()).then(|| desktop_common::window_state::capture(window)),
+            rail_menu: None,
+            last_window_state: (target.is_none() && !window.is_fullscreen()).then(|| desktop_common::window_state::capture(window)),
             window_bounds_save_task: None,
             #[cfg(test)]
             minimized_count: 0,
@@ -386,14 +421,21 @@ impl AppView {
         })
         .detach();
         #[cfg(debug_assertions)]
-        crate::dev_state::apply(&mut this, window, cx);
+        if target.is_none() {
+            crate::dev_state::apply(&mut this, window, cx);
+        }
         this.sync_active_section(cx);
+        if target.is_some() && this.section != Section::Tasks
+            && let Some(widget) = this.builtin_section(&this.section)
+        {
+            widget.focus_section(window, cx);
+        }
         this.sync_title_bar_appearance(cx);
         this
     }
 
     fn schedule_save_window_state(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if desktop_common::is_dev_state() || window.is_fullscreen() {
+        if self.focused.is_some() || desktop_common::is_dev_state() || window.is_fullscreen() {
             return;
         }
         let state = desktop_common::window_state::capture(window);
@@ -408,6 +450,9 @@ impl AppView {
     }
 
     pub(crate) fn flush_window_state(&mut self, cx: &App) {
+        if self.focused.is_some() {
+            return;
+        }
         self.todo.read(cx).save_tab_session();
         self.window_bounds_save_task = None;
         if let Some(state) = &self.last_window_state {
@@ -511,6 +556,9 @@ impl AppView {
         if section != Section::Calendar && !self.prepare_to_leave_calendar(window, cx) {
             return false;
         }
+        if self.focused.is_some() && self.section != section {
+            self.expand_to_workspace(window, cx);
+        }
         if self.section == Section::LifeClock && section != Section::LifeClock {
             self.life_clock_rail_hidden = false;
             self.life_clock
@@ -565,11 +613,13 @@ impl AppView {
         if self.search.is_none() && self.section == Section::Tasks {
             self.search_return_focus = window.focused(cx);
         }
-        let search = cx.new(|cx| SearchModal::new(self.store.clone(), cx));
+        let selection = self.selected_window_target(window, cx);
+        let search = cx.new(|cx| SearchModal::new(self.store.clone(), cx).with_window_commands(selection, self.features, cx));
         cx.subscribe_in(&search, window, |this, _, event, window, cx| {
             this.close_search(window, cx);
             match event {
                 SearchEvent::NewWindow => WindowRouter::request(None, cx),
+                SearchEvent::OpenFocused(target) => target.open(cx),
                 SearchEvent::OpenTask(id) => {
                     this.open_task(*id, window, cx);
                 }
@@ -580,6 +630,7 @@ impl AppView {
                     }
                 }
                 SearchEvent::OpenView(fern_core::View::Search(query)) => {
+                    this.expand_to_workspace(window, cx);
                     let query = query.clone();
                     if this.select(Section::Tasks, window, cx) {
                         this.todo.update(cx, |todo, cx| todo.show_search_results(query, cx));
@@ -691,6 +742,9 @@ impl AppView {
 
     /// The add field of the task list, focused: New Task.
     pub fn quick_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(WindowRegistry::target(self.window_handle.window_id(), cx), Some(FocusedTarget::Task(_))) {
+            self.expand_to_workspace(window, cx);
+        }
         if self.select(Section::Tasks, window, cx) {
             self.todo.update(cx, |todo, cx| todo.focus_new_task(window, cx));
         }
@@ -709,6 +763,9 @@ impl AppView {
     }
 
     pub(crate) fn show_view(&mut self, view: fern_core::View, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused.is_some() && FocusedTarget::for_view(&view) != WindowRegistry::target(self.window_handle.window_id(), cx) {
+            self.expand_to_workspace(window, cx);
+        }
         if self.select(Section::Tasks, window, cx) {
             self.todo.update(cx, |todo, cx| todo.select_view(view, window, cx));
         }
@@ -812,6 +869,10 @@ impl AppView {
 
     /// Opens a task from a `fern://task/…` link or notice.
     pub fn open_task(&mut self, task: fern_core::Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused.is_some() {
+            FocusedTarget::Task(task).open(cx);
+            return;
+        }
         if self.select(Section::Tasks, window, cx) {
             self.todo.update(cx, |todo, cx| {
                 todo.open_task_in_all(task, cx);
@@ -853,6 +914,10 @@ impl AppView {
             return true;
         }
         if self.cancel_rail_drag(window, cx) {
+            return true;
+        }
+        if self.rail_menu.take().is_some() {
+            cx.notify();
             return true;
         }
         if self.account_menu_open {
@@ -954,6 +1019,19 @@ impl Render for AppView {
             this.update(cx, |this, cx| this.select(section, window, cx)).ok();
         };
         let hover_target = cx.entity().downgrade();
+        let menu_target = cx.weak_entity();
+        let on_context = move |section, at, cx: &mut App| {
+            let target = match section {
+                Section::Calendar => FocusedTarget::Calendar,
+                Section::Pomodoro => FocusedTarget::Focus,
+                _ => return,
+            };
+            let _ = menu_target.update(cx, |this, cx| {
+                this.rail_menu = Some((target, at));
+                this.nav_hovered = None;
+                cx.notify();
+            });
+        };
         let on_nav_hover = move |section: Section, hovered: bool, cx: &mut App| {
             hover_target
                 .update(cx, |this, cx| {
@@ -1048,7 +1126,7 @@ impl Render for AppView {
             } else {
                 None
             };
-            let hide_rail = self.section == Section::LifeClock && self.life_clock_rail_hidden;
+            let hide_rail = self.focused.is_some() || (self.section == Section::LifeClock && self.life_clock_rail_hidden);
             let rail = (!hide_rail).then(|| {
                 sidebar::render(
                     &self.section,
@@ -1058,6 +1136,7 @@ impl Render for AppView {
                     &self.rail_scroll,
                     on_nav_hover,
                     on_select,
+                    on_context,
                     on_start_rail_drag,
                     on_avatar,
                     avatar_badge,
@@ -1090,6 +1169,11 @@ impl Render for AppView {
             .min_h_0()
             .w_full()
             .key_context("Workspace")
+            .on_action(cx.listener(|this, _: &crate::actions::OpenInNewWindow, window, cx| {
+                if let Some(target) = this.selected_window_target(window, cx) {
+                    target.open(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &crate::actions::CloseWindow, window, cx| {
                 if this.prepare_close(window, cx) {
                     window.remove_window();
@@ -1198,9 +1282,11 @@ impl Render for AppView {
             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::finish_rail_drag_up))
             .bg(theme.colors().background)
             .text_color(theme.colors().text)
+            .children(self.focused_header(window, cx))
             .child(content)
             .children(desktop_common::celebration::overlay(window, cx))
-            .child(self.title_bar.clone())
+            .when(self.focused.is_none(), |el| el.child(self.title_bar.clone()))
+            .children(self.render_rail_menu(cx))
             .children(self.render_active_alerts(window, cx))
             .child(render_plugin_overlays(window, cx))
             .child(ui::motion::PanelExits)

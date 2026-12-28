@@ -11,6 +11,8 @@ mod navigation;
 mod order;
 mod session;
 mod strip;
+mod transfer;
+pub use transfer::{MoveTab, TabTransfer};
 use navigation::Route;
 use fern_core::TabBarMode;
 
@@ -32,6 +34,7 @@ enum Notice {
     Closed(Route),
     Group(Option<Id>),
     Error,
+    TransferFailed,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -65,12 +68,17 @@ struct Entry {
     heading: bool,
 }
 
+/// Scroll handles belong to a single window. Both parked and transferred
+/// tabs remember offsets, so restoring a tab always uses local handles.
+#[derive(Clone)]
 struct Position {
     view: View,
-    timeline: gpui::ScrollHandle,
+    timeline: Point<Pixels>,
+    timeline_from: Option<NaiveDate>,
     selected: Option<Id>,
-    board: gpui::ScrollHandle,
-    columns: HashMap<String, gpui::ScrollHandle>,
+    card: Option<Id>,
+    board: Point<Pixels>,
+    columns: HashMap<String, Point<Pixels>>,
     list: Option<gpui::ListOffset>,
 }
 
@@ -101,6 +109,7 @@ pub(super) struct ProjectNav {
     labels: HashMap<Id, String>,
     input: Entity<TextInput>,
     menu: Option<Menu>,
+    window_choice: Option<gpui::WindowId>,
     menu_focus: FocusHandle,
     return_focus: Option<FocusHandle>,
     tab_focus: FocusHandle,
@@ -126,6 +135,7 @@ impl ProjectNav {
 
     pub(super) fn reset(&mut self) {
         self.menu = None;
+        self.window_choice = None;
         self.return_focus = None;
         self.entries.clear();
         self.save_failed = false;
@@ -188,6 +198,7 @@ impl TodoView {
             labels: HashMap::new(),
             input,
             menu: None,
+            window_choice: None,
             menu_focus: cx.focus_handle(),
             return_focus: None,
             tab_focus: cx.focus_handle().tab_stop(true),
@@ -280,22 +291,26 @@ impl TodoView {
     }
 
     // Called after the destination's own layout, columns and input targets are loaded.
-    pub(super) fn restore_project_position(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn restore_project_position(&mut self) {
         self.kanban.scroll = gpui::ScrollHandle::new();
         self.projects.list_top = None;
-        self.restore_project_drafts(cx);
         let Some(ix) = self.projects.positions.iter().position(|p| p.view == self.view) else { return };
-        let mut position = self.projects.positions.remove(ix);
+        let position = self.projects.positions.remove(ix);
         if self.is_current_view_archived_list() {
             return;
         }
+        self.apply_tab_position(position);
+    }
+
+    fn apply_tab_position(&mut self, position: Position) {
         self.projects.list_top = position.list;
-        self.kanban.scroll = position.board;
-        self.timeline.scroll = position.timeline;
-        for (key, handle) in &mut self.kanban.col_scrolls {
-            if let Some(previous) = position.columns.remove(key) {
-                *handle = previous;
-            }
+        self.kanban.scroll.set_offset(position.board);
+        self.timeline.scroll.set_offset(position.timeline);
+        if let Some(from) = position.timeline_from {
+            self.timeline.from = from;
+        }
+        for (key, handle) in &self.kanban.col_scrolls {
+            handle.set_offset(position.columns.get(key).copied().unwrap_or_default());
         }
     }
 
@@ -448,6 +463,7 @@ impl TodoView {
             self.projects.return_focus = window.focused(cx);
         }
         self.projects.menu = Some(menu);
+        self.projects.window_choice = None;
         self.projects.selected = 0;
         self.projects.save_failed = false;
         if menu.searchable() {
@@ -568,7 +584,7 @@ impl TodoView {
     /// These commands are local to the task surface. Never steal editor keystrokes,
     /// the window close command, or Fern's numbered smart-list shortcuts.
     pub(super) fn project_shortcuts(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.preferences.tab_bar == TabBarMode::Never || self.projects.menu.is_some()
+        if self.focused.is_some() || self.preferences.tab_bar == TabBarMode::Never || self.projects.menu.is_some()
             || !(self.list_focus.is_focused(window) || self.projects.tab_focus.is_focused(window))
             || self.is_multi_selecting()
         {

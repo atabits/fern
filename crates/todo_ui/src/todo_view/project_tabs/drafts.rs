@@ -33,6 +33,15 @@ pub struct TaskDraftSnapshot {
     boards: HashMap<View, HashMap<String, (DropTarget, String)>>,
 }
 
+/// The transferable part of one tab. A temporary column gets a fresh input
+/// and subscriptions in its destination, just like the permanent fields.
+#[derive(Default, PartialEq, Eq)]
+pub(super) struct TabDraft {
+    list: Option<PendingAdd>,
+    column: Option<(String, DropTarget, String)>,
+    boards: HashMap<String, (DropTarget, String)>,
+}
+
 impl TodoView {
     pub fn draft_snapshot(&self, cx: &App) -> TaskDraftSnapshot {
         let pending = &self.projects.pending;
@@ -62,6 +71,37 @@ impl TodoView {
         TaskDraftSnapshot { lists, columns, boards }
     }
 
+    pub(super) fn tab_draft(&self, view: &View, cx: &App) -> TabDraft {
+        let mut snapshot = self.draft_snapshot(cx);
+        TabDraft {
+            list: snapshot.lists.remove(view),
+            column: snapshot.columns.remove(view),
+            boards: snapshot.boards.remove(view).unwrap_or_default(),
+        }
+    }
+
+    pub(super) fn remove_parked_draft(&mut self, view: &View) {
+        self.projects.pending.lists.remove(view);
+        self.projects.pending.columns.remove(view);
+        self.projects.drafts.remove(view);
+    }
+
+    pub(super) fn receive_tab_draft(&mut self, draft: TabDraft, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(list) = draft.list {
+            self.active_inline_project = None;
+            self.apply_pending_add(list, true, cx);
+        }
+        if let Some((key, target, text)) = draft.column {
+            let input = self.new_column_input(window, cx);
+            input.update(cx, |input, cx| input.set_text(text, cx));
+            self.kanban.column_add = None;
+            self.projects.pending.columns.insert(self.view.clone(), ColumnAdd { key, target, input });
+        }
+        if !draft.boards.is_empty() {
+            self.projects.drafts.insert(self.view.clone(), draft.boards);
+        }
+        self.restore_project_drafts(cx);
+    }
 
     // Called only after a successful snapshot, including a redirect after a remote delete.
     pub(in crate::todo_view) fn sync_project_input(&mut self, cx: &mut Context<Self>) {
@@ -80,6 +120,10 @@ impl TodoView {
             saved.lists.insert(previous, PendingAdd { text, draft, inline });
         }
         let pending = saved.lists.remove(&next).unwrap_or_default();
+        self.apply_pending_add(pending, editing, cx);
+    }
+
+    fn apply_pending_add(&mut self, pending: PendingAdd, editing: bool, cx: &mut Context<Self>) {
         self.quick_add.draft = pending.draft;
         self.quick_add.templates_open = false;
         self.quick_add.menu_open = false;
@@ -92,10 +136,10 @@ impl TodoView {
             self.quick_add.input.update(cx, |input, cx| input.set_text(pending.text, cx));
             self.update_quick_add_hint(cx);
         }
-        if let (View::List(root), Some(child)) = (next, pending.inline)
+        if let (View::List(root), Some(child)) = (&self.view, pending.inline)
             && self.preferences.show_subprojects_in_list
-            && !self.is_list_archived(root)
-            && fern_core::ListTree::build(&self.lists).active_descendants(root).iter().any(|l| l.id == child)
+            && !self.is_list_archived(*root)
+            && fern_core::ListTree::build(&self.lists).active_descendants(*root).iter().any(|l| l.id == child)
         {
             self.active_inline_project = Some(child);
             self.sync_input_placeholder(cx);
@@ -182,6 +226,9 @@ impl TodoView {
     /// Return to the originating field. Never synthesize a task, assign a
     /// different project or use the first column as a substitute.
     pub fn resume_task_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.target_unavailable {
+            return false;
+        }
         let Some(target) = self.unsent_task_target(cx) else { return true };
         if matches!(target, View::List(id) if self.is_list_archived(id) || !self.lists.iter().any(|l| l.id == id))
             || matches!(target, View::Filter(id) if !self.filters.iter().any(|(f, _)| f.id == id))
@@ -201,6 +248,16 @@ impl TodoView {
         // its normal layout only when the user explicitly asks to resume it.
         if !list_draft && board_draft && !self.kanban.enabled {
             self.set_layout(true, false, cx);
+        }
+        // A tab moved into an existing workspace can inherit a different
+        // column input mode. Change it only on an explicit return to a draft.
+        if !list_draft && self.kanban.enabled
+            && self.kanban.column_add.is_none()
+            && self.kanban.quick_adds.values().all(|(_, input)| input.read(cx).text().trim().is_empty())
+            && ((self.kanban.quick_add && self.projects.pending.columns.contains_key(&self.view))
+                || (!self.kanban.quick_add && self.projects.drafts.contains_key(&self.view)))
+        {
+            self.toggle_kanban_quick_add(cx);
         }
         if self.kanban.enabled && !self.timeline.enabled {
             let columns = self.board_columns(i18n::t(cx), cx);
@@ -228,7 +285,22 @@ impl TodoView {
         false
     }
 
-    pub(super) fn stash_column_input(&mut self, cx: &App) {
+    pub(in crate::todo_view) fn retain_board_inputs(&mut self, active_keys: &HashSet<String>, cx: &App) {
+        self.kanban.quick_adds.retain(|key, (target, input)| {
+            if active_keys.contains(key) {
+                return true;
+            }
+            let text = input.read(cx).text();
+            if !text.is_empty() {
+                self.projects.drafts.entry(self.view.clone()).or_default()
+                    .insert(key.clone(), (target.clone(), text.to_owned()));
+            }
+            false
+        });
+        self.kanban.quick_add_subs.retain(|key, _| active_keys.contains(key));
+    }
+
+    pub(in crate::todo_view) fn stash_column_input(&mut self, cx: &App) {
         if let Some((key, target, input)) = self.kanban.column_add.take()
             && !input.read(cx).text().is_empty()
         {

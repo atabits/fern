@@ -175,6 +175,9 @@ impl ReadOptions {
 impl TodoView {
     fn read_options(&self) -> ReadOptions {
         let mut extra_ids: HashSet<Id> = self.selected.into_iter().chain(self.card).collect();
+        if let Some(FocusedTarget::Task(id)) = self.focused {
+            extra_ids.insert(id);
+        }
         if let Some((task, _, _)) = &self.overlays.context_menu {
             extra_ids.insert(task.id);
         }
@@ -272,7 +275,24 @@ impl TodoView {
             }
         };
         let retry = self.load_error.take().is_some();
-        switched |= snapshot.view != self.view || (retry && self.loaded_view.as_ref() != Some(&snapshot.view));
+        // A missing focused target must not silently become Inbox or a
+        // neighbouring task. Keep the inputs alive for recovery or restore.
+        self.target_unavailable = match self.focused {
+            Some(FocusedTarget::Project(id)) => snapshot.view != View::List(id),
+            Some(FocusedTarget::Task(id)) => snapshot.extra.get(&id).is_none_or(Task::is_deleted),
+            _ => false,
+        };
+        if self.target_unavailable {
+            self.refresh.mark_clean(cx);
+            cx.notify();
+            return;
+        }
+        if snapshot.view != self.view {
+            // On a remote delete there was no local navigation to park the board.
+            self.stash_project_drafts(cx);
+            switched = true;
+        }
+        switched |= retry && self.loaded_view.as_ref() != Some(&snapshot.view);
         self.loaded_view = Some(snapshot.view.clone());
         self.view = snapshot.view;
         let prev_selected_in_view = !switched
@@ -423,7 +443,15 @@ impl TodoView {
         self.panel_dnd.lists_index_dirty = true;
         self.invalidate_rows();
         let lists = self.active_lists();
-        if switched {
+        if let Some(FocusedTarget::Task(id)) = self.focused {
+            // Even a retry of the initial read must load the requested task.
+            // It can be a subtask or a closed task outside the All view.
+            self.selected = Some(id);
+            self.detail.update(cx, |detail, cx| {
+                detail.set_lists(lists);
+                detail.refresh(snapshot.extra.get(&id).cloned(), cx);
+            });
+        } else if switched {
             self.reset_view_transients(cx);
             self.list_state = Self::new_list_state();
             self.list_entries.clear();
@@ -504,7 +532,7 @@ impl TodoView {
         }
         self.sync_kanban_column_state(cx);
         if switched {
-            self.restore_project_position(cx);
+            self.restore_project_position();
         }
         self.sync_project_input(cx);
         self.refresh.mark_clean(cx);

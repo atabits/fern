@@ -394,7 +394,7 @@ pub const ES: Strings = Strings {
         "Fijar", "Color", "Expandir / Contraer", "Alinear arriba", "Alinear a la izquierda", "Alinear a la derecha",
         // Zoom (63..66)
         "Acercar", "Alejar", "Restablecer el zoom",
-        "Nueva ventana", "Cerrar ventana",
+        "Nueva ventana", "Cerrar ventana", "Abrir en una ventana nueva",
     ],
     shortcut_groups: [
         "General",
@@ -1090,6 +1090,12 @@ pub const ES: Strings = Strings {
     window_menu: "Ventana",
     new_window: "Nueva ventana",
     open_in_new_window: "Abrir en una ventana nueva",
+    open_focused_window: "Abrir en ventana de enfoque",
+    expand_to_workspace: "Ampliar al espacio de trabajo",
+    move_to_new_window: "Mover a una ventana nueva",
+    move_to_window: "Mover a la ventana…",
+    tab_move_failed: "No se pudo mover la pestaña. Tus borradores siguen aquí.",
+    window_item_unavailable: "Este elemento ya no está disponible.",
     close_window: "Cerrar ventana",
     editing_elsewhere: "En edición en otra ventana",
     text_conflict: "La tarea cambió mientras la editabas.",

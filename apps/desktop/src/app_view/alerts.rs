@@ -4,7 +4,6 @@ use ui::popover;
 use crate::i18n;
 use crate::reminders::{Notice, NoticeAction, Reply, Target};
 use crate::sidebar::Section;
-use crate::title_bar;
 
 use super::AppView;
 
@@ -62,7 +61,7 @@ impl AppView {
 
     pub(super) fn render_active_alerts(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.reminders.read(cx).active_alerts.is_empty()
-            || crate::window_registry::WindowRegistry::mru(cx) != Some(self.window_handle)
+            || crate::window_registry::WindowRegistry::front_document(cx) != Some(self.window_handle)
         {
             return None;
         }
@@ -70,12 +69,13 @@ impl AppView {
         let strings = i18n::t(cx);
         let today = chrono::Local::now().date_naive();
         let theme = cx.theme().clone();
+        let header_height = desktop_common::window_chrome::document_header_height(window, cx);
         Some(
             v_flex()
                 .id("active-reminder-alerts")
                 .debug_selector(|| "active-reminder-alerts".to_owned())
                 .absolute()
-                .top(title_bar::height(window, cx) + px(12.))
+                .top(header_height + px(12.))
                 .right(px(16.))
                 .w(px(320.))
                 .gap_2()

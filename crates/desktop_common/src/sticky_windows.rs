@@ -130,6 +130,21 @@ pub enum ScreenEdge {
     Right,
 }
 
+/// Check the actual window backend. A Wayland session may also run X11 clients.
+pub fn supports_topmost(window: &gpui::Window) -> bool {
+    #[cfg(target_os = "linux")]
+    return x11_window_id(window).is_some();
+    #[cfg(windows)]
+    return win32_window_handle(window).is_some();
+    #[cfg(target_os = "macos")]
+    return macos_ns_window(window).is_some();
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = window;
+        false
+    }
+}
+
 /// Keeps the window over other normal windows, or returns it to the normal window level.
 pub fn set_topmost(window: &gpui::Window, topmost: bool) {
     platform::set_topmost(window, topmost);

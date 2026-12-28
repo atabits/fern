@@ -49,6 +49,7 @@ pub mod user_themes;
 #[cfg(windows)]
 pub mod win32;
 pub mod window_chrome;
+pub mod window_requests;
 pub mod window_state;
 pub mod zoom;
 

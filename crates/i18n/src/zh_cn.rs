@@ -393,7 +393,7 @@ pub static ZH_CN: Strings = Strings {
         "置顶", "颜色", "展开 / 折叠", "顶部对齐", "靠左对齐", "靠右对齐",
         // Zoom (63..66)
         "放大", "缩小", "重置缩放",
-        "新建窗口", "关闭窗口",
+        "新建窗口", "关闭窗口", "在新窗口中打开",
     ],
     shortcut_groups: [
         "通用",
@@ -1086,6 +1086,12 @@ pub static ZH_CN: Strings = Strings {
     window_menu: "窗口",
     new_window: "新建窗口",
     open_in_new_window: "在新窗口中打开",
+    open_focused_window: "在专注窗口中打开",
+    expand_to_workspace: "展开为工作区",
+    move_to_new_window: "移到新窗口",
+    move_to_window: "移到窗口…",
+    tab_move_failed: "无法移动此标签页。草稿仍保留在这里。",
+    window_item_unavailable: "此项目已不可用。",
     close_window: "关闭窗口",
     editing_elsewhere: "正在其他窗口中编辑",
     text_conflict: "此任务在你编辑时已被更改。",

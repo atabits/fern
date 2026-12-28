@@ -446,7 +446,7 @@ impl TodoView {
                         .debug_selector(|| "task-title-text".to_owned())
                         .font_weight(FontWeight::SEMIBOLD).child(title))
                     .on_click(cx.listener(|this, _, window, cx| window.focus(&this.list_focus, cx))))
-                .when(self.preferences.tab_bar == TabBarMode::Automatic, |row| {
+                .when(self.focused.is_none() && self.preferences.tab_bar == TabBarMode::Automatic, |row| {
                     row.child(self.project_menu_button(Menu::Open, 0, 0., window, cx))
                 })
                 .into_any_element();

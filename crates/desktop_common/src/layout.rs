@@ -197,6 +197,9 @@ pub fn title_bar_height_for(compact_linux: bool) -> Pixels {
 /// - macOS: 12 px windowed (8 px fullscreen) since macOS has no top-right window buttons,
 ///   expanding to 32 px only when update action buttons are visible.
 pub fn title_bar_height(window: &Window, cx: &App) -> Pixels {
+    if crate::window_requests::focused_target(window, cx).is_some() {
+        return px(0.);
+    }
     title_bar_height_for_platform(
         current_platform(),
         is_linux_compact_header(window, cx),
@@ -211,6 +214,9 @@ pub fn header_inset_for(compact_linux: bool) -> Pixels {
 
 /// The top margin workspace headers leave so their controls clear the overlaid caption strip.
 pub fn header_inset(window: &Window, cx: &App) -> Pixels {
+    if crate::window_requests::focused_target(window, cx).is_some() {
+        return px(0.);
+    }
     header_inset_for_platform(
         current_platform(),
         is_linux_compact_header(window, cx),

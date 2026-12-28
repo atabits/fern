@@ -407,6 +407,8 @@ pub fn execute(command: Command, ctx: &ExecContext) -> Result<Output, CliError> 
             }
             draft.kind = match opts.kind {
                 Some(kind) => kind,
+                // Subtasks are always tasks, even when the parent lives in a note list.
+                None if parent_id.is_some() => Kind::Task,
                 None => draft
                     .list_id
                     .and_then(|id| lists.iter().find(|list| list.id == id))
@@ -724,7 +726,7 @@ pub fn execute(command: Command, ctx: &ExecContext) -> Result<Output, CliError> 
             }
             if let Some(prefix) = opts.parent.as_deref() {
                 let parent = resolve_parent(&tasks, prefix)?;
-                if target.kind == Kind::Note || opts.kind == Some(Kind::Note) {
+                if opts.kind.unwrap_or(target.kind) == Kind::Note {
                     return Err(TaskParentError::NoteChild.into());
                 }
                 patch.parent_id = Some(Some(parent.id));

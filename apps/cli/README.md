@@ -72,7 +72,7 @@ The task and its subtasks move to the parent's list and section, overriding quic
 
 ## Notes
 
-A note is an item with `kind` set to `"note"` and a Markdown body in `notes`. Items added to a note list become notes unless you pass `--kind task`.
+A note is an item with `kind` set to `"note"` and a Markdown body in `notes`. Items added to a note list become notes unless you pass `--kind task`. A subtask created with `--parent` is a task even when its parent lives in a note list, unless you pass `--kind note`, which is rejected.
 
 Bodies are stored verbatim. Use `--notes-file PATH`, `--notes-file -`, or `--notes -` for stdin; `--notes=-` stores a literal `-`.
 

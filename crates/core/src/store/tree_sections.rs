@@ -444,8 +444,9 @@ impl Store {
                 anyhow::ensure!(parent_task.kind != Kind::Note, TaskParentError::NoteParent);
                 anyhow::ensure!(task.kind != Kind::Note, TaskParentError::NoteChild);
                 anyhow::ensure!(parent != id, TaskParentError::SelfParent);
+                // The subtree spans all levels, including paths beyond the ancestor query's guard.
                 anyhow::ensure!(
-                    !self.ancestors(parent)?.contains(&id),
+                    !self.descendants(id)?.contains(&parent),
                     TaskParentError::Cycle
                 );
                 self.update(id, "parent_id", Some(parent.to_string()))?;

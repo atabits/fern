@@ -4087,3 +4087,96 @@ fn update_task_validates_tags_before_clearing_existing_ones() -> Result<()> {
     assert_eq!(dirty, 0);
     Ok(())
 }
+
+#[test]
+fn set_parent_rejects_a_cycle_beyond_the_ancestor_query_limit() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let root = store.add_task("Root")?;
+    let mut leaf = root.id;
+    for _ in 0..1025 {
+        leaf = store.add_subtask(leaf, "Child")?.id;
+    }
+    let position = store.sync_position()?;
+    let err = store.set_parent(root.id, Some(leaf)).unwrap_err();
+    assert_eq!(err.downcast_ref(), Some(&TaskParentError::Cycle));
+    assert_eq!(store.task(root.id)?.unwrap().parent_id, None);
+    assert_eq!(store.sync_position()?, position);
+    // Ordinary nesting through set_parent still works.
+    let other = store.add_task("Other")?;
+    store.set_parent(other.id, Some(root.id))?;
+    assert_eq!(store.task(other.id)?.unwrap().parent_id, Some(root.id));
+    Ok(())
+}
+
+#[test]
+fn update_task_converts_a_note_to_a_task_and_links_a_parent_in_one_patch() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let parent = store.add_task("Parent")?;
+    let note = store.add_task("Note")?;
+    store.set_kind(note.id, Kind::Note)?;
+    let updated = store
+        .update_task(
+            note.id,
+            &TaskPatch {
+                kind: Some(Kind::Task),
+                parent_id: Some(Some(parent.id)),
+                ..Default::default()
+            },
+        )?
+        .unwrap();
+    assert_eq!(updated.kind, Kind::Task);
+    assert_eq!(updated.parent_id, Some(parent.id));
+
+    // A note stays a note when the patch does not convert it, and the parent is refused.
+    let other = store.add_task("Other note")?;
+    store.set_kind(other.id, Kind::Note)?;
+    assert!(
+        store
+            .update_task(
+                other.id,
+                &TaskPatch { parent_id: Some(Some(parent.id)), ..Default::default() },
+            )
+            .is_err()
+    );
+    assert_eq!(store.task(other.id)?.unwrap().parent_id, None);
+
+    // A subtask converted to a note while being detached succeeds in one patch.
+    let child = store.add_subtask(parent.id, "Child")?.id;
+    let detached = store
+        .update_task(
+            child,
+            &TaskPatch {
+                kind: Some(Kind::Note),
+                parent_id: Some(None),
+                ..Default::default()
+            },
+        )?
+        .unwrap();
+    assert_eq!(detached.kind, Kind::Note);
+    assert_eq!(detached.parent_id, None);
+    Ok(())
+}
+
+#[test]
+fn update_task_matches_tags_after_sanitizing_whitespace_and_controls() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let t = store.add_task("T")?.id;
+    store.set_tags(t, &["work".into()])?;
+    let position = store.sync_position()?;
+    let same = store
+        .update_task(t, &TaskPatch { add_tags: vec![" work ".into()], ..Default::default() })?
+        .unwrap();
+    assert_eq!(same.tags, vec!["work".to_string()]);
+    assert_eq!(store.sync_position()?, position);
+
+    let removed = store
+        .update_task(t, &TaskPatch { remove_tags: vec!["\twork\n".into()], ..Default::default() })?
+        .unwrap();
+    assert!(removed.tags.is_empty(), "tags after removal: {:?}", removed.tags);
+
+    let added = store
+        .update_task(t, &TaskPatch { add_tags: vec![" home ".into()], ..Default::default() })?
+        .unwrap();
+    assert_eq!(added.tags, vec!["home".to_string()]);
+    Ok(())
+}

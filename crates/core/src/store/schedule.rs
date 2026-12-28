@@ -6,7 +6,7 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use rusqlite::params;
 
 use super::{DATE_FORMAT, SNOOZE_FORMAT, Store, TIME_FORMAT};
-use crate::{Horizon, Id, ScheduleBucket, Task};
+use crate::{Horizon, Id, Kind, ScheduleBucket, Task};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduleTarget {
@@ -84,11 +84,28 @@ impl Placement {
         Ok(Self { list: task.list_id, section: task.section_id, parent: task.parent_id, descendants })
     }
 
-    fn restore(&self, store: &Store, id: Id) -> Result<()> {
-        if let Some(parent_id) = self.parent {
-            let parent = store.task(parent_id)?.context("parent no longer exists")?;
-            anyhow::ensure!((parent.list_id, parent.section_id) == (self.list, self.section), "parent was moved");
+    /// Whether the recorded placement can still be restored as it was.
+    fn can_restore(&self, store: &Store) -> Result<bool> {
+        if let Some(list) = self.list
+            && store.is_list_archived(list)?
+        {
+            return Ok(false);
         }
+        if let Some(parent_id) = self.parent {
+            let Some(parent) = store.task(parent_id)? else {
+                return Ok(false);
+            };
+            if parent.is_deleted()
+                || parent.kind == Kind::Note
+                || (parent.list_id, parent.section_id) != (self.list, self.section)
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn restore(&self, store: &Store, id: Id) -> Result<()> {
         store.set_list(id, self.list)?;
         store.set_section(id, self.section)?;
         store.set_parent(id, self.parent)
@@ -121,11 +138,15 @@ impl ScheduleChange {
     fn replace(&self, store: &Store, expected: &MoveState, next: &MoveState) -> Result<bool> {
         store.in_tx(|| {
             let Some(task) = store.task(self.id)? else { return Ok(false) };
-            if task.is_deleted() || task.is_wont_do() || Schedule::from(&task) != expected.schedule {
+            if task.is_deleted()
+                || task.is_wont_do()
+                || store.is_task_read_only(self.id)?
+                || Schedule::from(&task) != expected.schedule
+            {
                 return Ok(false);
             }
             if let (Some(from), Some(to)) = (&expected.placement, &next.placement) {
-                if Placement::read(store, &task)? != *from {
+                if Placement::read(store, &task)? != *from || !to.can_restore(store)? {
                     return Ok(false);
                 }
                 to.restore(store, self.id)?;
@@ -152,7 +173,7 @@ impl Store {
     pub fn reschedule_task(&self, id: Id, target: ScheduleTarget) -> Result<Option<ScheduleChange>> {
         self.in_tx(|| {
             let Some(task) = self.task(id)? else { return Ok(None) };
-            if task.is_deleted() || task.is_wont_do() {
+            if task.is_wont_do() || self.is_task_read_only(id)? {
                 return Ok(None);
             }
             let move_tree =
@@ -257,5 +278,53 @@ mod tests {
         db.add_subtask(child, "New on peer")?;
         assert!(!change.undo(&db)?);
         check(false)
+    }
+}
+
+#[cfg(test)]
+mod archived_and_trashed_parent_tests {
+    use super::*;
+
+    #[test]
+    fn reschedule_and_undo_redo_leave_archived_list_tasks_unchanged() -> Result<()> {
+        let db = Store::open_in_memory()?;
+        let list = db.create_list("Archive")?.id;
+        let id = db.add_task("Plan")?.id;
+        db.set_list(id, Some(list))?;
+        let day = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        let change = db.reschedule_task(id, ScheduleTarget::Day(day))?.expect("rescheduled");
+        db.set_list_archived(list, true)?;
+        let position = db.sync_position()?;
+
+        assert!(db.reschedule_task(id, ScheduleTarget::Unscheduled)?.is_none());
+        assert!(!change.undo(&db)?);
+        assert_eq!(db.task(id)?.unwrap().due_date, Some(day));
+        assert!(!change.redo(&db)?);
+        assert_eq!(db.sync_position()?, position);
+
+        db.set_list_archived(list, false)?;
+        assert!(change.undo(&db)?);
+        assert_eq!(db.task(id)?.unwrap().due_date, None);
+        Ok(())
+    }
+
+    #[test]
+    fn undo_of_inbox_move_returns_false_when_original_parent_is_trashed() -> Result<()> {
+        let db = Store::open_in_memory()?;
+        let list = db.create_list("House")?.id;
+        let parent = db.add_task("Parent")?.id;
+        db.set_list(parent, Some(list))?;
+        let child = db.add_subtask(parent, "Child")?.id;
+        let change = db.reschedule_task(child, ScheduleTarget::Inbox)?.expect("moved");
+        assert_eq!(db.task(child)?.unwrap().list_id, None);
+        db.delete_task(parent)?;
+        let position = db.sync_position()?;
+
+        assert!(!change.undo(&db)?);
+        let after = db.task(child)?.unwrap();
+        assert_eq!(after.list_id, None);
+        assert_eq!(after.parent_id, None);
+        assert_eq!(db.sync_position()?, position);
+        Ok(())
     }
 }

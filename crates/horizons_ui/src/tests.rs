@@ -819,7 +819,7 @@ fn horizons_drag_preserves_deadline_across_buckets(cx: &mut TestAppContext) {
     let today = HorizonsView::today();
     let dl = today + chrono::Duration::days(3);
     let week = Horizon::current_week(today);
-    let next_year = Horizon::current_year(today).shift(1);
+    let next_year = Horizon::current_year(dl).shift(1);
 
     let task = store
         .create_task(

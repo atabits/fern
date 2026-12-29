@@ -1804,7 +1804,9 @@ fn reload_skips_countdowns_when_disabled_and_loads_when_enabled(cx: &mut TestApp
 #[gpui::test]
 fn calendar_deadlines_bucket_toggle_and_drag_independently(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
-    let today = Local::now().date_naive();
+    // Fixed mid-month dates keep every deadline inside the displayed month grid,
+    // which relative dates such as today + 5 days leave near the end of a month.
+    let today = NaiveDate::from_ymd_opt(2026, 6, 10).unwrap();
     let do_day = today + chrono::Duration::days(1);
     let dl_day = today + chrono::Duration::days(4);
     let moved_do = today + chrono::Duration::days(2);
@@ -1825,7 +1827,12 @@ fn calendar_deadlines_bucket_toggle_and_drag_independently(cx: &mut TestAppConte
         theme::init(cx);
         cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
     });
-    let (view, cx) = cx.add_window_view(|window, cx| CalendarView::new(store.clone(), window, cx));
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = CalendarView::new(store.clone(), window, cx);
+        view.month = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        view.reload(cx);
+        view
+    });
     cx.run_until_parked();
 
     cx.update(|_, cx| {

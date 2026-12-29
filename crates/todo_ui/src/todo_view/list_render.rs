@@ -1189,11 +1189,15 @@ impl TodoView {
                 el.child(Label::new(line.trim().to_owned()).size(LabelSize::XSmall).color(Color::Muted).truncate())
             });
         let timezone = || {
-            crate::due_picker::short_timezone_label(task.timezone.as_deref(), task.is_floating, strings).map(|name| {
+            crate::due_picker::row_timezone_badge(task, today, &Local, strings).map(|badge| {
                 div()
+                    .id("row-timezone")
+                    .debug_selector(move || format!("task-timezone-{id}"))
                     .min_w_0()
-                    .max_w(px(104.))
-                    .child(Label::new(name).size(LabelSize::XSmall).color(Color::Muted).truncate())
+                    .max_w_full()
+                    .flex_shrink(1.)
+                    .tooltip(Tooltip::text(badge.tooltip))
+                    .child(Label::new(badge.label).size(LabelSize::XSmall).color(Color::Muted).truncate())
             })
         };
         let indent = depth.min(task_rows::MAX_VISUAL_TASK_INDENT) as f32 * INDENT;

@@ -5592,6 +5592,35 @@ fn completed_subtasks_hide_completed_and_dnd_preserve_status(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn row_timezone_hover_and_merged_deadline(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Call").unwrap();
+    let date = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
+    store.set_due(task.id, Some(date), chrono::NaiveTime::from_hms_opt(9, 0, 0)).unwrap();
+    store.set_deadline(task.id, Some(date)).unwrap();
+    store.set_timezone(task.id, None, true).unwrap();
+
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    view.update(cx, |view, cx| view.save_preferences(|p| p.popup_details = true, cx));
+    cx.simulate_resize(gpui::size(px(lists_panel::WIDTH + 402.), px(640.)));
+    cx.run_until_parked();
+    let selector: &'static str = format!("task-timezone-{}", task.id).leak();
+    let badge = cx.debug_bounds(selector).expect("floating time badge");
+    cx.simulate_mouse_move(badge.center(), None, Modifiers::default());
+    cx.executor().advance_clock(std::time::Duration::from_millis(600));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tooltip").is_some());
+
+    store.set_due(task.id, Some(date), None).unwrap();
+    view.update(cx, |view, cx| view.reload(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(format!("task-row-{}", task.id).leak()).is_some());
+    assert!(cx.debug_bounds(selector).is_none());
+    assert!(cx.debug_bounds("tooltip").is_none());
+}
+
+#[gpui::test]
 fn all_view_preserves_readable_title_width_with_dense_metadata(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         theme::init(cx);

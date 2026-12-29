@@ -466,6 +466,7 @@ mod tests {
     #[gpui::test]
     fn failed_restart_rebinds_the_same_ipc_endpoint(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join(format!("fern-ipc-restart-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
         let path = platform::socket_path(&dir);
         let instance = acquire(&dir, IpcCommand::Activate).unwrap().unwrap();
         cx.update(|cx| {

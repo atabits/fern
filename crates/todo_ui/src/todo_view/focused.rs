@@ -9,7 +9,7 @@ impl TodoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut this = Self::new_with_active(store, window, false, false, cx);
+        let mut this = Self::new_with_active(store, window, false, false, None, cx);
         this.view = match target {
             FocusedTarget::Task(id) => {
                 this.selected = Some(id);

@@ -6,23 +6,25 @@ use desktop_common::window_requests::{FocusedTarget, WindowRequests};
 use desktop_common::window_state::{self, MIN_HEIGHT, MIN_WIDTH};
 use fern_core::{View, link::DeepLink};
 use gpui::{
-    App, AppContext as _, Bounds, Context, Global, Menu, MenuItem, Pixels, Window, WindowBounds, WindowOptions, point,
+    App, AppContext as _, Bounds, Context, Global, Pixels, Window, WindowBounds, WindowOptions, point,
     px, size,
 };
 
-use crate::actions::{CloseWindow, NewWindow, OpenInNewWindow, OpenSettings, Quit};
+use crate::actions::{CloseWindow, NewWindow, OpenSettings, Quit};
 use crate::app_view::AppView;
 use crate::runtime::AppRuntime;
+use crate::session_restore::{Document, SavedWindow};
 use crate::shutdown::ExitCoordinator;
 use crate::window_registry::{WindowRegistry, Workspace};
-use crate::{i18n, title_bar, touch, tray};
+use crate::{title_bar, touch, tray};
 
 pub(crate) struct WindowRouter {
     _closed: gpui::Subscription,
 }
 
-enum DocumentRequest {
+enum DocumentRequest<'a> {
     Launch { first_start: bool, link: Option<DeepLink> },
+    Restore { saved: &'a SavedWindow, index: usize },
     Workspace(Option<View>),
     Focused(FocusedTarget),
 }
@@ -32,6 +34,9 @@ impl Global for WindowRouter {}
 impl WindowRouter {
     pub(crate) fn init(cx: &mut App) {
         let closed = cx.on_window_closed(|cx, id| {
+            if desktop_common::plugin_bus::PluginBus::global(cx).is_some_and(|bus| bus.modal_origin == Some(id)) {
+                plugin_ui::dismiss_active_plugin_modal(cx);
+            }
             if WindowRegistry::closed(id, cx) && !Self::keep_running(cx) {
                 cx.defer(|cx| {
                     if WindowRegistry::documents(cx).is_empty() && !Self::keep_running(cx) {
@@ -44,7 +49,6 @@ impl WindowRouter {
         cx.set_global(WindowRequests {
             open: |target, cx| { Self::open_focused(target, cx); },
             target: WindowRegistry::target,
-            destinations: WindowRegistry::destinations,
         });
         cx.on_action(|_: &NewWindow, cx| Self::request(None, cx));
         cx.on_action(|_: &Quit, cx| {
@@ -61,24 +65,7 @@ impl WindowRouter {
         cx.on_action(|_: &OpenSettings, cx| {
             cx.defer(|cx| Self::with_workspace(cx, |view, window, cx| view.open_settings(None, window, cx)));
         });
-        Self::menus(cx);
-        cx.observe_global::<i18n::CurrentLocale>(Self::menus).detach();
-    }
-
-    fn menus(cx: &mut App) {
-        let strings = i18n::t(cx);
-        cx.set_menus([
-            Menu::new("Fern").items([
-                MenuItem::action(strings.settings, OpenSettings),
-                MenuItem::separator(),
-                MenuItem::action(strings.tray_quit, Quit),
-            ]),
-            Menu::new(strings.window_menu).items([
-                MenuItem::action(strings.new_window, NewWindow),
-                MenuItem::action(strings.open_in_new_window, OpenInNewWindow),
-                MenuItem::action(strings.close_window, CloseWindow),
-            ]),
-        ]);
+        crate::window_menu::init(cx);
     }
 
     fn keep_running(cx: &App) -> bool {
@@ -145,11 +132,40 @@ impl WindowRouter {
         }
     }
 
-    pub(crate) fn launch(first_start: bool, link: Option<DeepLink>, cx: &mut App) -> anyhow::Result<Workspace> {
-        Self::create(DocumentRequest::Launch { first_start, link }, cx)
+    pub(crate) fn launch(
+        first_start: bool,
+        link: Option<DeepLink>,
+        session: &[SavedWindow],
+        cx: &mut App,
+    ) -> anyhow::Result<Workspace> {
+        // Registration prepends to MRU. Create back to front, without a
+        // placeholder workspace or repeated initialization of the tray.
+        let mut front = None;
+        if !first_start {
+            for (index, saved) in session.iter().enumerate().rev() {
+                if let Some(handle) = Self::try_create(DocumentRequest::Restore { saved, index }, cx) {
+                    front = Some(handle);
+                }
+            }
+        }
+        let Some(front) = front else {
+            return Self::create(DocumentRequest::Launch { first_start, link }, cx);
+        };
+        let destination = if link.is_some() {
+            Self::ensure(cx).unwrap_or(front)
+        } else {
+            front
+        };
+        destination.update(cx, |view, window, cx| {
+            window.activate_window();
+            if let Some(link) = link {
+                view.open_deep_link(link, window, cx);
+            }
+        })?;
+        Ok(destination)
     }
 
-    fn try_create(request: DocumentRequest, cx: &mut App) -> Option<Workspace> {
+    fn try_create(request: DocumentRequest<'_>, cx: &mut App) -> Option<Workspace> {
         Self::create(request, cx).inspect_err(|err| {
             desktop_common::logging::log_error("window", format!("failed to open window: {err:#}"));
         }).ok()
@@ -187,10 +203,14 @@ impl WindowRouter {
         true
     }
 
-    fn create(request: DocumentRequest, cx: &mut App) -> anyhow::Result<Workspace> {
+    fn create(request: DocumentRequest<'_>, cx: &mut App) -> anyhow::Result<Workspace> {
         let store = cx.global::<AppRuntime>().store.clone();
-        let target = match request {
-            DocumentRequest::Focused(target) => Some(target),
+        let restored = match request {
+            DocumentRequest::Restore { saved, .. } => Some(&saved.document),
+            _ => None,
+        };
+        let target = match (&request, restored) {
+            (DocumentRequest::Focused(target), _) | (_, Some(Document::Focused { target, .. })) => Some(*target),
             _ => None,
         };
         let dimensions = target.map(|target| {
@@ -203,10 +223,13 @@ impl WindowRouter {
             let pad = desktop_common::layout::with_linux_csd_pad;
             (pad(size(px(width), px(height))), pad(size(px(min_width), px(MIN_HEIGHT))))
         });
-        let origin = cx.active_window().and_then(|w| w.downcast::<AppView>()).or_else(|| WindowRegistry::mru(cx));
-        let parent = origin.and_then(|handle| {
-            handle
-                .update(cx, |_, window, cx| {
+        let minimum = dimensions.map(|(_, min)| min).unwrap_or(size(px(MIN_WIDTH), px(MIN_HEIGHT)));
+        let placement = if let DocumentRequest::Restore { saved, index } = request {
+            Some(saved.bounds.restore(minimum, index, cx))
+        } else {
+            let origin = cx.active_window().and_then(|w| w.downcast::<AppView>()).or_else(|| WindowRegistry::mru(cx));
+            origin.and_then(|handle| {
+                handle.update(cx, |_, window, cx| {
                     let display = window.display(cx);
                     let mut bounds = window.window_bounds().get_bounds();
                     if let Some((preferred, _)) = dimensions {
@@ -215,22 +238,26 @@ impl WindowRouter {
                         bounds.size.width = bounds.size.width.max(px(MIN_WIDTH));
                         bounds.size.height = bounds.size.height.max(px(MIN_HEIGHT));
                     }
-                    let bounds = cascade(bounds, display.as_ref().map(|d| d.visible_bounds()));
+                    let bounds = cascade(bounds, window_state::work_area(window, cx));
                     (WindowBounds::Windowed(bounds), display.map(|d| d.id()))
-                })
-                .ok()
-        });
-        let display_id = parent.and_then(|(_, display)| display);
-        let options = if let Some((preferred, minimum)) = dimensions {
+                }).ok()
+            })
+        };
+        let display_id = placement.and_then(|(_, display)| display);
+        let mut options = if let Some((preferred, minimum)) = dimensions {
             let mut opts = CsdWindowOptions::new(preferred, cx);
             opts.title = Some("Fern".into());
             opts.display_id = display_id;
             opts.min_size = Some(minimum);
-            opts.bounds_override = parent.map(|(bounds, _)| bounds.get_bounds());
+            opts.bounds_override = placement.map(|(bounds, _)| bounds.get_bounds());
             opts.traffic_light_position = Some(desktop_common::layout::MACOS_MAIN_TRAFFIC_LIGHTS);
-            csd_window_options(opts)
+            let mut options = csd_window_options(opts);
+            if let Some((bounds, _)) = placement {
+                options.window_bounds = Some(bounds);
+            }
+            options
         } else {
-            let bounds = parent.map(|(b, _)| b).unwrap_or_else(|| window_state::initial_window_bounds(&store, cx));
+            let bounds = placement.map(|(b, _)| b).unwrap_or_else(|| window_state::initial_window_bounds(&store, cx));
             let (titlebar, decorations) = title_bar::window_options();
             WindowOptions {
                 window_bounds: Some(bounds),
@@ -243,32 +270,39 @@ impl WindowRouter {
                 ..Default::default()
             }
         };
+        if let DocumentRequest::Restore { index, .. } = request {
+            options.focus = index == 0;
+            if let Some((bounds, _)) = placement {
+                // A small display can have less usable space than the
+                // standard minimum. Do not undo the work-area clamp.
+                let available = bounds.get_bounds().size;
+                options.window_min_size = Some(size(
+                    minimum.width.min(available.width),
+                    minimum.height.min(available.height),
+                ));
+            }
+        }
+        #[cfg(target_os = "linux")]
+        let after_mapping = match (cx.compositor_name(), placement) {
+            ("X11", Some((bounds, _))) | ("Wayland", Some((bounds @ WindowBounds::Fullscreen(_), _))) => {
+                options.window_bounds = Some(WindowBounds::Windowed(bounds.get_bounds()));
+                Some(bounds)
+            }
+            _ => None,
+        };
         let handle = cx.open_window(options, |window, cx| {
             touch::init(window, cx);
             #[cfg(target_os = "linux")]
-            if let Some((bounds, _)) = parent {
-                // X11 window managers can replace the initial bounds when mapping.
-                // Reapply the cascade once, leaving Wayland placement to the compositor.
-                let origin = bounds.get_bounds().origin;
-                window.on_next_frame(move |window, cx| {
-                    use desktop_common::sticky_windows::{x11_move_window, x11_window_id};
-                    if !window.is_maximized()
-                        && !window.is_fullscreen()
-                        && let Some(id) = x11_window_id(window)
-                    {
-                        let scale = window.scale_factor() / desktop_common::zoom::UiZoom::factor_in(cx);
-                        let x = (f32::from(origin.x) * scale).round() as i32;
-                        let y = (f32::from(origin.y) * scale).round() as i32;
-                        cx.background_spawn(async move { x11_move_window(id, x, y) }).detach();
-                    }
-                });
-            }
-            if matches!(request, DocumentRequest::Launch { .. }) {
-                tray::init(window, &store, cx);
+            if let Some(bounds) = after_mapping {
+                if cx.compositor_name() == "X11" {
+                    window_state::x11::place_after_mapping(window, bounds);
+                } else {
+                    crate::zoom_platform::restore_wayland_fullscreen(window);
+                }
             }
             cx.new(|cx| {
                 let first_start = matches!(request, DocumentRequest::Launch { first_start: true, .. });
-                let mut view = AppView::document(first_start, target, window, cx);
+                let mut view = AppView::document(first_start, target, restored, window, cx);
                 match request {
                     DocumentRequest::Workspace(Some(route)) => view.show_view(route, window, cx),
                     DocumentRequest::Launch { link: Some(link), .. } => view.open_deep_link(link, window, cx),

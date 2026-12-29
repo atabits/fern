@@ -1,3 +1,5 @@
+mod windows;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -241,7 +243,9 @@ fn error_fallback_card_renders_and_opens_logs(cx: &mut TestAppContext) {
     assert_eq!(open_logs_hits.get(), 1);
     cx.update(|_, cx| {
         let navs = PluginBus::update(cx, |bus| bus.drain_nav());
-        assert_eq!(navs, vec![PluginNavAction::OpenSettingsPlugins]);
+        assert_eq!(navs.len(), 1);
+        assert_eq!(navs[0].action, PluginNavAction::OpenSettingsPlugins);
+        assert_eq!(navs[0].origin, None);
         assert_eq!(
             PluginHost::take_requested_settings_plugin(cx).as_deref(),
             Some("com.test.broken")
@@ -943,6 +947,7 @@ fn displaced_confirm_resolves_and_escape_dismisses_modal_and_surfaces_view_error
     cx.update(|_, cx| {
         crate::host::apply_ui_effect(
             plugins::PluginUiEffect::Confirm {
+                origin: None,
                 request_id: 101,
                 plugin_id: "com.test.a".to_owned(),
                 title: "First".to_owned(),
@@ -952,6 +957,7 @@ fn displaced_confirm_resolves_and_escape_dismisses_modal_and_surfaces_view_error
         );
         crate::host::apply_ui_effect(
             plugins::PluginUiEffect::Confirm {
+                origin: None,
                 request_id: 102,
                 plugin_id: "com.test.b".to_owned(),
                 title: "Second".to_owned(),
@@ -977,6 +983,7 @@ fn displaced_confirm_resolves_and_escape_dismisses_modal_and_surfaces_view_error
     cx.update(|_, cx| {
         crate::host::apply_ui_effect(
             plugins::PluginUiEffect::OpenModal {
+                origin: None,
                 plugin_id: "com.test.modal".to_owned(),
                 view_id: "__modal__".to_owned(),
                 title: "Modal View".to_owned(),
@@ -1050,6 +1057,7 @@ fn overlays_render_only_in_active_window_without_duplication(cx: &mut TestAppCon
         window.activate_window();
         crate::host::apply_ui_effect(
             plugins::PluginUiEffect::Confirm {
+                origin: None,
                 request_id: 201,
                 plugin_id: "com.test.multi".to_owned(),
                 title: "Multi-Window Confirm".to_owned(),
@@ -1067,6 +1075,29 @@ fn overlays_render_only_in_active_window_without_duplication(cx: &mut TestAppCon
         in_w2 && !in_w1,
         "overlay must render only in active window (w1={in_w1}, w2={in_w2})"
     );
+
+    w2.update(|_, cx| {
+        crate::host::apply_ui_effect(
+            plugins::PluginUiEffect::Prompt {
+                origin: Some(w1_handle.window_id().as_u64()),
+                request_id: 202,
+                plugin_id: "com.test.multi".to_owned(),
+                title: "First window".to_owned(),
+                placeholder: String::new(),
+                default_value: String::new(),
+            },
+            cx,
+        );
+        assert!(!handle_plugin_modal_escape(cx));
+    });
+    w1.run_until_parked();
+    assert!(w1.debug_bounds("plugin-overlay-modal").is_some());
+    assert!(w2.debug_bounds("plugin-overlay-modal").is_none());
+    w1.update(|window, _| window.activate_window());
+    w1.run_until_parked();
+    w1.update(|_, cx| assert!(handle_plugin_modal_escape(cx)));
+    w1.run_until_parked();
+    assert!(w1.debug_bounds("plugin-overlay-modal").is_none());
 
     w2.update(|_, cx| PluginHost::shutdown(cx));
 }
@@ -1177,7 +1208,7 @@ fn search_async_clears_immediately_on_empty_query_and_plugin_view_surfaces_reloa
     cx: &mut TestAppContext,
 ) {
     let _tmp = setup_host(cx);
-    let results = cx.update(|cx| PluginHost::search_async("   ".to_owned(), cx));
+    let results = cx.update(|cx| PluginHost::search_async("   ".to_owned(), None, cx));
     assert!(cx.foreground_executor().block_test(results).is_empty());
     cx.update(|cx| {
         // Plugin-level reload error under (plugin_id, "") must surface in PluginView.

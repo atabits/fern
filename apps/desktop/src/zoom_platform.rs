@@ -32,6 +32,108 @@ pub(super) fn wrap(inner: Rc<dyn Platform>, zoom: UiZoom) -> Rc<dyn Platform> {
     Rc::new(ZoomPlatform { inner, zoom })
 }
 
+/// Detect a change from server to client decorations before drawing the
+/// new frame overwrites the old inset. This can happen after mapping.
+#[cfg(target_os = "linux")]
+pub(crate) fn before_wayland_frame(window: &gpui::Window, cx: &gpui::App) {
+    if cx.compositor_name() == "Wayland"
+        && window.client_inset() == Some(gpui::px(0.))
+        && matches!(window.window_decorations(), Decorations::Client { .. })
+        && let normal @ WindowBounds::Windowed(_) = window.window_bounds()
+    {
+        publish_wayland_frame(window, normal);
+    }
+}
+
+/// XDG negotiates decorations on map. Commit the normal geometry with
+/// those insets before requesting fullscreen, so the compositor has the
+/// correct size to restore when the user leaves fullscreen.
+#[cfg(target_os = "linux")]
+pub(crate) fn restore_wayland_fullscreen(window: &gpui::Window) {
+    fn enter(window: &mut gpui::Window, cx: &mut gpui::App) {
+        // GPUI runs frame callbacks before presentation. Queue the mode
+        // change after the commit so a normal buffer cannot follow it.
+        window.spawn(cx, async move |cx| {
+            let _ = cx.update(|window, _| {
+                if !window.is_fullscreen() {
+                    window.toggle_fullscreen();
+                }
+            });
+        }).detach();
+    }
+
+    window.on_next_frame(|window, _| {
+        // The first mapped frame can change from server to client
+        // decorations. The following frame publishes the inset.
+        window.on_next_frame(|window, _| window.on_next_frame(enter));
+    });
+}
+
+/// XDG geometry excludes shadows. When the client frame first appears,
+/// publish the inset even if the outer size is unchanged. On fullscreen
+/// exit only correct a repeated shadow. Respect tiling and other resizes.
+#[cfg(target_os = "linux")]
+fn wayland_frame_size(
+    previous: WindowBounds,
+    current: WindowBounds,
+    decorations: Decorations,
+    zoom: f32,
+) -> Option<Size<Pixels>> {
+    let normal = match previous {
+        WindowBounds::Windowed(bounds) | WindowBounds::Fullscreen(bounds) => bounds.size,
+        WindowBounds::Maximized(_) => return None,
+    };
+    let WindowBounds::Windowed(reported) = current else { return None };
+    let Decorations::Client { tiling } = decorations else { return None };
+    let extra = desktop_common::layout::TITLE_BAR_SHADOW * (2. * zoom);
+    let added = matches!(previous, WindowBounds::Windowed(_)) && reported.size == normal;
+    (!tiling.is_tiled() && (added || reported.size == normal.map(|v| v + extra))).then_some(normal)
+}
+
+#[cfg(target_os = "linux")]
+fn publish_wayland_frame(window: &gpui::Window, previous: WindowBounds) {
+    // GPUI finishes publishing the pending configure after a bounds
+    // callback. Let that batch finish before setting the XDG geometry.
+    window.on_next_frame(move |window, cx| {
+        let zoom = UiZoom::factor_in(cx);
+        let current = window.window_bounds();
+        if let Some(size) = wayland_frame_size(previous, current, window.window_decorations(), zoom) {
+            window.resize(size.map(|v| v / zoom));
+        }
+    });
+}
+
+/// XDG geometry excludes the client frame. Publish the inset before the
+/// first configure and when UI zoom changes, keeping native bounds fixed.
+#[cfg(target_os = "linux")]
+pub(crate) fn configure_wayland_frame<T: 'static>(window: &mut gpui::Window, cx: &mut gpui::Context<T>) {
+    use desktop_common::layout::TITLE_BAR_SHADOW;
+    if cx.compositor_name() != "Wayland" {
+        return;
+    }
+    if matches!(window.window_decorations(), Decorations::Client { .. }) {
+        window.set_client_inset(TITLE_BAR_SHADOW);
+    }
+    let mut previous = window.window_bounds();
+    cx.observe_window_bounds(window, move |_, window, _| {
+        let bounds = window.window_bounds();
+        let last = std::mem::replace(&mut previous, bounds);
+        if matches!((last, bounds), (WindowBounds::Fullscreen(_), WindowBounds::Windowed(_))) {
+            publish_wayland_frame(window, last);
+        }
+    }).detach();
+    cx.observe_global_in::<UiZoom>(window, |_, window, cx| {
+        if matches!(window.window_decorations(), Decorations::Client { .. }) {
+            window.set_client_inset(TITLE_BAR_SHADOW);
+            if let WindowBounds::Windowed(bounds) = window.window_bounds() {
+                // The viewport may still be cached at the previous zoom.
+                let factor = UiZoom::factor_in(cx);
+                window.resize(bounds.size.map(|v| v / factor));
+            }
+        }
+    }).detach();
+}
+
 struct ZoomPlatform {
     inner: Rc<dyn Platform>,
     zoom: UiZoom,
@@ -465,6 +567,35 @@ mod tests {
         cx.simulate_event(press);
         cx.simulate_event(release);
         cx.update(|_, cx| assert_eq!(UiZoom::current(cx), 100));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn wayland_frame_changes_keep_native_sizes_without_overriding_compositor_resizes() {
+        use super::wayland_frame_size;
+        use gpui::{Decorations, Tiling, WindowBounds};
+
+        let normal = Bounds::new(Point::default(), size(px(1280.), px(760.)));
+        let initial = WindowBounds::Windowed(normal);
+        let fullscreen = WindowBounds::Fullscreen(normal);
+        let resized = WindowBounds::Windowed(Bounds::new(Point::default(), size(px(1350.), px(790.))));
+        let floating = Decorations::Client { tiling: Tiling::default() };
+        let tiled = Decorations::Client { tiling: Tiling::tiled() };
+        for percent in desktop_common::zoom::LEVELS {
+            let zoom = f32::from(percent) / 100.;
+            let extra = 2. * f32::from(desktop_common::layout::TITLE_BAR_SHADOW) * zoom;
+            let reported = WindowBounds::Windowed(Bounds::new(Point::default(), normal.size.map(|v| v + px(extra))));
+            for previous in [initial, fullscreen] {
+                assert_eq!(wayland_frame_size(previous, reported, floating, zoom), Some(normal.size));
+                assert_eq!(wayland_frame_size(previous, reported, tiled, zoom), None);
+                assert_eq!(wayland_frame_size(previous, reported, Decorations::Server, zoom), None);
+                assert_eq!(wayland_frame_size(previous, resized, floating, zoom), None);
+                assert_eq!(wayland_frame_size(previous, fullscreen, floating, zoom), None);
+            }
+            assert_eq!(wayland_frame_size(initial, initial, floating, zoom), Some(normal.size));
+            assert_eq!(wayland_frame_size(fullscreen, initial, floating, zoom), None);
+            assert_eq!(wayland_frame_size(WindowBounds::Maximized(normal), reported, floating, zoom), None);
+        }
     }
 
     #[test]

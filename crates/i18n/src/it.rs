@@ -1088,6 +1088,7 @@ pub const IT: Strings = Strings {
     project_tabs_more: "Altre {n}",
     draft_exit_unavailable: "La vista originale non è disponibile. Puoi copiare la bozza senza creare un’attività.",
     window_menu: "Finestra",
+    bring_all_to_front: "Porta tutto in primo piano",
     new_window: "Nuova finestra",
     open_in_new_window: "Apri in una nuova finestra",
     open_focused_window: "Apri in una finestra dedicata",

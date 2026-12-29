@@ -371,8 +371,9 @@ impl PluginOverlayView {
                 let body = match self.modal_tree_payload.as_ref() {
                     Some(Ok(payload)) => {
                         let pid = spec.plugin_id.clone();
+                        let origin = window.window_handle().window_id();
                         let sink = Rc::new(move |ev, cx: &mut App| {
-                            PluginHost::dispatch_ui_event_async(pid.clone(), ev, cx);
+                            PluginHost::dispatch_ui_event_in(pid.clone(), ev, Some(origin), cx);
                         });
                         let weak = cx.weak_entity();
                         let notify_sink: UiNotifySink = Rc::new(move |cx| {
@@ -457,7 +458,10 @@ impl PluginOverlayView {
 
 impl Render for PluginOverlayView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !should_render_overlays_in_window(window, cx) {
+        let active = should_render_overlays_in_window(window, cx);
+        let owns_modal = PluginBus::global(cx).and_then(|bus| bus.modal_origin)
+            .map_or(active, |id| id == window.window_handle().window_id());
+        if !active && !owns_modal {
             self.focused_modal_sig = None;
             self.prompt = None;
             if let Some(prev) = self.previous_focus.take() {
@@ -467,7 +471,11 @@ impl Render for PluginOverlayView {
         }
 
         let (active_modal, toasts) = PluginBus::global(cx)
-            .map(|bus| (bus.active_modal.clone(), bus.toasts.clone()))
+            .map(|bus| {
+                let modal = bus.active_modal.as_ref().filter(|_| owns_modal).cloned();
+                let toasts = if active { bus.toasts.clone() } else { Vec::new() };
+                (modal, toasts)
+            })
             .unwrap_or((None, Vec::new()));
 
         for toast in &toasts {
@@ -568,6 +576,10 @@ impl Render for PluginOverlayView {
 /// Handles Escape for an active plugin modal: closes any open `Select` popover inside a
 /// `View` modal first, otherwise dismisses the modal itself via [`dismiss_active_plugin_modal`].
 pub fn handle_plugin_modal_escape(cx: &mut App) -> bool {
+    let owner = PluginBus::global(cx).and_then(|bus| bus.modal_origin);
+    if owner.is_some() && owner != cx.active_window().map(|handle| handle.window_id()) {
+        return false;
+    }
     let is_view_modal = match PluginBus::global(cx).and_then(|bus| bus.active_modal.as_ref()) {
         Some(modal) => matches!(modal.kind, PluginModalKind::View { .. }),
         None => return false,
@@ -579,6 +591,7 @@ pub fn handle_plugin_modal_escape(cx: &mut App) -> bool {
                 mounted
                     .0
                     .iter()
+                    .filter(|(handle, _)| owner.is_none_or(|id| id == handle.window_id()))
                     .filter_map(|(_, v)| v.clone())
                     .collect()
             })
@@ -606,7 +619,7 @@ pub fn dismiss_active_plugin_modal(cx: &mut App) -> bool {
     if !has_modal {
         return false;
     }
-    let prev = PluginBus::update(cx, |bus| bus.active_modal.take());
+    let prev = PluginBus::update(cx, PluginBus::take_modal);
     PluginHost::bump_modal_generation(cx);
     if let Some(modal) = prev {
         resolve_displaced_modal(modal, None, cx);
@@ -637,8 +650,8 @@ fn resolve_and_close_prompt(request_id: u64, reply: PromptReplyValue, cx: &mut A
     }
 }
 
-/// Renders active plugin modals (`View`, `Confirm`, `Prompt`) and the toast stack above the
-/// currently active window (or primary mounted fallback window when none is active).
+/// Window-owned prompts stay with their inputs. Application-wide overlays
+/// follow the active window (or the first mounted fallback).
 pub fn render_plugin_overlays(window: &mut Window, cx: &mut App) -> AnyElement {
     let view = window.use_keyed_state("plugin-overlays-root", cx, |window, cx| {
         PluginOverlayView::new_in_window(window, cx)

@@ -85,7 +85,7 @@ mod menus;
 mod panel_dnd;
 mod panel_dnd_moves;
 mod project_tabs;
-pub use project_tabs::{MoveTab, TabTransfer, TaskDraftSnapshot};
+pub use project_tabs::{MoveTab, TabTransfer, TaskDraftSnapshot, WindowTabs};
 mod quick_add;
 mod quick_add_popovers;
 mod reload;
@@ -332,7 +332,7 @@ impl TodoView {
     }
 
     pub fn new_inactive(store: Rc<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_active(store, window, false, true, cx)
+        Self::new_with_active(store, window, false, true, None, cx)
     }
 
     pub fn for_workspace(
@@ -341,7 +341,17 @@ impl TodoView {
         restore_session: bool,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_active(store, window, true, restore_session, cx)
+        Self::new_with_active(store, window, true, restore_session, None, cx)
+    }
+
+    pub fn restored_workspace(
+        store: Rc<Store>,
+        window: &mut Window,
+        saves_fallback: bool,
+        tabs: &WindowTabs,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_active(store, window, true, saves_fallback, Some(tabs), cx)
     }
 
     fn new_with_active(
@@ -349,6 +359,7 @@ impl TodoView {
         window: &mut Window,
         initial_active: bool,
         restore_session: bool,
+        tabs: Option<&WindowTabs>,
         cx: &mut Context<Self>,
     ) -> Self {
         let strings = i18n::t(cx);
@@ -682,7 +693,11 @@ impl TodoView {
         };
         if initial_active {
             this.reload_inner(false, false, cx);
-            this.restore_tab_session(window, cx);
+            if let Some(tabs) = tabs {
+                this.restore_window_tabs(tabs, window, cx);
+            } else {
+                this.restore_tab_session(window, cx);
+            }
             #[cfg(debug_assertions)]
             this.apply_dev_state(window, cx);
         } else {
@@ -885,8 +900,11 @@ impl TodoView {
     }
 
     fn view_title(&self, strings: &Strings, cx: &App) -> SharedString {
-        let filters: Vec<fern_core::SmartFilter> = self.filters.iter().map(|(f, _)| f.clone()).collect();
-        lists_panel::title(&self.view, &self.lists, &filters, strings, cx)
+        let filter = match self.view {
+            View::Filter(id) => self.filters.iter().find(|(f, _)| f.id == id).map(|(f, _)| f),
+            _ => None,
+        };
+        lists_panel::title(&self.view, &self.lists, filter.map_or(&[], std::slice::from_ref), strings, cx)
     }
 
 

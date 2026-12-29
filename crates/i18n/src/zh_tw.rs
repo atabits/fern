@@ -1088,6 +1088,7 @@ pub const ZH_TW: Strings = Strings {
     project_tabs_more: "另有 {n} 個",
     draft_exit_unavailable: "原本的檢視方式已無法使用。你可以複製草稿，不必建立任務。",
     window_menu: "視窗",
+    bring_all_to_front: "全部移到最前面",
     new_window: "新增視窗",
     open_in_new_window: "在新視窗中開啟",
     open_focused_window: "在專注視窗中開啟",

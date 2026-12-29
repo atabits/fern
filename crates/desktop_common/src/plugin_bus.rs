@@ -8,7 +8,7 @@ use anyhow::Result;
 use chrono::NaiveDate;
 use fern_core::{Id, Priority, Store, Task, TaskDraft};
 use fern_i18n as i18n;
-use gpui::{App, AppContext as _, Global};
+use gpui::{App, AppContext as _, Global, WindowId};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,7 +87,15 @@ pub enum PluginNavAction {
     OpenTask(Id),
     OpenPluginView { plugin_id: String, view_id: String },
     OpenSettingsPlugins,
+    OpenPluginSettings { plugin_id: String },
     RunCommand { plugin_id: String, command_id: String, arg: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginNavigation {
+    /// Only application-wide events (startup, timers) have no origin.
+    pub origin: Option<WindowId>,
+    pub action: PluginNavAction,
 }
 
 /// Reserved for future Yellow-Zone task row badges.
@@ -124,9 +132,10 @@ pub struct PluginBus {
     next_toast_id: u64,
     pub toasts: Vec<PluginToast>,
     pub active_modal: Option<PluginModalSpec>,
+    pub modal_origin: Option<WindowId>,
     pub commands: Vec<PluginCommandSpec>,
     pub sidebar_views: Vec<PluginSidebarViewSpec>,
-    pub pending_nav: VecDeque<PluginNavAction>,
+    pending_nav: VecDeque<PluginNavigation>,
     // Reserved Yellow-Zone contribution registries.
     pub task_badges: Vec<TaskBadgeSpec>,
     pub task_actions: Vec<TaskActionSpec>,
@@ -170,18 +179,36 @@ impl PluginBus {
     }
 
     pub fn open_modal(&mut self, modal: PluginModalSpec) {
+        self.open_modal_for(None, modal);
+    }
+
+    pub fn open_modal_for(&mut self, origin: Option<WindowId>, modal: PluginModalSpec) {
+        self.modal_origin = origin;
         self.active_modal = Some(modal);
     }
 
     pub fn close_modal(&mut self) {
-        self.active_modal = None;
+        self.take_modal();
+    }
+
+    pub fn take_modal(&mut self) -> Option<PluginModalSpec> {
+        self.modal_origin = None;
+        self.active_modal.take()
+    }
+
+    pub fn has_navigation(&self) -> bool {
+        !self.pending_nav.is_empty()
     }
 
     pub fn push_nav(&mut self, action: PluginNavAction) {
-        self.pending_nav.push_back(action);
+        self.push_nav_for(None, action);
     }
 
-    pub fn drain_nav(&mut self) -> Vec<PluginNavAction> {
+    pub fn push_nav_for(&mut self, origin: Option<WindowId>, action: PluginNavAction) {
+        self.pending_nav.push_back(PluginNavigation { origin, action });
+    }
+
+    pub fn drain_nav(&mut self) -> Vec<PluginNavigation> {
         self.pending_nav.drain(..).collect()
     }
 }
@@ -418,7 +445,7 @@ impl PluginHooksGlobal {
 }
 
 /// Callback type for dispatching asynchronous plugin search queries without coupling UI crates to `plugin_ui`.
-pub type PluginSearchFn = Rc<dyn Fn(String, &mut App) -> gpui::Task<Vec<PluginSearchHit>>>;
+pub type PluginSearchFn = Rc<dyn Fn(String, Option<WindowId>, &mut App) -> gpui::Task<Vec<PluginSearchHit>>>;
 
 /// Global dispatcher registered by `PluginHost` so `SearchModal` can trigger plugin searches cleanly.
 pub struct PluginSearchDispatcher(pub PluginSearchFn);
@@ -437,9 +464,9 @@ pub fn set_plugin_search_dispatcher(dispatcher: Option<PluginSearchFn>, cx: &mut
 }
 
 /// The requesting modal owns the task, including cancellation and result delivery.
-pub fn dispatch_plugin_search(query: String, cx: &mut App) -> Option<gpui::Task<Vec<PluginSearchHit>>> {
+pub fn dispatch_plugin_search(query: String, origin: Option<WindowId>, cx: &mut App) -> Option<gpui::Task<Vec<PluginSearchHit>>> {
     let dispatcher = cx.try_global::<PluginSearchDispatcher>()?.0.clone();
-    Some(dispatcher(query, cx))
+    Some(dispatcher(query, origin, cx))
 }
 
 /// Extracts a transformed quick-add string returned by a `quickAddTransform` plugin hook.

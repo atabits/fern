@@ -1262,6 +1262,7 @@ pub struct Strings {
     pub project_tabs_more: &'static str,
     pub draft_exit_unavailable: &'static str,
     pub window_menu: &'static str,
+    pub bring_all_to_front: &'static str,
     pub new_window: &'static str,
     pub open_in_new_window: &'static str,
     pub open_focused_window: &'static str,

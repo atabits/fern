@@ -1088,6 +1088,7 @@ pub const FR: Strings = Strings {
     project_tabs_more: "{n} de plus",
     draft_exit_unavailable: "La vue d’origine est indisponible. Vous pouvez copier le brouillon sans créer de tâche.",
     window_menu: "Fenêtre",
+    bring_all_to_front: "Tout ramener au premier plan",
     new_window: "Nouvelle fenêtre",
     open_in_new_window: "Ouvrir dans une nouvelle fenêtre",
     open_focused_window: "Ouvrir dans une fenêtre dédiée",

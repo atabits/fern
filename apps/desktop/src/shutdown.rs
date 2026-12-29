@@ -7,6 +7,7 @@ use gpui::{App, Global, WindowId};
 use todo_ui::TaskDraftSnapshot;
 
 use crate::app_view::ExitIntent;
+use crate::session_restore::SessionRestore;
 use crate::window_registry::WindowRegistry;
 
 #[derive(Default)]
@@ -30,6 +31,7 @@ impl AppShutdown {
     /// at most once across the lifetime of the process.
     pub fn run_once(cx: &mut App) -> bool {
         Self::run_once_with(cx, |cx| {
+            SessionRestore::stop(cx);
             crate::hotkeys::shutdown(cx);
             crate::runtime::AppRuntime::shutdown(cx);
             crate::tray::prepare_quit();
@@ -147,10 +149,14 @@ impl ExitCoordinator {
     /// before spawning the replacement. Keep the editors and workers intact
     /// until launch succeeds so a failure can return to a usable application.
     pub(crate) fn launch_update(cx: &mut App, launch: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<()> {
+        let session = SessionRestore::stop(cx);
         let shortcuts = crate::hotkeys::shutdown(cx);
         #[cfg(any(windows, unix))]
         let profile = crate::single_instance::disconnect(cx);
         if let Err(error) = launch() {
+            if let Some(session) = session {
+                cx.set_global(session);
+            }
             Self::cancel(cx);
             #[cfg(any(windows, unix))]
             if let Some(profile) = profile

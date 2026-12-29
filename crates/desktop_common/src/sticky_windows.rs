@@ -36,7 +36,7 @@ pub use platform::win32_window_handle;
 #[cfg(target_os = "macos")]
 pub use platform::macos_ns_window;
 #[cfg(target_os = "linux")]
-pub use linux::{x11_hide_window, x11_move_window, x11_set_topmost, x11_show_window, x11_window_id};
+pub use linux::{x11_hide_window, x11_place_window, x11_set_topmost, x11_show_window, x11_window_id};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NoteWindow {

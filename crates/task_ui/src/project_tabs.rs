@@ -23,9 +23,9 @@ pub struct ProjectTabs {
     pins: Vec<Id>,
     recent: Vec<Id>,
     open: Vec<Id>,
-    // One workspace continues the saved single-window session. Additional
-    // workspaces own their strip, positions and closed-tab history in memory.
+    // Only one workspace maintains the legacy single-window fallback.
     transient: bool,
+    restored: bool,
     // Closing a tab never deletes or archives its project. Undo is window-local.
     closed: Vec<(Id, usize)>,
     preview: Option<Id>,
@@ -60,6 +60,24 @@ impl ProjectTabs {
         !self.transient
     }
 
+    /// Normal slots include those temporarily hidden by a shared pin.
+    pub fn open_slots(&self) -> &[Id] {
+        &self.open
+    }
+
+    pub fn restore_slots(&mut self, open: &[Id]) {
+        let mut seen = HashSet::new();
+        self.open = open.iter().copied().filter(|id| seen.insert(*id)).collect();
+        self.restored = true;
+    }
+
+    pub fn save_fallback_slots(&self, store: &Store) -> Result<()> {
+        if self.restored && self.saves_session() {
+            Self::save(store, OPEN, &self.open)?;
+        }
+        Ok(())
+    }
+
     pub fn refresh_shared(&mut self, store: &Store) -> Result<()> {
         let saved = Self::load(store)?;
         self.pins = saved.pins;
@@ -69,7 +87,7 @@ impl ProjectTabs {
 
     fn current(&self, store: &Store) -> Result<Self> {
         let mut saved = Self::load(store)?;
-        if self.transient {
+        if self.transient || self.restored {
             saved.open.clone_from(&self.open);
         }
         Ok(saved)

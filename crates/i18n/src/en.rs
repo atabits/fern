@@ -1088,6 +1088,7 @@ pub static EN: Strings = Strings {
     project_tabs_more: "{n} more",
     draft_exit_unavailable: "The original view is no longer available. You can copy your draft without creating a task.",
     window_menu: "Window",
+    bring_all_to_front: "Bring All to Front",
     new_window: "New Window",
     open_in_new_window: "Open in New Window",
     open_focused_window: "Open in Focused Window",

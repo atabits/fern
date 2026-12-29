@@ -99,12 +99,14 @@ pub enum PluginUiEffect {
         created_at_ms: i64,
     },
     Confirm {
+        origin: Option<u64>,
         request_id: u64,
         plugin_id: String,
         title: String,
         body: String,
     },
     Prompt {
+        origin: Option<u64>,
         request_id: u64,
         plugin_id: String,
         title: String,
@@ -112,18 +114,22 @@ pub enum PluginUiEffect {
         default_value: String,
     },
     OpenModal {
+        origin: Option<u64>,
         plugin_id: String,
         view_id: String,
         title: String,
         tree: UiNode,
     },
     CloseModal {
+        origin: Option<u64>,
         plugin_id: String,
     },
     OpenTask {
+        origin: Option<u64>,
         task_id: Id,
     },
     OpenSettings {
+        origin: Option<u64>,
         plugin_id: String,
     },
     OpenExternal {
@@ -145,7 +151,7 @@ pub type PromptSenders = Rc<RefCell<HashMap<u64, (String, oneshot::Sender<Prompt
 pub type ServiceCallerFn =
     Rc<dyn Fn(String, JsonValue, usize) -> oneshot::Receiver<Result<JsonValue>>>;
 pub type ServiceRegistrarFn = Rc<dyn Fn(String) -> Result<()>>;
-pub type ViewRefresherFn = Rc<dyn Fn(String)>;
+pub type ViewRefresherFn = Rc<dyn Fn(String, Option<u64>)>;
 pub type EffectEmitterFn = Arc<dyn Fn(PluginUiEffect) + Send + Sync>;
 
 #[derive(Default)]
@@ -271,6 +277,8 @@ pub struct PluginApiInit {
 
 /// Shared per-plugin (or per-script) host bridge accessed by QuickJS bindings on `PluginWorker`.
 pub struct PluginApiState {
+    window_lock: Arc<futures::lock::Mutex<()>>,
+    window: RefCell<std::rc::Weak<WindowInvocation>>,
     pub plugin_id: String,
     pub permissions: PermissionSet,
     pub store: Rc<Store>,
@@ -293,6 +301,7 @@ pub struct PluginApiState {
     pub next_handler_id: Cell<u32>,
     pub views: RefCell<HashMap<String, RegisteredView>>,
     pub modal_view: RefCell<Option<(String, RegisteredView)>>,
+    pub(crate) modal_origin: Cell<Option<u64>>,
     pub commands: RefCell<HashMap<String, Persistent<Function<'static>>>>,
     pub search_providers: RefCell<HashMap<String, Persistent<Function<'static>>>>,
     pub event_listeners: RefCell<EventListenerMap>,
@@ -312,9 +321,42 @@ pub struct PluginApiState {
     pub shutdown_flag: Arc<AtomicBool>,
 }
 
+/// QuickJS has one job queue per runtime. A promise continuation can run
+/// during another call's poll, so an origin stored only on that poll would
+/// misroute navigation. Different windows take turns *within this plugin*
+/// while callbacks from the same window (e.g. a modal button) can reenter.
+/// The final callback drops the guard, including on cancellation or reload.
+pub(crate) struct WindowInvocation {
+    id: Option<u64>,
+    _guard: futures::lock::OwnedMutexGuard<()>,
+}
+
 impl PluginApiState {
+    pub(crate) async fn enter_window(&self, id: Option<u64>) -> Rc<WindowInvocation> {
+        if let Some(invocation) = self.window.borrow().upgrade().filter(|current| current.id == id) {
+            return invocation;
+        }
+        let guard = Arc::clone(&self.window_lock).lock_owned().await;
+        let invocation = Rc::new(WindowInvocation { id, _guard: guard });
+        *self.window.borrow_mut() = Rc::downgrade(&invocation);
+        invocation
+    }
+
+    pub(crate) fn window_origin(&self) -> Option<u64> {
+        self.window.borrow().upgrade().and_then(|invocation| invocation.id)
+    }
+
+    pub(crate) fn owns_modal(&self) -> bool {
+        match (self.modal_origin.get(), self.window_origin()) {
+            (Some(owner), Some(caller)) => owner == caller,
+            _ => true,
+        }
+    }
+
     pub fn new(init: PluginApiInit) -> Self {
         Self {
+            window_lock: Arc::new(futures::lock::Mutex::new(())),
+            window: RefCell::default(),
             plugin_id: init.plugin_id,
             permissions: init.permissions,
             store: init.store,
@@ -337,6 +379,7 @@ impl PluginApiState {
             next_handler_id: Cell::new(1),
             views: RefCell::new(HashMap::new()),
             modal_view: RefCell::new(None),
+            modal_origin: Cell::new(None),
             commands: RefCell::new(HashMap::new()),
             search_providers: RefCell::new(HashMap::new()),
             event_listeners: RefCell::new(HashMap::new()),
@@ -480,6 +523,7 @@ impl PluginApiState {
         self.handlers.borrow_mut().clear();
         self.views.borrow_mut().clear();
         self.modal_view.borrow_mut().take();
+        self.modal_origin.set(None);
         self.commands.borrow_mut().clear();
         self.search_providers.borrow_mut().clear();
         self.event_listeners.borrow_mut().clear();

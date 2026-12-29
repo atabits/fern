@@ -1088,6 +1088,7 @@ pub const PL: Strings = Strings {
     project_tabs_more: "Jeszcze {n}",
     draft_exit_unavailable: "Pierwotny widok jest niedostępny. Możesz skopiować szkic bez tworzenia zadania.",
     window_menu: "Okno",
+    bring_all_to_front: "Przenieś wszystkie na wierzch",
     new_window: "Nowe okno",
     open_in_new_window: "Otwórz w nowym oknie",
     open_focused_window: "Otwórz w osobnym oknie skupienia",

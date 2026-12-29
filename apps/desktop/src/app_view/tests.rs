@@ -6,6 +6,7 @@ use crate::reminders::{Notice, Target};
 use desktop_common::plugin_bus::PluginNavAction;
 
 mod focused;
+mod session;
 mod transfer;
 mod windows;
 
@@ -725,7 +726,7 @@ fn plugin_bus_nav_actions_and_rail_reordering_work_with_plugins(cx: &mut gpui::T
     // PluginBus OpenPluginView and OpenTask drain and dispatch cleanly.
     cx.update(|_, cx| {
         PluginBus::update(cx, |bus| {
-            bus.pending_nav.push_back(PluginNavAction::OpenPluginView {
+            bus.push_nav(PluginNavAction::OpenPluginView {
                 plugin_id: "demo".into(),
                 view_id: "panel".into(),
             });
@@ -742,7 +743,7 @@ fn plugin_bus_nav_actions_and_rail_reordering_work_with_plugins(cx: &mut gpui::T
         );
         assert!(app.read(cx).plugin_views.contains_key(&("demo".into(), "panel".into())));
         PluginBus::update(cx, |bus| {
-            bus.pending_nav.push_back(PluginNavAction::OpenTask(task.id));
+            bus.push_nav(PluginNavAction::OpenTask(task.id));
         });
     });
     cx.run_until_parked();
@@ -803,7 +804,7 @@ fn open_plugin_view_validates_target_and_escape_dismisses_plugin_modal_first(
     // Unknown plugin view target must be ignored (not switched to).
     cx.update(|_, cx| {
         PluginBus::update(cx, |bus| {
-            bus.pending_nav.push_back(PluginNavAction::OpenPluginView {
+            bus.push_nav(PluginNavAction::OpenPluginView {
                 plugin_id: "nonexistent".into(),
                 view_id: "ghost".into(),
             });

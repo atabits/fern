@@ -1,4 +1,5 @@
 use desktop_common::plugin_bus::PluginBus;
+use desktop_common::window_requests::WindowMenu;
 use fern_core::RailItemId;
 use ui::popover;
 use ui::prelude::*;
@@ -9,6 +10,17 @@ use crate::sidebar::{self, Section};
 use crate::window_router::WindowRouter;
 
 use super::AppView;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindowItem {
+    Document(gpui::WindowId),
+    BringAll,
+}
+
+pub(super) struct WindowSwitcher {
+    selected: WindowItem,
+    scroll: gpui::ScrollHandle,
+}
 
 pub(super) fn reorder_visible_rail_items(
     original: &[RailItemId],
@@ -123,7 +135,46 @@ impl AppView {
 
     pub(super) fn set_account_menu(&mut self, open: bool, cx: &mut Context<Self>) {
         self.account_menu_open = open;
+        self.window_switcher = None;
         cx.notify();
+    }
+
+    pub(crate) fn window_menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let Some(switcher) = self.window_switcher.as_mut().filter(|_| self.account_menu_open) else {
+            return false;
+        };
+        let menu = cx.global::<WindowMenu>();
+        let count = menu.items.len() + usize::from(menu.bring_all);
+        if count == 0 {
+            return false;
+        }
+        // Track the highlighted window by id. Closing a neighbor must
+        // never change which document will receive an Enter keystroke.
+        let index = menu.items.iter().position(|item| switcher.selected == WindowItem::Document(item.id))
+            .or_else(|| (switcher.selected == WindowItem::BringAll && menu.bring_all).then_some(menu.items.len()));
+        let next = match key {
+            "left" | "escape" => {
+                self.set_account_menu(key == "left", cx);
+                return true;
+            }
+            "enter" => {
+                if index.is_some() {
+                    match switcher.selected {
+                        WindowItem::Document(id) => crate::window_menu::activate(id, cx),
+                        WindowItem::BringAll => crate::window_menu::bring_all(cx),
+                    }
+                }
+                self.set_account_menu(false, cx);
+                return true;
+            }
+            "up" => (index.unwrap_or(0) + count - 1) % count,
+            "down" => (index.unwrap_or(count - 1) + 1) % count,
+            _ => return false,
+        };
+        switcher.selected = menu.items.get(next).map_or(WindowItem::BringAll, |item| WindowItem::Document(item.id));
+        switcher.scroll.scroll_to_item(next);
+        cx.notify();
+        true
     }
 
     pub(super) fn render_rail_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -146,7 +197,58 @@ impl AppView {
         Some(task_ui::task_menu::place(at, menu))
     }
 
+    fn render_window_menu(&self, switcher: &WindowSwitcher, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let strings = i18n::t(cx);
+        let menu = cx.global::<WindowMenu>();
+        let items = v_flex().id("window-menu-list").w_full()
+        .children(menu.items.iter().enumerate().map(|(index, item)| {
+            let id = item.id;
+            div().flex_none().debug_selector(move || format!("window-choice-{index}")).child(
+                ListItem::new(("window-choice", id.as_u64()))
+                    .toggle_state(switcher.selected == WindowItem::Document(id))
+                    .child(div().min_w_0().flex_1().child(Label::new(item.label.clone()).truncate()))
+                    .when(menu.active == Some(id), |item| {
+                        item.end_slot(Icon::new(IconName::Check).size(IconSize::Small).color(Color::Accent))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_account_menu(false, cx);
+                        crate::window_menu::activate(id, cx);
+                    })),
+            )
+        }))
+        .when(menu.bring_all, |items| {
+            items.child(v_flex().flex_none()
+                .child(div().my_1().child(Divider::horizontal()))
+                .child(ListItem::new("bring-all")
+                    .toggle_state(switcher.selected == WindowItem::BringAll)
+                    .start_slot(Icon::new(IconName::Layers).color(Color::Icon))
+                    .child(Label::new(strings.bring_all_to_front).truncate())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_account_menu(false, cx);
+                        crate::window_menu::bring_all(cx);
+                    }))))
+        });
+        let height = (ui::PopoverAttachment::available_size(window).height - px(56.)).max(px(32.));
+        popover(cx)
+            .child(ListItem::new("windows-back")
+                .start_slot(Icon::new(IconName::ChevronLeft).color(Color::Icon))
+                .child(Label::new(strings.window_menu))
+                .on_click(cx.listener(|this, _, _, cx| this.set_account_menu(true, cx))))
+            .child(div().my_1().child(Divider::horizontal()))
+            .child(ui::v_scroll("window-menu-scroll", items).track_scroll(&switcher.scroll).max_h(height).compact())
+            .id("window-menu-popover")
+            .w(px(288.))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.set_account_menu(false, cx)))
+            .into_any_element()
+    }
+
     pub(super) fn render_account_menu(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let multiple = cx.global::<WindowMenu>().items.len() > 1;
+        if multiple && let Some(switcher) = &self.window_switcher {
+            return self.render_window_menu(switcher, window, cx);
+        }
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
         let colors = theme.colors();
@@ -239,6 +341,23 @@ impl AppView {
                         WindowRouter::request(None, cx);
                     })),
             )
+            .when(multiple, |menu| {
+                menu.child(div().debug_selector(|| "account-windows".to_owned()).child(
+                    ListItem::new("account-windows")
+                        .start_slot(Icon::new(IconName::Layers).color(Color::Icon))
+                        .child(Label::new(strings.window_menu))
+                        .end_slot(Icon::new(IconName::ChevronRight).size(IconSize::Small).color(Color::Muted))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let id = this.window_handle.window_id();
+                            let scroll = gpui::ScrollHandle::new();
+                            if let Some(index) = cx.global::<WindowMenu>().items.iter().position(|item| item.id == id) {
+                                scroll.scroll_to_item(index);
+                            }
+                            this.window_switcher = Some(WindowSwitcher { selected: WindowItem::Document(id), scroll });
+                            cx.notify();
+                        })),
+                ))
+            })
             .child(
                 ListItem::new("account-settings")
                     .start_slot(Icon::new(IconName::Settings).color(Color::Icon))

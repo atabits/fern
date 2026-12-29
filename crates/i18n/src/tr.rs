@@ -1088,6 +1088,7 @@ pub const TR: Strings = Strings {
     project_tabs_more: "{n} daha",
     draft_exit_unavailable: "İlk görünüm kullanılamıyor. Görev oluşturmadan taslağı kopyalayabilirsiniz.",
     window_menu: "Pencere",
+    bring_all_to_front: "Tümünü Öne Getir",
     new_window: "Yeni pencere",
     open_in_new_window: "Yeni pencerede aç",
     open_focused_window: "Odak penceresinde aç",

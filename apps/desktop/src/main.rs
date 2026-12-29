@@ -34,6 +34,7 @@ mod profile;
 mod quick_add_window;
 mod reminders;
 mod runtime;
+mod session_restore;
 mod settings_window;
 mod shutdown;
 mod sidebar;
@@ -43,6 +44,7 @@ mod sync_loop;
 mod title_bar;
 mod tray;
 mod updater;
+mod window_menu;
 mod window_registry;
 mod window_router;
 mod zoom_platform;
@@ -189,6 +191,7 @@ fn main() -> Result<()> {
     };
 
     let (store, first_start, db_path, db_health) = open_store(&dir).inspect_err(profile::report_open_error)?;
+    let session = session_restore::load(&dir, first_start || !db_health.healthy, &store);
     let store = Rc::new(store);
     let safe_mode_setting = store
         .setting("plugins_safe_mode")?
@@ -205,6 +208,10 @@ fn main() -> Result<()> {
     }
 
     let zoom = desktop_common::zoom::UiZoom::load(&store);
+    // Linux connects during Application::run. Until then the platform
+    // reports a headless compositor, even in a graphical session.
+    #[cfg(target_os = "linux")]
+    let monitors = desktop_common::window_state::Monitors::query(gpui::guess_compositor());
     let platform = zoom_platform::wrap(gpui_platform::current_platform(false), zoom.clone());
     let text_system = platform.text_system();
     let app = gpui::Application::with_platform(platform).with_assets(Assets);
@@ -217,6 +224,8 @@ fn main() -> Result<()> {
     });
     app.run(move |cx: &mut App| {
         desktop_common::RuntimeConfig::init(cx);
+        #[cfg(target_os = "linux")]
+        desktop_common::window_state::Monitors::install(monitors, cx);
         zoom.install(store.clone(), cx);
         cx.on_app_quit(|cx| {
             crate::shutdown::AppShutdown::run_once(cx);
@@ -258,7 +267,7 @@ fn main() -> Result<()> {
 
         // Prepare the channel before the icon so early tray clicks are queued.
         let tray_rx = tray::prepare_channel();
-        let initial_window = match WindowRouter::launch(first_start, initial_link, cx) {
+        let initial_window = match WindowRouter::launch(first_start, initial_link, &session, cx) {
             Ok(window) => window,
             Err(err) => {
                 desktop_common::logging::log_error("window", format!("failed to open workspace: {err:#}"));
@@ -266,7 +275,14 @@ fn main() -> Result<()> {
                 return;
             }
         };
-        if !cx.global::<desktop_common::diagnostics::DbHealth>().healthy {
+        if let Err(err) = initial_window.update(cx, |_, window, cx| tray::init(window, &store, cx)) {
+            desktop_common::logging::log_error("tray", format!("could not initialize tray: {err:#}"));
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        tray::update_minimize_target(cx);
+        if cx.global::<desktop_common::diagnostics::DbHealth>().healthy {
+            session_restore::SessionRestore::start(&dir, cx);
+        } else {
             initial_window.update(cx, |_, window, cx| profile::show_warning(window, cx))
                 .unwrap_or_else(|err| desktop_common::logging::log_error("db", format!("cannot display database warning: {err:#}")));
         }

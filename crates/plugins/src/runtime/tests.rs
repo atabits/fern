@@ -2101,3 +2101,97 @@ fn js_create_with_parent_and_batch_checklists() -> Result<()> {
     mgr.shutdown();
     Ok(())
 }
+
+#[test]
+fn window_navigation_survives_a_suspended_command_and_another_window_call() -> Result<()> {
+    let env = TestEnv::new()?;
+    let plugin = "com.test.window";
+    env.write_plugin(
+        plugin,
+        r#"{
+            "api_version": 1, "id": "com.test.window", "name": "Window", "version": "1.0.0",
+            "entry": "index.js", "activation_events": ["onCommand:*"],
+            "contributions": { "commands": [
+                {"id":"wait","title":"Wait"}, {"id":"open","title":"Open"},
+                {"id":"show","title":"Show"}, {"id":"close","title":"Close"}
+            ]}
+        }"#,
+        &[("index.js", r#"
+            import { commands, ui } from "fern";
+            import { button } from "fern:ui";
+            export function activate() {
+                commands.register("show", id => {
+                    ui.openModal("Confirm", button({ label: "Open", onClick: () => ui.openTask(id) }));
+                    return true;
+                });
+                commands.register("close", () => { ui.closeModal(); return true; });
+                commands.register("wait", async id => {
+                    if (await ui.confirm("Open", "Continue?")) ui.openTask(id);
+                    return true;
+                });
+                commands.register("open", async id => {
+                    await Promise.resolve();
+                    ui.openTask(id);
+                    return true;
+                });
+            }
+        "#)],
+    )?;
+    let first = env.store.add_task("First")?.id;
+    let second = env.store.add_task("Second")?.id;
+    let (mgr, rx) = PluginManager::spawn(env.engine_config())?;
+    mgr.approve_permissions(plugin)?;
+    let a = mgr.clone().in_window(Some(101));
+    let waiting = std::thread::spawn(move || a.run_command(plugin, "wait", Some(first.to_string())));
+    let request_id = loop {
+        if let HostUpdate::UiEffect(PluginUiEffect::Confirm { origin, request_id, .. }) =
+            rx.recv_timeout(Duration::from_secs(3))?
+        {
+            assert_eq!(origin, Some(101));
+            break request_id;
+        }
+    };
+    let b = mgr.clone().in_window(Some(202));
+    let other = std::thread::spawn(move || b.run_command(plugin, "open", Some(second.to_string())));
+    mgr.resolve_prompt(request_id, PromptReplyValue::Confirm(true))?;
+    waiting.join().unwrap()?;
+    other.join().unwrap()?;
+    // Subsequent headless calls must not inherit a previously active window.
+    mgr.run_command(plugin, "open", Some(second.to_string()))?;
+    let mut seen = Vec::new();
+    while seen.len() < 3 {
+        if let HostUpdate::UiEffect(PluginUiEffect::OpenTask { origin, task_id }) =
+            rx.recv_timeout(Duration::from_secs(3))?
+        {
+            seen.push((origin, task_id));
+        }
+    }
+    assert_eq!(seen, [(Some(101), first), (Some(202), second), (None, second)]);
+
+    let a = mgr.clone().in_window(Some(101));
+    let b = mgr.in_window(Some(202));
+    a.run_command(plugin, "show", Some(first.to_string()))?;
+    let handler = loop {
+        if let HostUpdate::UiEffect(PluginUiEffect::OpenModal { origin, tree, .. }) =
+            rx.recv_timeout(Duration::from_secs(3))?
+        {
+            assert_eq!(origin, Some(101));
+            let UiNode::Button { on_click: Some(handler), .. } = tree else { bail!("missing modal action") };
+            break handler;
+        }
+    };
+    b.run_command(plugin, "close", None)?;
+    b.dispatch_ui_event(plugin, UiEvent::click("__modal__", handler))?;
+    a.dispatch_ui_event(plugin, UiEvent::click("__modal__", handler))?;
+    loop {
+        match rx.recv_timeout(Duration::from_secs(3))? {
+            HostUpdate::UiEffect(PluginUiEffect::CloseModal { .. }) => bail!("peer dismissed the modal"),
+            HostUpdate::UiEffect(PluginUiEffect::OpenTask { origin, task_id }) => {
+                assert_eq!((origin, task_id), (Some(101), first));
+                break;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}

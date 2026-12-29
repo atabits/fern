@@ -1088,6 +1088,7 @@ pub const KO: Strings = Strings {
     project_tabs_more: "{n}개 더",
     draft_exit_unavailable: "기존 보기를 사용할 수 없습니다. 작업을 만들지 않고 초안을 복사할 수 있습니다.",
     window_menu: "윈도우",
+    bring_all_to_front: "모두 앞으로 가져오기",
     new_window: "새 윈도우",
     open_in_new_window: "새 윈도우에서 열기",
     open_focused_window: "집중 창에서 열기",

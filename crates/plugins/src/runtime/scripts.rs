@@ -253,7 +253,7 @@ pub(super) async fn run_user_script(
         next_prompt_id: Rc::clone(&env.next_prompt_id),
         service_registrar: Rc::new(|_| Ok(())),
         service_caller,
-        view_refresher: Rc::new(|_| {}),
+        view_refresher: Rc::new(|_, _| {}),
         effect_emitter,
         shutdown_flag: Arc::clone(&env.shutdown_flag),
     }));

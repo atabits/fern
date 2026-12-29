@@ -1088,6 +1088,7 @@ pub const DE: Strings = Strings {
     project_tabs_more: "{n} weitere",
     draft_exit_unavailable: "Die ursprüngliche Ansicht ist nicht verfügbar. Du kannst den Entwurf kopieren, ohne eine Aufgabe zu erstellen.",
     window_menu: "Fenster",
+    bring_all_to_front: "Alle nach vorne bringen",
     new_window: "Neues Fenster",
     open_in_new_window: "In neuem Fenster öffnen",
     open_focused_window: "In Fokusfenster öffnen",

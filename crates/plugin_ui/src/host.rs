@@ -177,12 +177,12 @@ impl Future for WaitForWake {
 }
 
 pub(super) enum PluginViewOp {
-    Mount { view_id: String, generation: u64 },
+    Mount { view_id: String, generation: u64, origin: Option<gpui::WindowId> },
     Render { view_id: String, generation: u64 },
     Unmount { view_id: String },
     Reload,
-    ReloadAndMount { view_id: String, generation: u64 },
-    ResetAndMount { view_id: String, generation: u64 },
+    ReloadAndMount { view_id: String, generation: u64, origin: Option<gpui::WindowId> },
+    ResetAndMount { view_id: String, generation: u64, origin: Option<gpui::WindowId> },
 }
 
 #[derive(Default)]
@@ -197,6 +197,12 @@ pub(super) struct PluginOpState {
 }
 
 impl PluginOpState {
+    pub(super) fn accepts_render(&self, plugin_id: &str, view_id: &str) -> bool {
+        // A zero count marks the last renderer's release, so late worker
+        // refreshes cannot resurrect the tree. Standalone views have no count.
+        view_map_get(&self.view_users, plugin_id, view_id) != Some(&0)
+    }
+
     pub(super) fn next_view_gen(&mut self, plugin_id: &str, view_id: &str) -> u64 {
         let views = self.view_generations.entry(plugin_id.to_owned()).or_default();
         if let Some(entry) = views.get_mut(view_id) {
@@ -209,6 +215,9 @@ impl PluginOpState {
     }
 
     pub(super) fn set_mounting(&mut self, plugin_id: &str, view_id: &str) {
+        if !self.accepts_render(plugin_id, view_id) {
+            view_map_remove(&mut self.view_users, plugin_id, view_id);
+        }
         self.mounting_views
             .entry(plugin_id.to_owned())
             .or_default()
@@ -638,12 +647,11 @@ impl PluginHost {
         let Some(count) = ops.view_users.get_mut(plugin).and_then(|views| views.get_mut(view)) else {
             return false;
         };
-        *count -= 1;
-        if *count != 0 {
+        if *count == 0 {
             return false;
         }
-        view_map_remove(&mut ops.view_users, plugin, view);
-        true
+        *count -= 1;
+        *count == 0
     }
 
     pub fn manager(&self) -> Option<&PluginManager> {
@@ -797,15 +805,18 @@ impl PluginHost {
 
     /// Requests that [`crate::PluginSettingsView`] open directly to `plugin_id`'s settings form.
     pub fn request_open_settings_for(plugin_id: impl Into<String>, cx: &mut App) {
-        let plugin_id = plugin_id.into();
+        Self::select_plugin_settings(plugin_id.into(), cx);
+        PluginBus::update(cx, |bus| {
+            bus.push_nav(PluginNavAction::OpenSettingsPlugins);
+        });
+    }
+
+    pub fn select_plugin_settings(plugin_id: String, cx: &mut App) {
         if cx.has_global::<Self>() {
             cx.update_global::<Self, _>(|host, _| {
                 host.requested_settings_open = Some(plugin_id);
             });
         }
-        PluginBus::update(cx, |bus| {
-            bus.push_nav(PluginNavAction::OpenSettingsPlugins);
-        });
     }
 
     pub fn take_requested_settings_open(cx: &mut App) -> Option<String> {

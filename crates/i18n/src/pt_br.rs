@@ -1088,6 +1088,7 @@ pub const PT_BR: Strings = Strings {
     project_tabs_more: "Mais {n}",
     draft_exit_unavailable: "A visualização original não está disponível. Você pode copiar o rascunho sem criar uma tarefa.",
     window_menu: "Janela",
+    bring_all_to_front: "Trazer Tudo para a Frente",
     new_window: "Nova janela",
     open_in_new_window: "Abrir em nova janela",
     open_focused_window: "Abrir em janela de foco",

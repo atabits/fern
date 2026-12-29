@@ -10,6 +10,7 @@ mod menu;
 mod navigation;
 mod order;
 mod session;
+pub use session::WindowTabs;
 mod strip;
 mod transfer;
 pub use transfer::{MoveTab, TabTransfer};

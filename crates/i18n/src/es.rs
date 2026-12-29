@@ -1088,6 +1088,7 @@ pub const ES: Strings = Strings {
     project_tabs_more: "{n} más",
     draft_exit_unavailable: "La vista original ya no está disponible. Puedes copiar el borrador sin crear una tarea.",
     window_menu: "Ventana",
+    bring_all_to_front: "Traer todo al frente",
     new_window: "Nueva ventana",
     open_in_new_window: "Abrir en una ventana nueva",
     open_focused_window: "Abrir en ventana de enfoque",

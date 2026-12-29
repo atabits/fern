@@ -1084,6 +1084,7 @@ pub static ZH_CN: Strings = Strings {
     project_tabs_more: "另有 {n} 个",
     draft_exit_unavailable: "原视图不可用。你可以复制草稿，无需创建任务。",
     window_menu: "窗口",
+    bring_all_to_front: "全部移到前面",
     new_window: "新建窗口",
     open_in_new_window: "在新窗口中打开",
     open_focused_window: "在专注窗口中打开",

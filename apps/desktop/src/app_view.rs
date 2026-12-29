@@ -35,6 +35,7 @@ use crate::matrix_view::{self, MatrixView};
 use crate::release_notes::{self, ReleaseNotes};
 use crate::reminders::ReminderController;
 use crate::runtime::AppRuntime;
+use crate::session_restore::{Document, SessionRestore};
 use crate::search_modal::{SearchEvent, SearchModal};
 use crate::settings_window;
 use crate::sidebar::{self, Section};
@@ -104,6 +105,9 @@ pub struct AppView {
     pub(crate) focus: gpui::Entity<FocusView>,
     plugin_views: HashMap<(String, String), gpui::Entity<PluginView>>,
     window_handle: gpui::WindowHandle<Self>,
+    document_title: SharedString,
+    named_window: bool,
+    pub(crate) session_bounds: desktop_common::window_state::DocumentBounds,
     focused: Option<focused::FocusedChrome>,
     window_drag: desktop_common::window_chrome::WindowDragState,
     title_bar: gpui::Entity<TitleBar>,
@@ -111,6 +115,7 @@ pub struct AppView {
     search_return_focus: Option<gpui::FocusHandle>,
     draft_exit: Option<draft_exit::DraftExit>,
     pub(crate) account_menu_open: bool,
+    window_switcher: Option<chrome::WindowSwitcher>,
     notices_open: bool,
     pub(crate) reminders: gpui::Entity<ReminderController>,
     pub(crate) timer: gpui::Entity<FocusController>,
@@ -143,15 +148,18 @@ impl AppView {
     pub fn new(store: Rc<Store>, first_start: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initial_prefs = store.preferences().unwrap_or_default();
         AppRuntime::install(store, initial_prefs, cx);
-        Self::document(first_start, None, window, cx)
+        Self::document(first_start, None, None, window, cx)
     }
 
     pub(crate) fn document(
         first_start: bool,
         target: Option<FocusedTarget>,
+        restored: Option<&Document>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        #[cfg(target_os = "linux")]
+        crate::zoom_platform::configure_wayland_frame(window, cx);
         let runtime = cx.global::<AppRuntime>();
         let store = runtime.store.clone();
         let store_features = runtime.preferences.features;
@@ -160,7 +168,7 @@ impl AppView {
         let reminders = runtime.reminders.clone();
         let sync = runtime.sync.clone();
         let window_handle = gpui::WindowHandle::<Self>::new(window.window_handle().window_id());
-        let restore_session = target.is_none() && WindowRegistry::mru(cx).is_none();
+        let saves_fallback = target.is_none() && WindowRegistry::mru(cx).is_none();
         if let Some(target) = target {
             WindowRegistry::register_entity(target, window_handle, cx);
         } else {
@@ -172,6 +180,7 @@ impl AppView {
         });
         desktop_common::motion::refresh(cx);
         cx.observe_window_activation(window, |this, window, cx| {
+            cx.defer(crate::window_menu::refresh);
             if window.is_window_active() {
                 WindowRegistry::activated(this.window_handle, cx);
                 desktop_common::motion::refresh(cx);
@@ -188,6 +197,14 @@ impl AppView {
         cx.observe(&reminders, |_, _, cx| cx.notify()).detach();
         cx.observe(&sync, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<WindowRegistry>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<desktop_common::window_requests::WindowMenu>(|this, cx| {
+            if this.account_menu_open {
+                if !WindowRegistry::multiple(cx) {
+                    this.window_switcher = None;
+                }
+                cx.notify();
+            }
+        }).detach();
         cx.observe_global_in::<AppRuntime>(window, |this, window, cx| {
             this.apply_settings_changes(window, cx);
         }).detach();
@@ -198,15 +215,22 @@ impl AppView {
         };
         let todo = cx.new(|cx| match target {
             Some(target) => TodoView::for_focused_window(store.clone(), target, window, cx),
-            None => TodoView::for_workspace(store.clone(), window, restore_session, cx),
+            None => match restored {
+                Some(Document::Workspace { tabs, .. }) =>
+                    TodoView::restored_workspace(store.clone(), window, saves_fallback, tabs, cx),
+                _ => TodoView::for_workspace(store.clone(), window, saves_fallback, cx),
+            },
         });
-        if target.is_some() {
-            cx.observe(&todo, |this, _, cx| {
-                if this.focused.is_some() {
-                    cx.notify();
-                }
-            }).detach();
-        }
+        cx.observe_in(&todo, window, |this, _, window, cx| {
+            if this.focused.is_none() {
+                SessionRestore::schedule(cx);
+            } else {
+                cx.notify();
+            }
+            if this.section == Section::Tasks {
+                this.sync_window_title(window, cx);
+            }
+        }).detach();
         cx.subscribe(&todo, |_, _, crate::todo_view::OpenInNewWindow(view), cx| {
             WindowRouter::request(Some(view.clone()), cx);
         }).detach();
@@ -330,7 +354,11 @@ impl AppView {
             cx.notify();
         })
         .detach();
-        let always_on_top = target.is_none() && crate::tray::TrayPrefs::current(&store, cx).always_on_top;
+        let focused = target.map(|_| focused::FocusedChrome::new(window));
+        let always_on_top = match &focused {
+            Some(chrome) => chrome.supports_topmost && matches!(restored, Some(Document::Focused { always_on_top: true, .. })),
+            None => crate::tray::TrayPrefs::current(&store, cx).always_on_top,
+        };
         // Development builds can share the user database and must leave its update notice intact.
         let update_notice = if target.is_some() || cfg!(all(debug_assertions, not(test))) {
             None
@@ -364,8 +392,6 @@ impl AppView {
         })
         .detach();
         cx.observe_global::<desktop_common::celebration::Celebration>(|_, cx| cx.notify()).detach();
-        // Mutated only by the debug-build dev state below.
-        #[cfg_attr(not(debug_assertions), allow(unused_mut))]
         let mut this = Self {
             title_bar,
             store,
@@ -382,12 +408,16 @@ impl AppView {
             focus,
             plugin_views: HashMap::new(),
             window_handle,
-            focused: target.map(|_| focused::FocusedChrome::new(window)),
+            document_title: SharedString::default(),
+            named_window: false,
+            session_bounds: desktop_common::window_state::DocumentBounds::capture(window, cx),
+            focused,
             window_drag: Default::default(),
             search: None,
             search_return_focus: None,
             draft_exit: None,
             account_menu_open: false,
+            window_switcher: None,
             notices_open: false,
             reminders,
             timer,
@@ -408,6 +438,7 @@ impl AppView {
             minimized_count: 0,
         };
         cx.observe_window_bounds(window, |this, window, cx| {
+            SessionRestore::schedule(cx);
             this.schedule_save_window_state(window, cx);
             this.title_bar.update(cx, |_, cx| cx.notify());
         })
@@ -424,6 +455,21 @@ impl AppView {
         if target.is_none() {
             crate::dev_state::apply(&mut this, window, cx);
         }
+        if let Some(Document::Workspace { section, life_clock_rail_hidden, statistics, .. }) = restored {
+            let enabled = match section {
+                Section::Plugin { plugin_id, view_id } => plugins::is_plugin_view_available(plugin_id, view_id, cx),
+                _ => section.enabled(this.features),
+            };
+            if enabled && *section != Section::Tasks {
+                this.select(section.clone(), window, cx);
+            }
+            if this.section == Section::LifeClock && *life_clock_rail_hidden {
+                this.set_life_clock_rail_hidden(true, cx);
+            }
+            if *statistics {
+                this.open_statistics(window, cx);
+            }
+        }
         this.sync_active_section(cx);
         if target.is_some() && this.section != Section::Tasks
             && let Some(widget) = this.builtin_section(&this.section)
@@ -432,6 +478,19 @@ impl AppView {
         }
         this.sync_title_bar_appearance(cx);
         this
+    }
+
+    pub(crate) fn session_document(&self, cx: &App) -> Document {
+        if let Some(target) = WindowRegistry::target(self.window_handle.window_id(), cx) {
+            Document::Focused { target, always_on_top: self.always_on_top }
+        } else {
+            Document::Workspace {
+                section: self.section.clone(),
+                tabs: self.todo.read(cx).window_tabs(),
+                life_clock_rail_hidden: self.life_clock_rail_hidden,
+                statistics: self.statistics_open,
+            }
+        }
     }
 
     fn schedule_save_window_state(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -510,6 +569,7 @@ impl AppView {
     }
 
     fn sync_active_section(&mut self, cx: &mut Context<Self>) {
+        SessionRestore::schedule(cx);
         let stats = self.statistics_open;
         let current = if matches!(self.section, Section::Search) {
             Section::Tasks
@@ -536,6 +596,7 @@ impl AppView {
     }
 
     pub(crate) fn set_life_clock_rail_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        SessionRestore::schedule(cx);
         self.life_clock_rail_hidden = hidden;
         self.life_clock
             .update(cx, |view, cx| view.set_sidebar_hidden(hidden, cx));
@@ -555,6 +616,10 @@ impl AppView {
         }
         if section != Section::Calendar && !self.prepare_to_leave_calendar(window, cx) {
             return false;
+        }
+        if self.statistics_open {
+            self.statistics_open = false;
+            self.focus.update(cx, |focus, cx| focus.close_stats(cx));
         }
         if self.focused.is_some() && self.section != section {
             self.expand_to_workspace(window, cx);
@@ -614,11 +679,13 @@ impl AppView {
             self.search_return_focus = window.focused(cx);
         }
         let selection = self.selected_window_target(window, cx);
-        let search = cx.new(|cx| SearchModal::new(self.store.clone(), cx).with_window_commands(selection, self.features, cx));
+        let search = cx.new(|cx| SearchModal::new(self.store.clone(), cx).with_window_commands(selection, self.features, window, cx));
         cx.subscribe_in(&search, window, |this, _, event, window, cx| {
             this.close_search(window, cx);
             match event {
                 SearchEvent::NewWindow => WindowRouter::request(None, cx),
+                SearchEvent::ActivateWindow(id) => crate::window_menu::activate(*id, cx),
+                SearchEvent::BringAllToFront => crate::window_menu::bring_all(cx),
                 SearchEvent::OpenFocused(target) => target.open(cx),
                 SearchEvent::OpenTask(id) => {
                     this.open_task(*id, window, cx);
@@ -681,6 +748,7 @@ impl AppView {
                         plugin_id.clone(),
                         command_id.clone(),
                         arg.clone(),
+                        window,
                         cx,
                     );
                 }
@@ -900,7 +968,7 @@ impl AppView {
                         .collect();
                     Some(serde_json::Value::Object(map).to_string())
                 };
-                PluginHost::run_command_async(plugin_id, command, arg, cx);
+                PluginHost::run_command_async(plugin_id, command, arg, window, cx);
             }
         }
     }
@@ -1008,6 +1076,7 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::touch::begin_frame(window);
+        self.sync_window_title(window, cx);
         let theme = cx.theme().clone();
         if !cx.has_active_drag() && self.dragging_rail.take().is_some()
             && let Some(origin) = self.rail_drag_origin.take()

@@ -323,6 +323,7 @@ pub struct PluginView {
     seen_plugin_revision: u64,
     mounted: Cell<bool>,
     embedded: bool,
+    origin: Option<gpui::WindowId>,
     _host_sub: Subscription,
 }
 
@@ -340,7 +341,16 @@ impl PluginView {
         view_id: impl Into<String>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::create(plugin_id, view_id, false, cx)
+        Self::create(plugin_id, view_id, false, None, cx)
+    }
+
+    pub fn new_in_window(
+        plugin_id: impl Into<String>,
+        view_id: impl Into<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::create(plugin_id, view_id, false, Some(window.window_handle().window_id()), cx)
     }
 
     /// Creates a [`PluginView`] intended for embedding inside another container (e.g. Settings → Plugins)
@@ -350,7 +360,7 @@ impl PluginView {
         view_id: impl Into<String>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::create(plugin_id, view_id, true, cx)
+        Self::create(plugin_id, view_id, true, None, cx)
     }
 
     fn should_mount_target(plugin_id: &str, view_id: &str, cx: &App) -> bool {
@@ -381,6 +391,7 @@ impl PluginView {
         plugin_id: impl Into<String>,
         view_id: impl Into<String>,
         embedded: bool,
+        origin: Option<gpui::WindowId>,
         cx: &mut Context<Self>,
     ) -> Self {
         let plugin_id = plugin_id.into();
@@ -406,6 +417,7 @@ impl PluginView {
             seen_plugin_revision,
             mounted: Cell::new(false),
             embedded,
+            origin,
             _host_sub: host_sub,
         };
         view.mount(cx);
@@ -453,7 +465,7 @@ impl PluginView {
 
     fn mount(&self, cx: &mut App) {
         if Self::should_mount_target(&self.plugin_id, &self.view_id, cx) && self.retain(cx) {
-            PluginHost::mount_view_async(self.plugin_id.clone(), self.view_id.clone(), cx);
+            PluginHost::request_view_async(self.plugin_id.clone(), self.view_id.clone(), true, self.origin, cx);
         }
     }
 
@@ -488,7 +500,7 @@ impl PluginView {
             if can_mount {
                 self.retain(cx);
                 if !already_current {
-                    PluginHost::mount_view_async(self.plugin_id.clone(), self.view_id.clone(), cx);
+                    PluginHost::request_view_async(self.plugin_id.clone(), self.view_id.clone(), true, self.origin, cx);
                 }
             }
         }
@@ -517,9 +529,10 @@ impl PluginView {
                         .variant(ButtonVariant::Primary)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.retain(cx);
-                            PluginHost::reset_and_mount_view_async(
+                            PluginHost::reset_and_mount_in(
                                 reset_pid.clone(),
                                 reset_vid.clone(),
+                                this.origin,
                                 cx,
                             );
                         })),
@@ -535,9 +548,10 @@ impl PluginView {
                     .icon(IconName::RefreshCw)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.retain(cx);
-                        PluginHost::reload_and_mount_view_async(
+                        PluginHost::reload_and_mount_in(
                             reload_pid.clone(),
                             reload_vid.clone(),
+                            this.origin,
                             cx,
                         );
                     })),
@@ -546,8 +560,12 @@ impl PluginView {
                 Button::new("plugin-fallback-logs", strings.plugins_open_logs)
                     .variant(ButtonVariant::Secondary)
                     .icon(IconName::FileText)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        PluginHost::request_open_logs_for(logs_pid.clone(), cx);
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // Workspace and Settings already handle the local
+                        // event. Standalone views use the host fallback.
+                        if this.origin.is_none() && !this.embedded {
+                            PluginHost::request_open_logs_for(logs_pid.clone(), cx);
+                        }
                         cx.emit(PluginViewEvent::OpenLogs {
                             plugin_id: logs_pid.clone(),
                         });
@@ -637,8 +655,9 @@ impl Render for PluginView {
         };
 
         let plugin_id = self.plugin_id.clone();
+        let origin = window.window_handle().window_id();
         let event_sink: UiEventSink = Rc::new(move |ev, cx| {
-            PluginHost::dispatch_ui_event_async(plugin_id.clone(), ev, cx);
+            PluginHost::dispatch_ui_event_in(plugin_id.clone(), ev, Some(origin), cx);
         });
         let weak = cx.weak_entity();
         let notify_sink: UiNotifySink = Rc::new(move |cx| {

@@ -127,6 +127,11 @@ pub(super) fn apply_host_update(update: HostUpdate, cx: &mut App) {
             }
         }
         HostUpdate::ViewRendered(payload) => {
+            if PluginHost::global(cx).is_some_and(|host| {
+                !host.op_state.borrow().accepts_render(&payload.plugin_id, &payload.view_id)
+            }) {
+                return;
+            }
             PluginHost::set_view_tree(
                 payload.plugin_id.clone(),
                 payload.view_id.clone(),
@@ -139,6 +144,9 @@ pub(super) fn apply_host_update(update: HostUpdate, cx: &mut App) {
             view_id,
             error,
         } => {
+            if PluginHost::global(cx).is_some_and(|host| !host.op_state.borrow().accepts_render(&plugin_id, &view_id)) {
+                return;
+            }
             PluginHost::set_view_error(plugin_id, view_id, error, cx);
         }
         HostUpdate::UiEffect(effect) => apply_ui_effect(effect, cx),
@@ -300,7 +308,7 @@ pub(super) fn dismiss_active_modal_on_shutdown(cx: &mut App) {
     if !has_modal {
         return;
     }
-    let prev = PluginBus::update(cx, |bus| bus.active_modal.take());
+    let prev = PluginBus::update(cx, PluginBus::take_modal);
     PluginHost::bump_modal_generation(cx);
     if let Some(modal) = prev {
         match modal.kind {
@@ -334,6 +342,30 @@ pub(super) fn push_toast_capped(
     toast_id
 }
 
+fn present_modal(origin: Option<u64>, modal: PluginModalSpec, cx: &mut App) {
+    let origin = origin.map(gpui::WindowId::from);
+    if let Some(id) = origin
+        && !cx.windows().iter().any(|window| window.window_id() == id)
+    {
+        // The window can close between the worker emitting a prompt and
+        // the foreground draining it. Never leave a JS promise suspended.
+        resolve_displaced_modal(modal, None, cx);
+        return;
+    }
+    let is_view = matches!(modal.kind, PluginModalKind::View { .. });
+    let plugin_id = modal.plugin_id.clone();
+    let view_id = modal.view_id.clone();
+    let previous = PluginBus::update(cx, |bus| {
+        let previous = bus.take_modal();
+        bus.open_modal_for(origin, modal);
+        previous
+    });
+    PluginHost::bump_modal_generation(cx);
+    if let Some(previous) = previous {
+        resolve_displaced_modal(previous, Some((&plugin_id, &view_id, is_view)), cx);
+    }
+}
+
 pub(crate) fn apply_ui_effect(effect: PluginUiEffect, cx: &mut App) {
     match effect {
         PluginUiEffect::Toast {
@@ -350,87 +382,40 @@ pub(crate) fn apply_ui_effect(effect: PluginUiEffect, cx: &mut App) {
             };
             push_toast_capped(plugin_id, message, bus_level, created_at_ms, cx);
         }
-        PluginUiEffect::Confirm {
-            request_id,
-            plugin_id,
-            title,
-            body,
-        } => {
-            let pid_ref = plugin_id.clone();
-            let prev = PluginBus::update(cx, |bus| {
-                let old = bus.active_modal.take();
-                bus.open_modal(PluginModalSpec {
-                    plugin_id,
-                    view_id: "__confirm__".to_owned(),
-                    title,
-                    kind: PluginModalKind::Confirm { body, request_id },
-                });
-                old
-            });
-            PluginHost::bump_modal_generation(cx);
-            if let Some(old) = prev {
-                resolve_displaced_modal(old, Some((&pid_ref, "__confirm__", false)), cx);
-            }
+        PluginUiEffect::Confirm { origin, request_id, plugin_id, title, body } => {
+            present_modal(origin, PluginModalSpec {
+                plugin_id,
+                view_id: "__confirm__".to_owned(),
+                title,
+                kind: PluginModalKind::Confirm { body, request_id },
+            }, cx);
         }
-        PluginUiEffect::Prompt {
-            request_id,
-            plugin_id,
-            title,
-            placeholder,
-            default_value,
-        } => {
-            let pid_ref = plugin_id.clone();
-            let prev = PluginBus::update(cx, |bus| {
-                let old = bus.active_modal.take();
-                bus.open_modal(PluginModalSpec {
-                    plugin_id,
-                    view_id: "__prompt__".to_owned(),
-                    title,
-                    kind: PluginModalKind::Prompt {
-                        placeholder,
-                        default_value,
-                        request_id,
-                    },
-                });
-                old
-            });
-            PluginHost::bump_modal_generation(cx);
-            if let Some(old) = prev {
-                resolve_displaced_modal(old, Some((&pid_ref, "__prompt__", false)), cx);
-            }
+        PluginUiEffect::Prompt { origin, request_id, plugin_id, title, placeholder, default_value } => {
+            present_modal(origin, PluginModalSpec {
+                plugin_id,
+                view_id: "__prompt__".to_owned(),
+                title,
+                kind: PluginModalKind::Prompt { placeholder, default_value, request_id },
+            }, cx);
         }
-        PluginUiEffect::OpenModal {
-            plugin_id,
-            view_id,
-            title,
-            tree,
-        } => {
+        PluginUiEffect::OpenModal { origin, plugin_id, view_id, title, tree } => {
             if let Ok(tree_json) = serde_json::to_value(&tree) {
                 PluginHost::clear_view_error(&plugin_id, &view_id, cx);
-                let pid_ref = plugin_id.clone();
-                let vid_ref = view_id.clone();
-                let prev = PluginBus::update(cx, |bus| {
-                    let old = bus.active_modal.take();
-                    bus.open_modal(PluginModalSpec {
-                        plugin_id,
-                        view_id,
-                        title,
-                        kind: PluginModalKind::View { tree: tree_json },
-                    });
-                    old
-                });
-                PluginHost::bump_modal_generation(cx);
-                if let Some(old) = prev {
-                    resolve_displaced_modal(old, Some((&pid_ref, &vid_ref, true)), cx);
-                }
+                present_modal(origin, PluginModalSpec {
+                    plugin_id,
+                    view_id,
+                    title,
+                    kind: PluginModalKind::View { tree: tree_json },
+                }, cx);
             }
         }
-        PluginUiEffect::CloseModal { plugin_id } => {
+        PluginUiEffect::CloseModal { origin, plugin_id } => {
             let matches_modal = PluginBus::global(cx)
+                .filter(|bus| bus.modal_origin.is_none() || origin.is_none() || bus.modal_origin == origin.map(gpui::WindowId::from))
                 .and_then(|bus| bus.active_modal.as_ref())
                 .is_some_and(|modal| modal.plugin_id == plugin_id);
             if matches_modal {
-                let prev = PluginBus::update(cx, |bus| bus.active_modal.take());
+                let prev = PluginBus::update(cx, PluginBus::take_modal);
                 PluginHost::bump_modal_generation(cx);
                 if let Some(old) = prev {
                     match old.kind {
@@ -455,11 +440,15 @@ pub(crate) fn apply_ui_effect(effect: PluginUiEffect, cx: &mut App) {
                 }
             }
         }
-        PluginUiEffect::OpenTask { task_id } => {
-            PluginBus::update(cx, |bus| bus.push_nav(PluginNavAction::OpenTask(task_id)));
+        PluginUiEffect::OpenTask { origin, task_id } => {
+            PluginBus::update(cx, |bus| {
+                bus.push_nav_for(origin.map(gpui::WindowId::from), PluginNavAction::OpenTask(task_id));
+            });
         }
-        PluginUiEffect::OpenSettings { plugin_id } => {
-            PluginHost::request_open_settings_for(plugin_id, cx);
+        PluginUiEffect::OpenSettings { origin, plugin_id } => {
+            PluginBus::update(cx, |bus| {
+                bus.push_nav_for(origin.map(gpui::WindowId::from), PluginNavAction::OpenPluginSettings { plugin_id });
+            });
         }
         PluginUiEffect::OpenExternal { url } => {
             let trimmed = url.trim();

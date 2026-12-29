@@ -1088,6 +1088,7 @@ pub const JA: Strings = Strings {
     project_tabs_more: "他 {n} 件",
     draft_exit_unavailable: "元の表示先が利用できません。タスクを作成せずに下書きをコピーできます。",
     window_menu: "ウインドウ",
+    bring_all_to_front: "すべてを手前に移動",
     new_window: "新規ウインドウ",
     open_in_new_window: "新しいウインドウで開く",
     open_focused_window: "専用ウインドウで開く",

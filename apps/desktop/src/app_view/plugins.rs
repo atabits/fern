@@ -7,6 +7,11 @@ use crate::sidebar::Section;
 
 use super::AppView;
 
+pub(super) fn is_plugin_view_available(plugin_id: &str, view_id: &str, cx: &App) -> bool {
+    let views = PluginBus::global(cx).map_or(&[][..], |bus| &bus.sidebar_views);
+    is_plugin_view_reachable(plugin_id, view_id, views, cx)
+}
+
 fn is_plugin_view_reachable(
     plugin_id: &str,
     view_id: &str,
@@ -53,27 +58,10 @@ impl AppView {
         }
         let pid = plugin_id.to_owned();
         let vid = view_id.to_owned();
-        let entity = cx.new(|cx| PluginView::new(pid, vid, cx));
+        let entity = cx.new(|cx| PluginView::new_in_window(pid, vid, window, cx));
         cx.subscribe_in(&entity, window, |this, _, event: &PluginViewEvent, window, cx| {
             match event {
                 PluginViewEvent::OpenLogs { plugin_id } => {
-                    // `PluginView` may also have queued `OpenSettingsPlugins` + `requested_settings_plugin`
-                    // via `PluginHost::request_open_logs_for`; consume both so Settings opens and
-                    // fetches logs exactly once instead of double-dispatching on the next bus tick.
-                    let _ = PluginHost::take_requested_settings_plugin(cx);
-                    if cx
-                        .try_global::<PluginBus>()
-                        .is_some_and(|bus| {
-                            bus.pending_nav
-                                .iter()
-                                .any(|a| matches!(a, PluginNavAction::OpenSettingsPlugins))
-                        })
-                    {
-                        PluginBus::update(cx, |bus| {
-                            bus.pending_nav
-                                .retain(|a| !matches!(a, PluginNavAction::OpenSettingsPlugins));
-                        });
-                    }
                     this.open_plugin_logs(plugin_id.clone(), window, cx);
                 }
             }
@@ -124,17 +112,26 @@ impl AppView {
     }
 
     pub(crate) fn route_plugin_actions(cx: &mut App) {
-        if !cx.try_global::<PluginBus>().is_some_and(|bus| !bus.pending_nav.is_empty()) {
+        use crate::window_registry::WindowRegistry;
+        use crate::window_router::WindowRouter;
+
+        if !PluginBus::global(cx).is_some_and(PluginBus::has_navigation) {
             return;
         }
-        for action in PluginBus::update(cx, |bus| bus.drain_nav()) {
-            match action {
-                PluginNavAction::RunCommand { plugin_id, command_id, arg } => {
-                    PluginHost::run_command_async(plugin_id, command_id, arg, cx);
+        for request in PluginBus::update(cx, PluginBus::drain_nav) {
+            // An async callback for a closed document must never navigate
+            // whichever workspace happened to become active afterwards.
+            let destination = match request.origin {
+                Some(id) if WindowRegistry::settings(cx).is_some_and(|settings| settings.window_id() == id) => {
+                    WindowRouter::ensure(cx)
                 }
-                other => crate::window_router::WindowRouter::with_workspace(cx, |view, window, cx| {
-                    view.handle_plugin_nav(other, window, cx);
-                }),
+                Some(id) => WindowRegistry::document(id, cx),
+                None => WindowRouter::ensure(cx),
+            };
+            if let Some(handle) = destination {
+                let _ = handle.update(cx, |view, window, cx| {
+                    view.handle_plugin_nav(request.action, window, cx);
+                });
             }
         }
     }
@@ -163,6 +160,10 @@ impl AppView {
                     );
                 }
             }
+            PluginNavAction::OpenPluginSettings { plugin_id } => {
+                PluginHost::select_plugin_settings(plugin_id, cx);
+                self.open_settings_page(settings_window::Page::Plugins, window, cx);
+            }
             PluginNavAction::OpenSettingsPlugins => {
                 if let Some(plugin_id) = PluginHost::take_requested_settings_plugin(cx) {
                     self.open_plugin_logs(plugin_id, window, cx);
@@ -175,7 +176,7 @@ impl AppView {
                 command_id,
                 arg,
             } => {
-                PluginHost::run_command_async(plugin_id, command_id, arg, cx);
+                PluginHost::run_command_async(plugin_id, command_id, arg, window, cx);
             }
         }
     }

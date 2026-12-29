@@ -162,6 +162,7 @@ pub(super) enum WorkerCmd {
         reply: ReplyTx<()>,
     },
     RenderView {
+        origin: Option<u64>,
         plugin_id: String,
         view_id: String,
         mount: bool,
@@ -173,17 +174,20 @@ pub(super) enum WorkerCmd {
         reply: ReplyTx<()>,
     },
     DispatchUiEvent {
+        origin: Option<u64>,
         plugin_id: String,
         event: UiEvent,
         reply: ReplyTx<Option<UiTreePayload>>,
     },
     RunCommand {
+        origin: Option<u64>,
         plugin_id: String,
         command_id: String,
         arg: Option<String>,
         reply: ReplyTx<JsonValue>,
     },
     Search {
+        origin: Option<u64>,
         query: String,
         reply: ReplyTx<Vec<SearchHit>>,
     },
@@ -296,6 +300,7 @@ impl CmdQueue {
 /// Thread-safe handle used by `plugin_ui` and application code to interact with `PluginWorker`.
 #[derive(Clone)]
 pub struct PluginManager {
+    origin: Option<u64>,
     inner: Arc<ManagerInner>,
 }
 
@@ -329,6 +334,13 @@ impl ManagerInner {
 }
 
 impl PluginManager {
+    /// Tag this handle's interactive calls with an opaque host window id.
+    /// The id is never an argument to plugin code.
+    pub fn in_window(mut self, origin: Option<u64>) -> Self {
+        self.origin = origin;
+        self
+    }
+
     /// Spawns the single `PluginWorker` OS thread and initializes plugin discovery.
     pub fn spawn(config: PluginEngineConfig) -> Result<(Self, mpsc::Receiver<HostUpdate>)> {
         let (update_tx, update_rx) = mpsc::channel();
@@ -357,6 +369,7 @@ impl PluginManager {
 
         Ok((
             Self {
+                origin: None,
                 inner: Arc::new(ManagerInner {
                     queue,
                     shutdown_flag,
@@ -464,6 +477,7 @@ impl PluginManager {
         let plugin_id = plugin_id.to_owned();
         let view_id = view_id.to_owned();
         self.call(|reply| WorkerCmd::RenderView {
+            origin: self.origin,
             plugin_id,
             view_id,
             mount: false,
@@ -475,6 +489,7 @@ impl PluginManager {
         let plugin_id = plugin_id.to_owned();
         let view_id = view_id.to_owned();
         self.call(|reply| WorkerCmd::RenderView {
+            origin: self.origin,
             plugin_id,
             view_id,
             mount: true,
@@ -499,6 +514,7 @@ impl PluginManager {
     ) -> Result<Option<UiTreePayload>> {
         let plugin_id = plugin_id.to_owned();
         self.call(|reply| WorkerCmd::DispatchUiEvent {
+            origin: self.origin,
             plugin_id,
             event,
             reply,
@@ -514,6 +530,7 @@ impl PluginManager {
         let plugin_id = plugin_id.to_owned();
         let command_id = command_id.to_owned();
         self.call(|reply| WorkerCmd::RunCommand {
+            origin: self.origin,
             plugin_id,
             command_id,
             arg,
@@ -523,7 +540,7 @@ impl PluginManager {
 
     pub fn search(&self, query: &str) -> Result<Vec<SearchHit>> {
         let query = query.to_owned();
-        self.call(|reply| WorkerCmd::Search { query, reply })
+        self.call(|reply| WorkerCmd::Search { origin: self.origin, query, reply })
     }
 
     pub fn resolve_prompt(&self, request_id: u64, reply_val: PromptReplyValue) -> Result<()> {

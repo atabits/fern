@@ -1095,6 +1095,7 @@ pub static RU: Strings = Strings {
     project_tabs_more: "Ещё {n}",
     draft_exit_unavailable: "Исходный раздел недоступен. Текст черновика можно скопировать без создания задачи.",
     window_menu: "Окно",
+    bring_all_to_front: "Все окна на передний план",
     new_window: "Новое окно",
     open_in_new_window: "Открыть в новом окне",
     open_focused_window: "Открыть в окне без панелей",

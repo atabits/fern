@@ -6,24 +6,59 @@ use desktop_common::window_state::{MIN_HEIGHT, MIN_WIDTH};
 
 pub(super) struct FocusedChrome {
     pub(super) supports_topmost: bool,
-    title: SharedString,
 }
 
 impl FocusedChrome {
     pub(super) fn new(window: &Window) -> Self {
         Self {
             supports_topmost: sticky_windows::supports_topmost(window),
-            title: SharedString::default(),
         }
     }
 }
 
 impl AppView {
     pub(crate) fn window_title(&self, cx: &App) -> SharedString {
-        if self.section == Section::Tasks {
+        let strings = i18n::t(cx);
+        let title = if self.statistics_open {
+            strings.statistics.into()
+        } else if self.section == Section::Tasks {
             self.todo.read(cx).window_title(cx)
+        } else if let Section::Plugin { plugin_id, view_id } = &self.section
+            && let Some(view) = PluginBus::global(cx).and_then(|bus| {
+                bus.sidebar_views.iter().find(|v| v.plugin_id == *plugin_id && v.view_id == *view_id)
+            })
+        {
+            view.title.clone().into()
         } else {
-            self.section.title(i18n::t(cx))
+            self.section.title(strings)
+        };
+        // A task title can contain multiple lines. Native menu labels and
+        // window titles must stay on one line and free of embedded NULs.
+        let text = title.trim();
+        if text.is_empty() {
+            return self.section.title(strings);
+        }
+        if let Some((end, _)) = text.char_indices().nth(120) {
+            return format!("{}…", text[..end].replace(char::is_control, " ")).into();
+        }
+        if text.len() != title.len() || text.contains(char::is_control) {
+            return text.replace(char::is_control, " ").into();
+        }
+        title
+    }
+
+    pub(super) fn sync_window_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let title = self.window_title(cx);
+        let named = self.focused.is_some() || WindowRegistry::multiple(cx);
+        if self.document_title != title || self.named_window != named {
+            if named {
+                window.set_window_title(&format!("{title} — Fern"));
+            } else if self.named_window {
+                window.set_window_title("Fern");
+            }
+            self.named_window = named;
+            self.document_title = title;
+            cx.defer(crate::window_menu::refresh);
         }
     }
 
@@ -42,6 +77,7 @@ impl AppView {
         if self.focused.as_ref().is_some_and(|chrome| chrome.supports_topmost) {
             self.always_on_top = !self.always_on_top;
             sticky_windows::set_topmost(window, self.always_on_top);
+            SessionRestore::schedule(cx);
             cx.notify();
         }
     }
@@ -56,7 +92,6 @@ impl AppView {
             self.always_on_top = topmost;
             sticky_windows::set_topmost(window, topmost);
         }
-        window.set_window_title("Fern");
         let size = window.viewport_size();
         if !window.is_maximized() && !window.is_fullscreen() && (size.width < px(MIN_WIDTH) || size.height < px(MIN_HEIGHT)) {
             window.resize(gpui::size(size.width.max(px(MIN_WIDTH)), size.height.max(px(MIN_HEIGHT))));
@@ -68,13 +103,8 @@ impl AppView {
     }
 
     pub(super) fn focused_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.focused.as_ref()?;
-        let title = self.window_title(cx);
-        let chrome = self.focused.as_mut()?;
-        if title != chrome.title {
-            window.set_window_title(&format!("{title} — Fern"));
-            chrome.title = title.clone();
-        }
+        let chrome = self.focused.as_ref()?;
+        let title = self.document_title.clone();
         let (icon, caption) = self.todo.read(cx).focused_caption(cx).unwrap_or_else(|| (self.section.icon(), title));
         let strings = i18n::t(cx);
         let (left, right) = title_bar::caption_buttons(None, window, cx);

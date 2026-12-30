@@ -812,7 +812,9 @@ impl HorizonsView {
                             this.open_task(task_id, window, cx);
                         }))
                         .child(
-                            div().flex_none().pt(px(2.)).child(
+                            task_ui::row_layout::marker(
+                                task,
+                                strings,
                                 Checkbox::new(SharedString::from(format!("rollover-cb-{task_id}")))
                                     .size(px(13.5))
                                     .toggle_state(task.is_completed())
@@ -822,7 +824,8 @@ impl HorizonsView {
                                         cx.stop_propagation();
                                         this.toggle_task_done(task_id, cx);
                                     })),
-                            ),
+                            )
+                            .pt(px(2.)),
                         )
                         .child(
                             v_flex()
@@ -929,7 +932,6 @@ impl HorizonsView {
                 .w_full()
                 .items_start()
                 .gap(px(4.))
-                .children(task_ui::row_layout::priority_mark(task, strings, tint))
                 .child(
                     div()
                         .flex_1()
@@ -1115,7 +1117,9 @@ impl HorizonsView {
                 this.open_task(task_id, window, cx);
             }))
             .child(
-                div().pt(px(2.)).flex_none().child(
+                task_ui::row_layout::marker(
+                    task,
+                    strings,
                     Checkbox::new(SharedString::from(format!("horizons-cb-{task_id}")))
                         .size(px(14.5))
                         .toggle_state(done)
@@ -1129,7 +1133,8 @@ impl HorizonsView {
                             cx.stop_propagation();
                             this.toggle_task_done(task_id, cx);
                         })),
-                ),
+                )
+                .pt(px(2.)),
             )
             .child(content_col)
             .into_any_element()

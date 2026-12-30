@@ -107,7 +107,7 @@ impl RenderOnce for Checkbox {
                 .justify_center()
                 .rounded(px(3.))
                 .border_1()
-                .border_color(colors.text_muted.opacity(0.6))
+                .border_color(self.tint.unwrap_or(colors.text_muted.opacity(0.6)))
                 .bg(colors.text_muted.opacity(0.25))
                 .cursor_pointer()
                 .child(Icon::new(IconName::X)
@@ -130,7 +130,13 @@ impl RenderOnce for Checkbox {
                 .overflow_hidden()
                 .cursor_pointer()
                 .when(self.checked, |el| {
-                    el.child(check_stroke(started, border, self.tint, colors.accent, colors.icon_on_accent))
+                    el.child(check_stroke(
+                        started,
+                        border,
+                        self.tint,
+                        progress_color,
+                        colors.icon_on_accent,
+                    ))
                 })
                 .when(!self.checked, |el| {
                     el.border_1()
@@ -152,7 +158,13 @@ impl RenderOnce for Checkbox {
         }
         let fill = if self.accent { colors.accent } else { colors.text_muted.opacity(0.6) };
         let progress_color = self.tint.unwrap_or(colors.accent);
-        let border = if self.checked { fill } else if self.in_progress { progress_color } else { self.tint.unwrap_or(colors.checkbox_border) };
+        let border = self.tint.unwrap_or(if self.checked {
+            fill
+        } else if self.in_progress {
+            colors.accent
+        } else {
+            colors.checkbox_border
+        });
         div()
             .id(self.id)
             .size(self.size)

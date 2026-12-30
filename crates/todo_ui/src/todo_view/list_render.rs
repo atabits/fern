@@ -1025,7 +1025,7 @@ impl TodoView {
         let group = format!("task-{id}");
 
         let marker = if task.kind == Kind::Note {
-            Icon::new(IconName::FileText).into_any_element()
+            row_layout::note_marker(task, &theme).into_any_element()
         } else {
             Checkbox::new("marker")
                 .toggle_state(done)
@@ -1450,7 +1450,7 @@ impl TodoView {
                             .self_start()
                             .h(px(ROW_HEIGHT - 2.))
                             .when(cfg!(test), |el| el.debug_selector(move || format!("task-marker-{id}")))
-                            .child(marker),
+                            .child(row_layout::marker(task, strings, marker)),
                     )
                     .when(depth > task_rows::MAX_VISUAL_TASK_INDENT, |el| {
                         el.child(
@@ -1459,7 +1459,6 @@ impl TodoView {
                                 .color(Color::Muted),
                         )
                     })
-                    .children(row_layout::priority_mark(task, strings, task_rows::priority_color(task.priority, &theme)))
                     .when(task.pinned_at.is_some() && !closed_view, |el| {
                         el.child(ui::motion::Pin { size: IconSize::XSmall, color: Color::Accent })
                     })

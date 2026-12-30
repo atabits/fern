@@ -6218,14 +6218,17 @@ fn subtask_progress_matches_across_views_and_completed_visibility(cx: &mut TestA
 }
 
 #[gpui::test]
-fn priorities_keep_their_shape_in_the_list_and_board(cx: &mut TestAppContext) {
+fn priorities_keep_titles_aligned_and_notes_tinted(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     let priorities = [Priority::High, Priority::Medium, Priority::Low, Priority::None];
     let rows = priorities.map(|priority| {
         let task = store.add_task("A task with a priority").unwrap();
         store.set_priority(task.id, priority).unwrap();
-        (format!("priority-mark-{}", task.id).leak() as &'static str, priority)
+        task.id
     });
+    let note = store.add_task("Priority note").unwrap();
+    store.set_kind(note.id, Kind::Note).unwrap();
+    store.set_priority(note.id, Priority::Low).unwrap();
     cx.update(|cx| {
         theme::init(cx);
         cx.set_global(i18n::CurrentLocale(i18n::Locale::De));
@@ -6240,12 +6243,24 @@ fn priorities_keep_their_shape_in_the_list_and_board(cx: &mut TestAppContext) {
     for board in [false, true] {
         window.update(|_, cx| view.update(cx, |v, cx| v.set_layout(board, false, cx)));
         window.run_until_parked();
-        for (selector, p) in rows {
-            let mark = window.debug_bounds(selector);
-            assert_eq!(mark.is_some(), p != Priority::None, "board={board}, priority={p:?}");
-            if let Some(bounds) = mark {
-                assert!(bounds.size.width >= px(12.) && bounds.size.height >= px(12.));
-            }
+        let mut bounds = |s: String| window.debug_bounds(s.leak()).unwrap();
+        let mut left = None;
+        for id in rows {
+            let x = if board {
+                bounds(format!("kanban-title-{id}")).left()
+                    - bounds(format!("kanban-checkbox-{id}")).left()
+            } else {
+                bounds(format!("task-title-{id}")).left()
+            };
+            assert_eq!(*left.get_or_insert(x), x, "board={board}, task={id}");
+        }
+        if !board {
+            let marker = bounds(format!("tinted-note-{}", note.id));
+            assert_eq!(marker.size.width, px(16.));
+            assert_eq!(
+                bounds(format!("task-title-{}", note.id)).left(),
+                left.unwrap()
+            );
         }
     }
 }

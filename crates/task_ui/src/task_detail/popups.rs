@@ -66,8 +66,20 @@ impl TaskDetail {
                         this.close_popup(cx);
                         this.start_checklist(cx);
                     })))
-                .child(item("sticky-priority", task_rows::priority_button_icon(task.priority), strings.summary_priority)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_popup(Popup::Priority, cx))))
+                .child(
+                    ListItem::new("sticky-priority")
+                        .height(px(34.))
+                        .start_slot(
+                            Icon::new(task_rows::priority_button_icon(task.priority)).color(
+                                task_rows::priority_color(task.priority, cx.theme())
+                                    .map_or(Color::Icon, Color::Custom),
+                            ),
+                        )
+                        .child(Label::new(strings.summary_priority))
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.open_popup(Popup::Priority, cx)),
+                        ),
+                )
                 .child(item("sticky-move", IconName::Inbox, strings.move_to)
                     .on_click(cx.listener(|this, _, window, cx| this.open_popup_from_ui(Popup::List, window, cx))))
                 .child(item("sticky-format", IconName::Baseline, strings.text_format)

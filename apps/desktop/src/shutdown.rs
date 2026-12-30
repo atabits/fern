@@ -4,9 +4,8 @@
 use std::collections::HashMap;
 
 use gpui::{App, Global, WindowId};
-use todo_ui::TaskDraftSnapshot;
 
-use crate::app_view::ExitIntent;
+use crate::app_view::{ExitIntent, WorkspaceDrafts};
 use crate::session_restore::SessionRestore;
 use crate::window_registry::WindowRegistry;
 
@@ -46,7 +45,7 @@ impl AppShutdown {
 #[derive(Default)]
 pub(crate) struct ExitCoordinator {
     intent: Option<ExitIntent>,
-    approved: HashMap<WindowId, TaskDraftSnapshot>,
+    approved: HashMap<WindowId, WorkspaceDrafts>,
 }
 
 impl Global for ExitCoordinator {}
@@ -58,14 +57,14 @@ impl ExitCoordinator {
         }
     }
 
-    pub(crate) fn approved(id: WindowId, intent: ExitIntent, todo: &todo_ui::TodoView, cx: &App) -> bool {
+    pub(crate) fn approved(id: WindowId, intent: ExitIntent, drafts: &WorkspaceDrafts, cx: &App) -> bool {
         cx.try_global::<Self>()
             .filter(|state| state.intent == Some(intent))
             .and_then(|state| state.approved.get(&id))
-            .is_some_and(|saved| *saved == todo.draft_snapshot(cx))
+            .is_some_and(|saved| saved == drafts)
     }
 
-    pub(crate) fn resume(id: WindowId, intent: ExitIntent, drafts: TaskDraftSnapshot, cx: &mut App) {
+    pub(crate) fn resume(id: WindowId, intent: ExitIntent, drafts: WorkspaceDrafts, cx: &mut App) {
         if !cx.try_global::<Self>().is_some_and(|state| state.intent == Some(intent)) {
             return;
         }

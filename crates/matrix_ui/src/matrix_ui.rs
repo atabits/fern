@@ -400,14 +400,35 @@ impl MatrixView {
         cx.notify();
     }
 
-    fn start_add(&mut self, quadrant: usize, window: &mut Window, cx: &mut Context<Self>) {
-        // Keep the actual editor so a pending save can clear its own draft
-        // on success even after the user has switched quadrants.
-        if let Some((previous, input)) = self.adding.take()
-            && !input.read(cx).text().is_empty()
-        {
-            self.parked_adds[previous] = Some(input);
+    /// Include the visible editor first, then any drafts parked in other quadrants.
+    pub fn add_drafts(&self, cx: &App) -> Vec<(usize, String)> {
+        let visible = self.adding.iter().map(|(q, input)| (*q, input));
+        let parked = self.parked_adds.iter().enumerate().filter_map(|(q, input)| Some((q, input.as_ref()?)));
+        visible.chain(parked)
+            .filter_map(|(q, input)| {
+                let text = input.read(cx).text();
+                (!text.trim().is_empty()).then(|| (q, text.to_owned()))
+            })
+            .collect()
+    }
+
+    pub fn resume_add_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(&(quadrant, _)) = self.add_drafts(cx).first() {
+            self.start_add(quadrant, window, cx);
         }
+    }
+
+    fn park_add(&mut self, cx: &App) -> bool {
+        let Some((quadrant, input)) = self.adding.take() else { return false };
+        // Keep the actual editor so a pending save can clear its own draft.
+        if !input.read(cx).text().is_empty() {
+            self.parked_adds[quadrant] = Some(input);
+        }
+        true
+    }
+
+    fn start_add(&mut self, quadrant: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.park_add(cx);
         let input = self.parked_adds[quadrant].take()
             .unwrap_or_else(|| Self::new_add_input(quadrant, window, cx));
         window.focus(&input.focus_handle(cx), cx);
@@ -726,7 +747,7 @@ impl MatrixView {
             return true;
         } else if self.menu.take().is_some()
             || std::mem::take(&mut self.header_menu)
-            || (!self.submitting_quadrant_task && self.adding.take().is_some())
+            || (!self.submitting_quadrant_task && self.park_add(cx))
             || self.notice.take().is_some()
         {
             cx.notify();

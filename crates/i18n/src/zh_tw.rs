@@ -1128,6 +1128,7 @@ pub const ZH_TW: Strings = Strings {
     batch_complete: "完成",
     batch_reopen: "重新開啟",
     batch_merge: "合併任務",
+    batch_merge_into_subtask: "無法將任務合併到其子任務中。",
     in_progress: "進行中",
     mark_in_progress: "標記為進行中",
     clear_in_progress: "取消進行中",

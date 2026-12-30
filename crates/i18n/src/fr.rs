@@ -1128,6 +1128,7 @@ pub const FR: Strings = Strings {
     batch_complete: "Terminer",
     batch_reopen: "Rouvrir",
     batch_merge: "Fusionner les tâches",
+    batch_merge_into_subtask: "Impossible de fusionner une tâche dans l’une de ses sous-tâches.",
     in_progress: "En cours",
     mark_in_progress: "Marquer en cours",
     clear_in_progress: "Retirer « En cours »",

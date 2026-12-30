@@ -168,7 +168,7 @@ impl AppView {
         match dialog.intent {
             ExitIntent::Close => {
                 if crate::task_detail::flush_window_text_edits(window.window_handle(), cx) {
-                    self.finish_close(cx);
+                    self.finish_close(window, cx);
                     window.remove_window();
                 }
             }

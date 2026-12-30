@@ -1128,6 +1128,7 @@ pub const TR: Strings = Strings {
     batch_complete: "Tamamla",
     batch_reopen: "Yeniden Aç",
     batch_merge: "Görevleri birleştir",
+    batch_merge_into_subtask: "Bir görev kendi alt görevlerinden birine birleştirilemez.",
     in_progress: "Devam Ediyor",
     mark_in_progress: "Devam Ediyor Olarak İşaretle",
     clear_in_progress: "Devam Ediyor İşaretini Kaldır",

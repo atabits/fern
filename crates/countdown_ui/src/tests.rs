@@ -446,3 +446,61 @@ fn russian_countdown_modal_preserves_input_column_and_saves_every_kind(cx: &mut 
     assert_eq!(store.countdowns().unwrap().len(), 4);
     cx.update(|_, cx| desktop_common::ActivePreferences::update(cx, |p| p.date_format = None));
 }
+
+#[gpui::test]
+fn long_title_fits_countdown_card(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let date = NaiveDate::from_ymd_opt(2000, 3, 10).unwrap();
+    let card = store
+        .add_countdown(
+            &"GeburtstagДеньРожденияBirthday".repeat(8),
+            date,
+            CountdownKind::Birthday,
+        )
+        .unwrap();
+    let title_id: &'static str = format!("countdown-title-{}", card.id).leak();
+    cx.update(theme::init);
+    let (view, cx) = cx.add_window_view(|_, cx| CountdownView::new(store, cx));
+    for locale in [i18n::Locale::En, i18n::Locale::Ru, i18n::Locale::De] {
+        view.update(cx, |_, cx| {
+            cx.set_global(i18n::CurrentLocale(locale));
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(402.), px(700.)));
+        let title = cx.debug_bounds(title_id).unwrap();
+        assert!(title.size.width > px(0.) && title.size.width < px(super::CARD_WIDTH));
+        assert!(title.size.height < px(40.));
+        assert!(cx.debug_bounds("birthday-filter").unwrap().right() <= px(402.));
+    }
+}
+
+#[gpui::test]
+fn birthday_filter_selects_birthdays(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let date = NaiveDate::from_ymd_opt(2000, 3, 10).unwrap();
+    let birthday = store
+        .add_countdown("Birthday", date, CountdownKind::Birthday)
+        .unwrap();
+    let holiday = store
+        .add_countdown("Holiday", date, CountdownKind::Holiday)
+        .unwrap();
+    cx.update(theme::init);
+    let (view, cx) = cx.add_window_view(|_, cx| CountdownView::new(store, cx));
+    cx.simulate_resize(size(px(900.), px(700.)));
+    let trigger = cx.debug_bounds("birthday-filter").unwrap().center();
+    cx.simulate_click(trigger, Modifiers::default());
+    cx.update(|_, cx| {
+        assert_eq!(
+            view.read(cx).filter,
+            super::Filter::Kind(CountdownKind::Birthday)
+        )
+    });
+    assert!(
+        cx.debug_bounds(format!("countdown-title-{}", birthday.id).leak())
+            .is_some()
+    );
+    assert!(
+        cx.debug_bounds(format!("countdown-title-{}", holiday.id).leak())
+            .is_none()
+    );
+}

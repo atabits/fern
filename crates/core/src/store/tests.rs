@@ -4363,3 +4363,47 @@ fn checked_text_rejects_archived_trashed_and_missing_tasks() -> Result<()> {
     assert!(store.update_task_text_checked(id, &patch).is_err());
     Ok(())
 }
+
+#[test]
+fn merge_rejects_an_ancestor_without_partial_changes() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let root = store.add_task("root")?.id;
+    let parent = store.add_subtask(root, "parent")?.id;
+    let target = store.add_subtask(parent, "target")?.id;
+    let other = store.add_task("other")?.id;
+    let position = store.sync_position()?;
+    let error = store.batch_merge_tasks(&[target, other, root]).unwrap_err();
+    assert!(error.is::<MergeIntoDescendant>());
+    assert_eq!(store.sync_position()?, position);
+    for id in [root, parent, target, other] {
+        assert!(!store.task(id)?.unwrap().is_deleted());
+    }
+    assert!(store.checklist(target)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn merge_parent_tag_into_child_promotes_children() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    store.add_tag("root", None, None)?;
+    store.add_tag("child", None, Some("root"))?;
+    store.add_tag("peer", None, Some("root"))?;
+    store.merge_tag("root", "child")?;
+    let tags = store.tags()?;
+    assert_eq!(tags.len(), 2);
+    assert!(tags.iter().all(|tag| tag.parent.is_none()));
+    Ok(())
+}
+
+#[test]
+fn archived_section_cannot_be_renamed() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let list = store.create_list("project")?.id;
+    let section = store.add_list_section(Some(list), "original")?;
+    let parent = store.create_list("folder")?.id;
+    store.set_list_parent(list, Some(parent))?;
+    store.set_list_archived(parent, true)?;
+    assert!(store.rename_list_section(section.id, "changed").is_err());
+    assert_eq!(store.list_sections(Some(list))?, [section]);
+    Ok(())
+}

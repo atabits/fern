@@ -556,9 +556,8 @@ impl CalendarView {
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             for event in day_events {
-                let Some(from) = (if event.start == date { event.start_time } else { Some(NaiveTime::MIN) }) else {
-                    continue;
-                };
+                let Some(start) = event.start_time else { continue };
+                let from = if event.start == date { start } else { NaiveTime::MIN };
                 let to = match event.end_time {
                     Some(to) if event.end == date => to,
                     _ if event.end > date => minutes_to_time(MAX_DAY_MINUTES),
@@ -651,6 +650,7 @@ impl CalendarView {
                                 .into_any_element()
                         }
                         TimedColumnItem::Event { event, top, height } => div()
+                            .debug_selector(move || format!("timed-{key}"))
                             .absolute()
                             .top(px(top))
                             .left(gpui::relative(left_pct))

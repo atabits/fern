@@ -1128,6 +1128,7 @@ pub const ES: Strings = Strings {
     batch_complete: "Completar",
     batch_reopen: "Reabrir",
     batch_merge: "Combinar tareas",
+    batch_merge_into_subtask: "No puedes combinar una tarea con una de sus subtareas si la subtarea es el destino.",
     in_progress: "En progreso",
     mark_in_progress: "Marcar en progreso",
     clear_in_progress: "Quitar «En progreso»",

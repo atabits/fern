@@ -548,7 +548,7 @@ fn calendar_plus_opens_an_editor_with_the_selected_day_and_list(cx: &mut TestApp
     cx.update(|_, cx| {
         let view = view.read(cx);
         assert_eq!(view.selected_day, Some(day));
-        assert!(view.tasks_on(day).is_empty(), "Inbox is filtered out");
+        assert!(view.tasks_on(day, cx).is_empty(), "Inbox is filtered out");
     });
     let add = cx.debug_bounds("calendar-add-frame").unwrap().center();
     cx.simulate_mouse_move(add, None, modifiers);
@@ -575,7 +575,7 @@ fn calendar_plus_opens_an_editor_with_the_selected_day_and_list(cx: &mut TestApp
     assert_eq!(task.due_date, Some(day));
     assert_eq!(task.due_time, chrono::NaiveTime::from_hms_opt(9, 0, 0));
     assert_eq!(task.tags, ["work"]);
-    cx.update(|_, cx| assert_eq!(view.read(cx).tasks_on(day)[0].id, task.id));
+    cx.update(|_, cx| assert_eq!(view.read(cx).tasks_on(day, cx)[0].id, task.id));
     cx.simulate_click(add, modifiers);
     cx.simulate_input("Save elsewhere ^Personal");
     cx.simulate_keystrokes("enter");
@@ -613,7 +613,7 @@ fn unchecking_a_calendar_card_reopens_the_task(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         let view = view.read(cx);
         assert_eq!(view.card, Some(OpenCard { anchor: task.id, task: task.id, day: today }));
-        assert!(view.tasks_on(today).iter().any(|task| !task.is_closed()));
+        assert!(view.tasks_on(today, cx).iter().any(|task| !task.is_closed()));
     });
 }
 
@@ -687,12 +687,17 @@ fn calendar_sidebar_is_full_height_and_header_month_picker_navigates(cx: &mut Te
     let tag_row = cx.debug_bounds("calendar-filter-tag-health").expect("tag filter row").center();
     cx.simulate_click(tag_row, modifiers);
     cx.update(|_, cx| {
-        let ids: Vec<_> = view.read(cx).tasks_on(day).into_iter().map(|t| t.id).collect();
+        let ids: Vec<_> = view
+            .read(cx)
+            .tasks_on(day, cx)
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
         assert_eq!(ids, vec![t1.id]);
     });
     let all_row = cx.debug_bounds("calendar-filter-all").expect("all filter row").center();
     cx.simulate_click(all_row, modifiers);
-    cx.update(|_, cx| assert_eq!(view.read(cx).tasks_on(day).len(), 2));
+    cx.update(|_, cx| assert_eq!(view.read(cx).tasks_on(day, cx).len(), 2));
 
     // Clicking the header month title opens the 4x3 month picker and jumps to the picked month.
     let title = cx.debug_bounds("calendar-month-title").expect("clickable month title").center();
@@ -800,6 +805,7 @@ fn writable_caldav_event_crud_and_drag_move(cx: &mut TestAppContext) {
 
     cx.update(|cx| {
         theme::init(cx);
+        cx.set_reduce_motion(true);
         cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
         crate::subscriptions::init(store.clone(), cx);
     });
@@ -814,14 +820,52 @@ fn writable_caldav_event_crud_and_drag_move(cx: &mut TestAppContext) {
         assert_eq!(bars[0].subscription_id, sub_id);
 
         view.update(cx, |cal, cx| {
-            cal.move_event_to_day(&DraggedEvent { subscription_id: sub_id, uid: "cal-ev-1".into(), title: "Design Sync".into() }, next_day, cx);
+            // Navigate two years forward in Month without changing the timed view's anchor.
+            cal.select_month(day.year() - 2, day.month(), cx);
+            cal.shift(24, cx);
+            assert_eq!(cal.anchor.year(), day.year() - 2);
         });
     });
+    cx.run_until_parked();
+    let bar = cx
+        .debug_bounds("calendar-event-cal-ev-1-2026-11-18")
+        .unwrap()
+        .center();
+    let target = cx.debug_bounds("calendar-day-2026-11-19").unwrap().center();
+    let modifiers = Modifiers::default();
+    cx.simulate_mouse_move(bar, None, modifiers);
+    cx.simulate_mouse_down(bar, MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(
+        point(bar.x + px(5.), bar.y),
+        Some(MouseButton::Left),
+        modifiers,
+    );
+    cx.simulate_mouse_move(target, Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_up(target, MouseButton::Left, modifiers);
     cx.run_until_parked();
     cx.update(|_, cx| {
         assert_eq!(view.read(cx).events_on(next_day, cx).len(), 1);
         assert!(view.read(cx).events_on(day, cx).is_empty());
 
+        view.update(cx, |cal, cx| {
+            cal.move_event_to_datetime(
+                &DraggedEvent {
+                    subscription_id: sub_id,
+                    start: next_day,
+                    uid: "cal-ev-1".into(),
+                    title: "Design Sync".into(),
+                },
+                next_day,
+                NaiveTime::from_hms_opt(15, 0, 0).unwrap(),
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let moved = view.read(cx).events_on(next_day, cx);
+        assert_eq!(moved[0].start_time, NaiveTime::from_hms_opt(15, 0, 0));
+        assert_eq!(moved[0].end_time, NaiveTime::from_hms_opt(16, 0, 0));
         view.update(cx, |cal, cx| {
             cal.request_delete_caldav_event(
                 sub_id,
@@ -1217,7 +1261,12 @@ fn caldav_recurring_event_is_protected_from_clobbering_rrule(cx: &mut TestAppCon
             assert!(cal.event_editor.is_none(), "recurring master must not open destructive editor");
 
             cal.move_event_to_day(
-                &DraggedEvent { subscription_id: sub_id, uid: "recur-1".into(), title: "Weekly Standup".into() },
+                &DraggedEvent {
+                    subscription_id: sub_id,
+                    start: day,
+                    uid: "recur-1".into(),
+                    title: "Weekly Standup".into(),
+                },
                 day + chrono::Duration::days(1),
                 cx,
             );
@@ -1674,7 +1723,8 @@ fn bucket_range_matches_per_day_queries_across_repeats_spans_and_events(cx: &mut
 
         for week in weeks {
             for day in week {
-                let expected_tasks: Vec<_> = cal.tasks_on(day).into_iter().map(|t| t.id).collect();
+                let expected_tasks: Vec<_> =
+                    cal.tasks_on(day, cx).into_iter().map(|t| t.id).collect();
                 let actual_tasks: Vec<_> = buckets
                     .tasks
                     .get(&day)
@@ -1753,7 +1803,38 @@ fn year_to_agenda_restores_anchor_month_and_shift_advances_agenda(cx: &mut TestA
             assert_eq!(cal.month, next_month);
             assert_eq!(cal.agenda_start(), next_month);
             assert_eq!(cal.toolbar_month(cx), next_month);
+
+            cal.go_to_today(cx);
         });
+    });
+    cx.simulate_resize(size(px(1200.), px(700.)));
+    for (button, delta) in [
+        ("calendar-prev", -1),
+        ("calendar-prev", -2),
+        ("calendar-next", -1),
+        ("calendar-next", 0),
+    ] {
+        let position = cx.debug_bounds(button).unwrap().center();
+        cx.simulate_click(position, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let cal = view.read(cx);
+            let expected = calendar::add_months(current_month, delta);
+            assert_eq!(
+                cal.agenda_start(),
+                if delta == 0 { today } else { expected }
+            );
+            assert_eq!(cal.toolbar_month(cx), expected);
+        });
+    }
+    let past = calendar::add_months(current_month, -4);
+    view.update(cx, |cal, cx| {
+        cal.select_month(past.year(), past.month(), cx);
+        assert_eq!(cal.agenda_start(), past);
+        cal.shift(-1, cx);
+        assert_eq!(cal.agenda_start(), calendar::add_months(past, -1));
+        cal.go_to_today(cx);
+        assert_eq!(cal.agenda_start(), today);
     });
 }
 
@@ -2736,5 +2817,152 @@ fn workspace_calendars_keep_independent_filters_after_external_commits(cx: &mut 
             assert_eq!(cal.tasks.len(), 1);
             assert_eq!(cal.tasks[0].list_id, Some(expected));
         }).unwrap();
+    }
+}
+
+#[gpui::test]
+fn all_day_continuations_stay_off_the_hour_axis(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let id = store
+        .add_subscription_with_feed(
+            "Trips",
+            "https://example.com/trips.ics",
+            None,
+            concat!(
+                "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:trip\nSUMMARY:Trip\n",
+                "DTSTART;VALUE=DATE:20261102\nDTEND;VALUE=DATE:20261104\nEND:VEVENT\n",
+                "BEGIN:VEVENT\nUID:night\nSUMMARY:Night\n",
+                "DTSTART:20261102T230000\nDTEND:20261103T020000\nEND:VEVENT\nEND:VCALENDAR",
+            ),
+        )
+        .unwrap();
+    let day = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        crate::subscriptions::init(store.clone(), cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut cal = CalendarView::new(store, window, cx);
+        cal.select_day(day, cx);
+        cal.set_mode(CalendarMode::Day, cx);
+        cal
+    });
+    cx.simulate_resize(size(px(1100.), px(800.)));
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(view.read(cx).events_on(day, cx).len(), 2));
+    let timed = |uid: &str| format!("timed-e-{id}-{uid}-2026-11-02-{day}").leak() as &'static str;
+    assert!(cx.debug_bounds(timed("night")).is_some());
+    assert!(cx.debug_bounds(timed("trip")).is_none());
+}
+
+#[gpui::test]
+fn grid_respects_holidays_even_when_countdown_cards_are_hidden(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let day = |d| NaiveDate::from_ymd_opt(2026, 11, d).unwrap();
+    let task = store.add_task("Weekly").unwrap();
+    store.set_due(task.id, Some(day(2)), None).unwrap();
+    let mut rule = fern_core::Recurrence::new(fern_core::Frequency::Weekly, 1);
+    rule.skip_holidays = true;
+    store.set_repeat(task.id, Some(rule), day(2)).unwrap();
+    store
+        .add_countdown("Holiday", day(9), fern_core::CountdownKind::Holiday)
+        .unwrap();
+    let archived = store
+        .add_countdown("Old holiday", day(10), fern_core::CountdownKind::Holiday)
+        .unwrap();
+    store.set_countdown_archived(archived.id, true).unwrap();
+    store
+        .add_subscription_with_feed(
+            "Holidays",
+            "https://example.com/holidays.ics",
+            None,
+            concat!(
+                "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:break\nSUMMARY:Break\n",
+                "DTSTART;VALUE=DATE:20261124\nDTEND;VALUE=DATE:20261125\nEND:VEVENT\nEND:VCALENDAR",
+            ),
+        )
+        .unwrap();
+    store
+        .save_calendar_options(&CalendarOptions {
+            show_countdowns: false,
+            ..Default::default()
+        })
+        .unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        crate::subscriptions::init(store.clone(), cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut cal = CalendarView::new(store, window, cx);
+        cal.month = day(1);
+        cal.reload(cx);
+        cal
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let cal = view.read(cx);
+        let buckets = cal.bucket_range(day(1), day(30), day(2), cx);
+        assert!(buckets.countdowns.is_empty());
+        assert!(buckets.tasks.contains_key(&day(2)));
+        assert!(!buckets.tasks.contains_key(&day(9)));
+        assert!(buckets.tasks.contains_key(&day(10)));
+        assert!(!buckets.tasks.contains_key(&day(24)));
+        assert!(buckets.tasks.contains_key(&day(25)));
+        assert!(cal.tasks_on(day(9), cx).is_empty());
+        assert_eq!(cal.tasks_on(day(10), cx)[0].id, task.id);
+        // Starting the visible range after a holiday must not reset the weekly cadence.
+        let week = cal.bucket_range(day(16), day(22), day(2), cx);
+        assert!(!week.tasks.contains_key(&day(16)));
+        assert!(week.tasks.contains_key(&day(17)));
+        let counts = cal.year_counts(2026, day(2), cx);
+        assert!(!counts.contains_key(&day(9)));
+        assert_eq!(counts.get(&day(10)), Some(&1));
+    });
+    view.update(cx, |cal, cx| {
+        cal.select_day(day(16), cx);
+        cal.set_mode(CalendarMode::Agenda, cx);
+        assert_eq!(cal.agenda[0].0, day(17));
+    });
+}
+
+#[gpui::test]
+fn month_rows_fit_after_importing_long_titles_and_urls(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let long = "Unbroken".repeat(80);
+    store
+        .import_ticktick(&format!(
+            "List Name,Title,Start Date,Due Date,Is All Day,Is Floating\n\
+         Inbox,https://example.com/{long},2026-11-03T12:00:00Z,2026-11-03T12:00:00Z,true,true\n\
+         Inbox,{long},2026-11-11T12:00:00Z,2026-11-13T12:00:00Z,true,true"
+        ))
+        .unwrap();
+    let tasks = store.tasks().unwrap();
+    assert_eq!(tasks.len(), 2);
+    cx.update(theme::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut cal = CalendarView::new(store, window, cx);
+        cal.month = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        cal.reload(cx);
+        cal
+    });
+    let weeks = cx.update(|_, cx| view.read(cx).month_grid_weeks(cx));
+    for width in [1200., 820., 600.] {
+        cx.update(|_, cx| {
+            desktop_common::ActivePreferences::update(cx, |p| p.week_numbers = width == 820.)
+        });
+        cx.simulate_resize(size(px(width), px(920.)));
+        cx.run_until_parked();
+        for task in &tasks {
+            assert!(
+                cx.debug_bounds(format!("calendar-task-{}", task.id).leak())
+                    .is_some()
+            );
+        }
+        for week in &weeks {
+            let last = cx
+                .debug_bounds(format!("calendar-day-{}", week[6]).leak())
+                .unwrap();
+            assert!(last.right() <= px(width + 1.), "{width}: {last:?}");
+        }
     }
 }

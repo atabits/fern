@@ -1128,6 +1128,7 @@ pub const JA: Strings = Strings {
     batch_complete: "完了にする",
     batch_reopen: "未完了に戻す",
     batch_merge: "タスクを統合",
+    batch_merge_into_subtask: "タスクをそのサブタスクに統合することはできません。",
     in_progress: "進行中",
     mark_in_progress: "進行中にする",
     clear_in_progress: "進行中を解除",

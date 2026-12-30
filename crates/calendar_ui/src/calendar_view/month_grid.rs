@@ -151,6 +151,7 @@ impl CalendarView {
         today: NaiveDate,
         cx: &App,
     ) -> DayBuckets<'a> {
+        let holidays = self.repeat_holidays(last, cx);
         let mut tasks: HashMap<NaiveDate, Vec<&'a Task>> = HashMap::new();
         let mut deadlines: HashMap<NaiveDate, Vec<&'a Task>> = HashMap::new();
         for task in &self.tasks {
@@ -179,7 +180,7 @@ impl CalendarView {
                 let mut cur = fast_forward_repeat_anchor(due, end, first, repeat);
                 let mut current = repeat.clone();
                 loop {
-                    let next = current.next_after(cur);
+                    let next = current.next_after_with_holidays(cur, |d| holidays.contains(&d));
                     if next <= cur || next > last {
                         break;
                     }
@@ -477,11 +478,13 @@ impl CalendarView {
         let draggable = event.writable && !event.recurring;
         let dragged = DraggedEvent {
             subscription_id: event.subscription_id,
+            start: event.start,
             uid: event.key.clone(),
             title: event.title.clone().into(),
         };
         h_flex()
             .id(SharedString::from(format!("calendar-event-{}-{}-{date}", event.key, event.start)))
+            .debug_selector(|| format!("calendar-event-{}-{date}", event.key))
             .when(draggable, |el| {
                 el.on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
             })
@@ -1134,6 +1137,7 @@ impl CalendarView {
                         h_flex()
                             .relative()
                             .flex_1()
+                            .min_w_0()
                             .items_stretch()
                             .min_h_0()
                             .child(

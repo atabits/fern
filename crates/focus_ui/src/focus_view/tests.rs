@@ -765,3 +765,45 @@ fn record_edits_and_timer_presets_reach_peers_without_replacing_drafts(cx: &mut 
     cx.run_until_parked();
     first.update(cx, |view, _, _| assert_eq!(view.sessions[0].note, "Still typing")).unwrap();
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+fn stats_shows_batch_management(cx: &mut gpui::TestAppContext) {
+    cx.update(theme::init);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let now = now_ms();
+    store
+        .add_focus_session(None, "Session", now - 300_000, now)
+        .unwrap();
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut view = FocusView::new(store.clone(), cx);
+        view.open_stats_overview(cx);
+        view
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(900.)));
+    for id in ["statistics-tab-2", "focus-record-more", "focus-batch-item"] {
+        let pos = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_click(pos, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+    assert_eq!(
+        view.read_with(cx, |v, _| v.record_menu),
+        Some(RecordMenu::Batch)
+    );
+    assert!(cx.debug_bounds("batch-select-all").is_some());
+    for id in ["batch-select-all", "batch-delete"] {
+        let pos = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_click(pos, gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+    assert_eq!(store.focus_sessions().unwrap().len(), 1);
+    assert!(view.read_with(cx, |v, _| v.confirm_batch_delete));
+    let center = gpui::point(px(550.), px(450.));
+    cx.simulate_click(
+        center + gpui::point(px(125.), px(38.)),
+        gpui::Modifiers::default(),
+    );
+    cx.run_until_parked();
+    assert!(store.focus_sessions().unwrap().is_empty());
+    assert!(cx.debug_bounds("batch-select-all").is_none());
+}

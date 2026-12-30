@@ -1034,18 +1034,27 @@ impl TaskDetail {
         }
     }
 
-    pub(super) fn save(&mut self, cx: &mut Context<Self>, write: impl FnOnce(&Store, Id) -> anyhow::Result<()>) {
+    pub(super) fn save(
+        &mut self,
+        cx: &mut Context<Self>,
+        write: impl FnOnce(&Store, Id) -> anyhow::Result<()>,
+    ) -> bool {
         // A new task is written only by finish_draft, with all of its fields together.
-        if self.session.draft.is_some() { return; }
-        if self.pending_text_edits.is_some() && !self.flush_pending_text_edits(cx) {
-            return;
+        if self.session.draft.is_some() {
+            return false;
         }
-        let Some(id) = self.task_id() else { return };
+        if self.pending_text_edits.is_some() && !self.flush_pending_text_edits(cx) {
+            return false;
+        }
+        let Some(id) = self.task_id() else {
+            return false;
+        };
         if let Err(err) = write(&self.session.store, id) {
             desktop_common::logging::log_error("task_detail", format!("failed to save the task: {err:#}"));
-            return;
+            return false;
         }
         cx.emit(TaskUpdated);
+        true
     }
 
     pub(super) fn restore(&mut self, cx: &mut Context<Self>) {

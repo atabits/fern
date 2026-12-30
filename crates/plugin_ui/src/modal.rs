@@ -791,6 +791,45 @@ mod tests {
     }
 
     #[gpui::test]
+    fn window_confirmation_does_not_displace_another_plugins_global_confirmation(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(theme::init);
+        let a = cx.add_window(PluginOverlayView::new_in_window);
+        let b = cx.add_window(PluginOverlayView::new_in_window);
+        a.update(cx, |_, window, cx| {
+            window.activate_window();
+            for (plugin, request_id, origin) in
+                [("one", 1, None), ("two", 2, Some(b.window_id().as_u64()))]
+            {
+                crate::host::apply_ui_effect(
+                    PluginUiEffect::Confirm {
+                        origin,
+                        request_id,
+                        plugin_id: plugin.into(),
+                        title: "Save".into(),
+                        body: String::new(),
+                    },
+                    cx,
+                );
+            }
+            let bus = PluginBus::global(cx).unwrap();
+            assert_eq!(bus.modal_for(Some(a.window_id())).unwrap().origin, None);
+            assert_eq!(
+                bus.modal_for(Some(b.window_id())).unwrap().origin,
+                Some(b.window_id())
+            );
+            dismiss_window_overlays(b.window_id(), cx);
+            let global = PluginBus::global(cx).unwrap().modal_for(None).unwrap();
+            assert!(matches!(
+                global.spec.kind,
+                PluginModalKind::Confirm { request_id: 1, .. }
+            ));
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
     fn closing_a_background_owner_only_dismisses_its_prompt(cx: &mut TestAppContext) {
         cx.update(theme::init);
         let a = cx.add_window(PluginOverlayView::new_in_window);

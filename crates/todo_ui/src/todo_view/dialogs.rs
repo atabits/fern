@@ -258,6 +258,9 @@ impl TodoView {
     }
 
     pub(super) fn start_rename_section(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_current_view_archived_list() {
+            return;
+        }
         self.commit_section_rename(cx);
         self.overlays.section_menu = None;
         self.kanban.column_menu = None;

@@ -528,11 +528,12 @@ impl AppView {
             window.activate_window();
             return false;
         }
-        self.finish_close(cx);
+        self.finish_close(window, cx);
         true
     }
 
-    pub(crate) fn finish_close(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn finish_close(&mut self, window: &Window, cx: &mut Context<Self>) {
+        SessionRestore::closing(self, window, cx);
         self.flush_window_state(cx);
         self.unmount_all_plugin_views(cx);
     }

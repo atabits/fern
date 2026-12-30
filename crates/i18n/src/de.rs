@@ -1128,6 +1128,7 @@ pub const DE: Strings = Strings {
     batch_complete: "Erledigen",
     batch_reopen: "Wieder öffnen",
     batch_merge: "Aufgaben zusammenführen",
+    batch_merge_into_subtask: "Eine Aufgabe kann nicht in eine ihrer Unteraufgaben integriert werden.",
     in_progress: "In Arbeit",
     mark_in_progress: "Als In Arbeit markieren",
     clear_in_progress: "„In Arbeit“ entfernen",

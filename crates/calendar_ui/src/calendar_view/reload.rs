@@ -31,6 +31,16 @@ struct CalendarSnapshot {
     focus: Vec<fern_core::FocusSession>,
 }
 
+// A holiday before the visible range can move every subsequent occurrence.
+fn first_holiday_repeat(tasks: &[Task]) -> Option<NaiveDate> {
+    tasks
+        .iter()
+        .filter(|task| !task.is_closed() && !task.is_deleted())
+        .filter(|task| task.repeat.as_ref().is_some_and(|rule| rule.skip_holidays))
+        .filter_map(|task| task.due_date)
+        .min()
+}
+
 impl CalendarView {
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.refresh.set_active(active, cx) {
@@ -63,8 +73,26 @@ impl CalendarView {
     }
 
     /// The tasks a day shows, as View Options say.
-    pub(super) fn tasks_on(&self, date: NaiveDate) -> Vec<&Task> {
-        self.tasks.iter().filter(|t| self.options.shows_task(t, date)).collect()
+    pub(super) fn tasks_on(&self, date: NaiveDate, cx: &App) -> Vec<&Task> {
+        let holidays = self.repeat_holidays(date, cx);
+        self.tasks
+            .iter()
+            .filter(|t| {
+                self.options
+                    .shows_task_with_holidays(t, date, |d| holidays.contains(&d))
+            })
+            .collect()
+    }
+
+    pub(super) fn repeat_holidays(&self, until: NaiveDate, cx: &App) -> HashSet<NaiveDate> {
+        if self.options.show_repeats
+            && let Some(from) = first_holiday_repeat(&self.tasks)
+            && from < until
+        {
+            calendar_year::holiday_dates_in_range(&self.countdowns, from, until, cx)
+        } else {
+            HashSet::new()
+        }
     }
 
     /// A task's color, by its list, first tag or priority as View Options → Color By says.
@@ -205,12 +233,10 @@ impl CalendarView {
         let snapshot = self.store.read_snapshot(|store| {
             let options = store.calendar_options()?;
             let tasks = store.tasks()?;
-            let holidays = if agenda && tasks.iter().any(|task| {
-                !task.is_closed() && !task.is_deleted() && task.due_date.is_some()
-                    && task.repeat.as_ref().is_some_and(|rule| rule.skip_holidays)
-            }) {
-                let from = self.agenda_start();
-                store.holiday_dates(from, from + chrono::Duration::days(AGENDA_DAYS))?
+            let repeat_start = first_holiday_repeat(&tasks);
+            let holidays = if agenda && let Some(from) = repeat_start {
+                let until = self.agenda_start() + chrono::Duration::days(AGENDA_DAYS);
+                store.holiday_dates(from, until)?
             } else {
                 HashSet::new()
             };
@@ -221,7 +247,18 @@ impl CalendarView {
                 lists: store.lists()?,
                 preferences: store.preferences()?,
                 tags: store.tags()?,
-                countdowns: if options.show_countdowns { store.countdowns()? } else { Vec::new() },
+                countdowns: if options.show_countdowns {
+                    store.countdowns()?
+                } else if !agenda && options.show_repeats && repeat_start.is_some() {
+                    // Hiding the cards does not change which days are holidays.
+                    store
+                        .countdowns()?
+                        .into_iter()
+                        .filter(|c| c.kind == fern_core::CountdownKind::Holiday)
+                        .collect()
+                } else {
+                    Vec::new()
+                },
                 habits: if show_habits { store.habits()? } else { Vec::new() },
                 checkins: if show_habits { store.all_habit_checkins()? } else { Default::default() },
                 focus: if !agenda && options.show_focus { store.focus_sessions()? } else { Vec::new() },
@@ -396,7 +433,7 @@ impl CalendarView {
         cx.notify();
     }
 
-    /// The Agenda starts today in the current month, and on the first day of a later one.
+    /// Without an explicit selection, Agenda starts today or on the first day of a later month.
     pub(super) fn agenda_start(&self) -> NaiveDate {
         self.selected_day.unwrap_or_else(|| Local::now().date_naive().max(self.month))
     }
@@ -409,6 +446,11 @@ impl CalendarView {
     }
 
     pub(super) fn shift(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if self.mode == CalendarMode::Agenda {
+            let month = calendar::add_months(self.toolbar_month(cx), delta);
+            self.select_month(month.year(), month.month(), cx);
+            return;
+        }
         if !self.can_shift(delta) || !self.finish_task_before_navigation(cx) {
             return;
         }
@@ -423,9 +465,6 @@ impl CalendarView {
         self.open_event = None;
         match self.mode {
             CalendarMode::Month => self.month = calendar::add_months(self.month, delta),
-            CalendarMode::Agenda => {
-                self.month = calendar::add_months(calendar::month_start(self.agenda_start()), delta);
-            }
             mode => {
                 let step = match mode {
                     CalendarMode::Day => 1,
@@ -511,7 +550,8 @@ impl CalendarView {
         let target = if today.year() == year && today.month() == month { today } else { first };
         self.month = first;
         self.anchor = target;
-        self.selected_day = None;
+        // Explicit navigation may go earlier than the default start of the agenda.
+        self.selected_day = (self.mode == CalendarMode::Agenda && target < today).then_some(target);
         self.sidebar_month = None;
         self.month_picker_open = None;
         self.year_day = None;

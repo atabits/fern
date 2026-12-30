@@ -238,3 +238,30 @@ fn closed_editor_cannot_reroute_submissions_to_its_popup_or_another_note(cx: &mu
     cx.run_until_parked();
     assert!(weak.upgrade().is_none(), "bindings must not form a cycle with the editing session");
 }
+
+#[gpui::test]
+fn failed_subtask_submission_keeps_text(cx: &mut TestAppContext) {
+    init(cx);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Owner").unwrap();
+    let (detail, mut owner) = editor(store.clone(), task.clone(), cx);
+    owner.update(|window, cx| {
+        detail.update(cx, |detail, cx| {
+            detail.subtask_open = true;
+            detail
+                .subtask_input
+                .update(cx, |input, cx| input.set_text("Retry me", cx));
+            window.focus(&detail.subtask_input.focus_handle(cx), cx);
+            cx.notify();
+        })
+    });
+    store.delete_task(task.id).unwrap();
+    owner.simulate_keystrokes("enter");
+    owner.update(|_, cx| assert_eq!(detail.read(cx).subtask_input.read(cx).text(), "Retry me"));
+    store.restore_task(task.id).unwrap();
+    owner.simulate_keystrokes("enter");
+    let saved = store.subtasks(task.id).unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].title, "Retry me");
+    owner.update(|_, cx| assert!(detail.read(cx).subtask_input.read(cx).text().is_empty()));
+}

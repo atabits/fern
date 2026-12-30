@@ -41,6 +41,7 @@ mod task_mutations;
 mod templates;
 mod tree_sections;
 
+pub use batch::MergeIntoDescendant;
 pub use schedule::{ScheduleChange, ScheduleTarget};
 pub use task_mutations::{RepeatCompletion, TaskTextPatch, TextCommit, TextEdit};
 pub use backups::{BackupEntry, TableCounts, is_safe_attachment_name, list_backups};

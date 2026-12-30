@@ -231,15 +231,17 @@ fn refresh_badge_count(store: &Store, mode: BadgeCountMode) {
 /// When more than one workspace is open, use normal minimization. This
 /// keeps each window individually reachable from the OS window switcher.
 pub fn hide_to_tray_if_enabled(window: &Window, cx: &App) -> bool {
-    crate::window_registry::WindowRegistry::workspaces(cx).len() == 1
+    crate::window_registry::WindowRegistry::documents(cx).len() == 1
+        && crate::window_registry::WindowRegistry::mru(cx).is_some_and(|w| w.window_id() == window.window_handle().window_id())
         && platform::hide_to_tray_if_enabled(window)
 }
 
 /// Native minimize buttons on macOS and Windows can bypass GPUI actions.
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn update_minimize_target(cx: &mut App) {
-    let workspaces = crate::window_registry::WindowRegistry::workspaces(cx);
-    if let [only] = workspaces.as_slice()
+    let windows = crate::window_registry::WindowRegistry::documents(cx);
+    if let [only] = windows.as_slice()
+        && crate::window_registry::WindowRegistry::mru(cx) == Some(*only)
         && only.update(cx, |_, window, _| platform::set_minimize_target(Some(window))).is_ok()
     {
         return;

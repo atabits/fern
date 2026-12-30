@@ -100,6 +100,11 @@ impl Focusable for MatrixView {
 }
 
 impl MatrixView {
+    pub fn selected_task(&self) -> Option<Id> {
+        self.task_menu.map(|(id, _)| id).or(self.detail_task).or(self.selected_task)
+            .filter(|id| self.tasks.iter().any(|task| task.id == *id && !task.is_deleted()))
+    }
+
     pub fn new(store: Rc<Store>, cx: &mut Context<Self>) -> Self {
         Self::new_with_active(store, true, cx)
     }

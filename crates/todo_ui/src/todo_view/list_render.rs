@@ -1558,7 +1558,7 @@ impl TodoView {
             // window controls stay above the tabs, including in fullscreen.
             .when(browser, |el| el.bg(band).pt(desktop_common::layout::title_bar_height(window, cx)).gap(px(project_tabs::HEADER_GAP)))
             .when(!browser, |el| el.mt(crate::title_bar::header_inset(window, cx)).min_h(px(60.)).py(px(6.)).gap_2())
-            .child(
+            .when(self.focused.is_none(), |el| el.child(
                 div()
                     .flex_none()
                     .when(cfg!(test), |el| el.debug_selector(|| "todo-header-toggle-sidebar".to_owned()))
@@ -1568,7 +1568,7 @@ impl TodoView {
                             .tooltip(Tooltip::text(strings.toggle_sidebar))
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_lists(cx))),
                     ),
-            )
+            ))
             .child(if matches!(self.view, View::Search(_)) {
                 div()
                     .flex_1()

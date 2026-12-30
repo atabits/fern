@@ -130,7 +130,7 @@ impl TodoView {
 
     pub(in crate::todo_view) fn uses_tab_bar(&self) -> bool {
         let nav = &self.projects;
-        self.uses_task_header() && match self.preferences.tab_bar {
+        self.focused.is_none() && self.uses_task_header() && match self.preferences.tab_bar {
             TabBarMode::Always => true,
             TabBarMode::Never => false,
             TabBarMode::Automatic => !nav.pins.is_empty() || !nav.smart.is_empty()
@@ -469,7 +469,7 @@ impl TodoView {
                 }
                 cx.notify();
             }
-            Notice::Error => {}
+            Notice::Error | Notice::TransferFailed => {}
         }
     }
 }

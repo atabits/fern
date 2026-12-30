@@ -394,7 +394,7 @@ pub const PL: Strings = Strings {
         "Przypnij", "Kolor", "Rozwiń / Zwiń", "Wyrównaj do góry", "Wyrównaj do lewej", "Wyrównaj do prawej",
         // Zoom (63..66)
         "Powiększ", "Pomniejsz", "Przywróć skalę",
-        "Nowe okno", "Zamknij okno",
+        "Nowe okno", "Zamknij okno", "Otwórz w nowym oknie",
     ],
     shortcut_groups: [
         "Ogólne",
@@ -1090,6 +1090,12 @@ pub const PL: Strings = Strings {
     window_menu: "Okno",
     new_window: "Nowe okno",
     open_in_new_window: "Otwórz w nowym oknie",
+    open_focused_window: "Otwórz w osobnym oknie skupienia",
+    expand_to_workspace: "Rozwiń do obszaru roboczego",
+    move_to_new_window: "Przenieś do nowego okna",
+    move_to_window: "Przenieś do okna…",
+    tab_move_failed: "Nie udało się przenieść karty. Szkice pozostały tutaj.",
+    window_item_unavailable: "Ten element nie jest już dostępny.",
     close_window: "Zamknij okno",
     editing_elsewhere: "Edycja w innym oknie",
     text_conflict: "Zadanie zmieniło się w trakcie edycji.",

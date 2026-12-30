@@ -394,7 +394,7 @@ pub const TR: Strings = Strings {
         "Sabitle", "Renk", "Genişlet / Daralt", "Üste hizala", "Sola hizala", "Sağa hizala",
         // Zoom (63..66)
         "Yakınlaştır", "Uzaklaştır", "Yakınlaştırmayı sıfırla",
-        "Yeni pencere", "Pencereyi kapat",
+        "Yeni pencere", "Pencereyi kapat", "Yeni pencerede aç",
     ],
     shortcut_groups: [
         "Genel",
@@ -1090,6 +1090,12 @@ pub const TR: Strings = Strings {
     window_menu: "Pencere",
     new_window: "Yeni pencere",
     open_in_new_window: "Yeni pencerede aç",
+    open_focused_window: "Odak penceresinde aç",
+    expand_to_workspace: "Çalışma alanına genişlet",
+    move_to_new_window: "Yeni pencereye taşı",
+    move_to_window: "Pencereye taşı…",
+    tab_move_failed: "Sekme taşınamadı. Taslaklarınız hâlâ burada.",
+    window_item_unavailable: "Bu öğe artık kullanılamıyor.",
     close_window: "Pencereyi kapat",
     editing_elsewhere: "Başka bir pencerede düzenleniyor",
     text_conflict: "Siz düzenleme yaparken bu görev değişti.",

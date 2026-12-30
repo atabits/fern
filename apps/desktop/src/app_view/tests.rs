@@ -5,6 +5,10 @@ use crate::sync_loop::format_sync_error;
 use crate::reminders::{Notice, Target};
 use desktop_common::plugin_bus::PluginNavAction;
 
+mod focused;
+mod transfer;
+mod windows;
+
 fn builtins_of(items: &[RailItemId]) -> Vec<fern_core::RailSection> {
     items
         .iter()

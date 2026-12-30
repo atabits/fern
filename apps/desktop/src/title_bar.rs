@@ -22,6 +22,7 @@ use crate::release_notes::ReleaseNotes;
 use crate::updater::Status;
 
 use desktop_common::layout::MACOS_MAIN_TRAFFIC_LIGHTS as TRAFFIC_LIGHTS;
+use desktop_common::window_chrome::{WindowDragState, apply_drag_strip};
 pub use desktop_common::layout::{
     LINUX_WINDOW_ROUNDING as ROUNDING, sidebar_top_inset, title_bar_height as height,
 };
@@ -38,7 +39,7 @@ pub fn window_options() -> (TitlebarOptions, WindowDecorations) {
 
 pub struct TitleBar {
     /// Linux and macOS: a press on the bar turns into a window move once the mouse moves.
-    should_move: bool,
+    drag: WindowDragState,
     /// Optional contrast override for caption buttons (e.g., Life Clock Classic B&W white right half).
     caption_appearance: Option<theme::Appearance>,
     _updates: Option<gpui::Subscription>,
@@ -68,7 +69,7 @@ impl TitleBar {
             })
         });
         Self {
-            should_move: false,
+            drag: WindowDragState::default(),
             caption_appearance: None,
             _updates: updates,
         }
@@ -143,84 +144,66 @@ impl TitleBar {
 impl Render for TitleBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let update_buttons = self.update_buttons(cx);
-        let decorations = window.window_decorations();
-        let client_side = matches!(decorations, Decorations::Client { .. });
-        let fullscreen = window.is_fullscreen();
-        let linux = cfg!(any(target_os = "linux", target_os = "freebsd"));
-        let mac = cfg!(target_os = "macos");
-        let windows = cfg!(target_os = "windows");
-        let strip_height = height(window, cx);
-        let buttons = if windows {
-            Some(WindowButtonLayout {
-                left: [None; 3],
-                right: [Some(WindowButton::Minimize), Some(WindowButton::Maximize), Some(WindowButton::Close)],
-            })
-        } else if linux && client_side {
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-            {
-                Some(cx.button_layout().unwrap_or_else(WindowButtonLayout::linux_default))
-            }
-            #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-            {
-                None
-            }
-        } else {
-            None
-        };
-        let caption_appearance = self.caption_appearance;
-        let side = |buttons: [Option<WindowButton>; 3], id: &'static str, appearance| {
-            buttons.iter().any(Option::is_some).then(|| {
-                WindowButtons {
-                    id,
-                    buttons,
-                    caption_appearance: appearance,
-                }
-                .into_any_element()
-            })
-        };
-        // Only right-side buttons sit over the white future half of Life Clock Classic B&W;
-        // left-side buttons (Linux GNOME/macOS-style layout) sit over the rail / dark past half.
-        let left_buttons = buttons.and_then(|b| side(b.left, "left-window-buttons", None)).filter(|_| !fullscreen);
-        let right_buttons = buttons.and_then(|b| side(b.right, "right-window-buttons", caption_appearance)).filter(|_| !fullscreen);
-
-        h_flex()
+        let (left_buttons, right_buttons) = caption_buttons(self.caption_appearance, window, cx);
+        div().flex().items_center()
             .id("title-bar")
             .debug_selector(|| "title-bar".to_owned())
-            .when(!fullscreen, |bar| bar.window_control_area(WindowControlArea::Drag))
             .absolute()
             .top_0()
             .left_0()
             .right_0()
-            .h(strip_height)
-            .when(!windows && !fullscreen, |bar| {
-                bar.on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.should_move = true))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.should_move = false))
-                    .on_mouse_down_out(cx.listener(|this, _, _, _| this.should_move = false))
-                    .on_mouse_move(cx.listener(|this, _, window, _| {
-                        if this.should_move {
-                            this.should_move = false;
-                            window.start_window_move();
-                        }
-                    }))
-                    .on_click(move |event, window, _| {
-                        if event.click_count() != 2 {
-                            return;
-                        }
-                        if mac {
-                            window.titlebar_double_click();
-                        } else if window.window_controls().maximize && window.is_resizable() {
-                            window.zoom_window();
-                        }
-                    })
-            })
-            .when(linux && client_side && window.window_controls().window_menu, |bar| {
-                bar.on_mouse_down(MouseButton::Right, |event, window, _| window.show_window_menu(event.position))
+            .h(height(window, cx))
+            .when(!window.is_fullscreen(), |bar| {
+                apply_drag_strip(bar, |this: &mut TitleBar| &mut this.drag, window, cx)
             })
             .children(left_buttons)
             .child(div().flex_1().min_w_0().h_full())
             .children(update_buttons)
             .children(right_buttons)
     }
+}
+
+pub(crate) fn caption_buttons(
+    caption_appearance: Option<theme::Appearance>,
+    window: &Window,
+    _cx: &App,
+) -> (Option<AnyElement>, Option<AnyElement>) {
+    let windows = cfg!(target_os = "windows");
+    let linux = cfg!(any(target_os = "linux", target_os = "freebsd"));
+    let client_side = matches!(window.window_decorations(), Decorations::Client { .. });
+    let fullscreen = window.is_fullscreen();
+    let buttons = if windows {
+        Some(WindowButtonLayout {
+            left: [None; 3],
+            right: [Some(WindowButton::Minimize), Some(WindowButton::Maximize), Some(WindowButton::Close)],
+        })
+    } else if linux && client_side {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            Some(_cx.button_layout().unwrap_or_else(WindowButtonLayout::linux_default))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        {
+            None
+        }
+    } else {
+        None
+    };
+    let side = |buttons: [Option<WindowButton>; 3], id: &'static str, appearance| {
+        buttons.iter().any(Option::is_some).then(|| {
+            WindowButtons {
+                id,
+                buttons,
+                caption_appearance: appearance,
+            }
+            .into_any_element()
+        })
+    };
+    // Only right-side buttons sit over the white future half of Life Clock Classic B&W;
+    // left-side buttons (Linux GNOME/macOS-style layout) sit over the rail / dark past half.
+    let left_buttons = buttons.and_then(|b| side(b.left, "left-window-buttons", None)).filter(|_| !fullscreen);
+    let right_buttons = buttons.and_then(|b| side(b.right, "right-window-buttons", caption_appearance)).filter(|_| !fullscreen);
+    (left_buttons, right_buttons)
 }
 
 /// The minimize, maximize and close buttons on one side of the bar.

@@ -98,7 +98,7 @@ impl ExitCoordinator {
                 return false;
             }
         }
-        for handle in WindowRegistry::workspaces(cx) {
+        for handle in WindowRegistry::documents(cx) {
             let ready = handle.update(cx, |view, window, cx| {
                 if view.prepare_exit(intent, window, cx) {
                     true
@@ -117,7 +117,7 @@ impl ExitCoordinator {
 
     pub(crate) fn finish(cx: &mut App) {
         Self::cancel(cx);
-        for handle in WindowRegistry::workspaces(cx).into_iter().rev() {
+        for handle in WindowRegistry::documents(cx).into_iter().rev() {
             let _ = handle.update(cx, |view, _, cx| view.finish_close(cx));
         }
         if let Some(settings) = WindowRegistry::settings(cx) {

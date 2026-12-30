@@ -12,6 +12,17 @@ use ui::prelude::*;
 use crate::layout;
 use crate::paths;
 
+pub const FOCUSED_HEADER_HEIGHT: Pixels = px(44.);
+
+/// Caption height in window coordinates, including an inline focused header.
+pub fn document_header_height(window: &Window, cx: &App) -> Pixels {
+    if crate::window_requests::focused_target(window, cx).is_some() {
+        FOCUSED_HEADER_HEIGHT
+    } else {
+        layout::title_bar_height(window, cx)
+    }
+}
+
 /// Per-view drag state for Linux/macOS custom title-bar drag strips.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WindowDragState {

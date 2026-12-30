@@ -41,6 +41,7 @@ pub enum MenuAction {
     Focus(bool),
     Duplicate,
     CopyLink,
+    OpenInNewWindow,
     /// The original's "Open as Sticky Note".
     StickyNote,
     Convert,
@@ -411,6 +412,9 @@ pub fn render<V: TagMenuHost>(
         .child(item("task-menu-duplicate", IconName::Copy, strings.duplicate, MenuAction::Duplicate, cx))
         .child(item("task-menu-link", IconName::Link, strings.copy_link, MenuAction::CopyLink, cx))
         .child(div().py_1().child(Divider::horizontal()))
+        .child(div().debug_selector(|| "task-menu-new-window".to_owned()).child(
+            item("task-menu-new-window", IconName::SquareArrowOutUpRight, strings.open_in_new_window, MenuAction::OpenInNewWindow, cx),
+        ))
         .child(item("task-menu-sticky", IconName::StickyNote, strings.open_sticky_note, MenuAction::StickyNote, cx))
         .when(can_convert, |el| {
             let label = if note { strings.convert_to_task } else { strings.convert_to_note };

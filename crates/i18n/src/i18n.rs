@@ -556,7 +556,7 @@ pub struct Strings {
     pub reload_keymap: &'static str,
     pub keymap_errors: &'static str,
     /// Labels of `keymap::SHORTCUT_SPECS`, in order.
-    pub shortcut_labels: [&'static str; 68],
+    pub shortcut_labels: [&'static str; 69],
     /// Section titles in Settings → Shortcuts: General, Global, New Task, Quick Add, Edit Task,
     /// Navigation, Switch Views, Focus, Sticky Note.
     pub shortcut_groups: [&'static str; 9],
@@ -1264,6 +1264,12 @@ pub struct Strings {
     pub window_menu: &'static str,
     pub new_window: &'static str,
     pub open_in_new_window: &'static str,
+    pub open_focused_window: &'static str,
+    pub expand_to_workspace: &'static str,
+    pub move_to_new_window: &'static str,
+    pub move_to_window: &'static str,
+    pub tab_move_failed: &'static str,
+    pub window_item_unavailable: &'static str,
     pub close_window: &'static str,
     pub editing_elsewhere: &'static str,
     pub text_conflict: &'static str,

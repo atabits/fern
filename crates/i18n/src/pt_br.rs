@@ -394,7 +394,7 @@ pub const PT_BR: Strings = Strings {
         "Fixar", "Cor", "Expandir / Recolher", "Alinhar ao topo", "Alinhar à esquerda", "Alinhar à direita",
         // Zoom (63..66)
         "Aumentar zoom", "Diminuir zoom", "Redefinir zoom",
-        "Nova janela", "Fechar janela",
+        "Nova janela", "Fechar janela", "Abrir em nova janela",
     ],
     shortcut_groups: [
         "Geral",
@@ -1090,6 +1090,12 @@ pub const PT_BR: Strings = Strings {
     window_menu: "Janela",
     new_window: "Nova janela",
     open_in_new_window: "Abrir em nova janela",
+    open_focused_window: "Abrir em janela de foco",
+    expand_to_workspace: "Expandir para o espaço de trabalho",
+    move_to_new_window: "Mover para nova janela",
+    move_to_window: "Mover para a janela…",
+    tab_move_failed: "Não foi possível mover a aba. Seus rascunhos continuam aqui.",
+    window_item_unavailable: "Este item não está mais disponível.",
     close_window: "Fechar janela",
     editing_elsewhere: "Em edição em outra janela",
     text_conflict: "A tarefa foi alterada enquanto você a editava.",

@@ -477,6 +477,7 @@ impl CalendarView {
             MenuAction::AddSubtask => cx.emit(OpenTaskPicker(id, "subtask")),
             MenuAction::Focus(stopwatch) => cx.emit(crate::task_detail::StartFocus(id, task.title, stopwatch)),
             MenuAction::CopyLink => cx.write_to_clipboard(gpui::ClipboardItem::new_string(fern_core::link::task_link(id))),
+            MenuAction::OpenInNewWindow => desktop_common::window_requests::FocusedTarget::Task(id).open(cx),
             MenuAction::StickyNote => crate::sticky_opener::open_sticky_note(self.store.clone(), id, cx),
             MenuAction::Delete => {
                 if let Err(err) = self.store.delete_task(id) {

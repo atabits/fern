@@ -423,6 +423,9 @@ fn install_listener(
                 Event::Pressed(Hotkey::ShowHide) => WindowRouter::toggle(cx),
                 Event::Pressed(Hotkey::FocusMini) => crate::runtime::AppRuntime::toggle_focus_mini(cx),
                 Event::Pressed(Hotkey::PinWindow) => {
+                    if WindowRouter::toggle_focused_pin(cx) {
+                        return;
+                    }
                     let store = cx.global::<GlobalHotkeys>().store.clone();
                     let next = !crate::tray::TrayPrefs::current(&store, cx).always_on_top;
                     if let Err(err) = crate::tray::set_always_on_top(&store, next, cx) {

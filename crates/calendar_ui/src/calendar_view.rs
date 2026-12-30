@@ -198,6 +198,12 @@ impl Focusable for CalendarView {
 }
 
 impl CalendarView {
+    pub fn window_target(&self) -> desktop_common::window_requests::FocusedTarget {
+        use desktop_common::window_requests::FocusedTarget;
+        self.context_menu.as_ref().map(|menu| menu.id).or_else(|| self.card.map(|card| card.task))
+            .map(FocusedTarget::Task).unwrap_or(FocusedTarget::Calendar)
+    }
+
     pub fn new(store: Rc<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::new_with_active(store, window, true, cx)
     }
@@ -996,9 +1002,12 @@ impl Render for CalendarView {
         let shown_month = self.toolbar_month(cx);
         let title_text = self.toolbar_title(strings, cx);
         let transition = self.page_transition(window, cx);
-        let sidebar = ui::motion::value(
-            "calendar-sidebar-width", f32::from(self.sidebar_open), ui::motion::PANEL, window, cx,
-        );
+        let focused = desktop_common::window_requests::focused_target(window, cx).is_some();
+        let sidebar = if focused {
+            0.
+        } else {
+            ui::motion::value("calendar-sidebar-width", f32::from(self.sidebar_open), ui::motion::PANEL, window, cx)
+        };
         let can_pick_month = self.mode != CalendarMode::Year;
         let toolbar = h_flex()
             .debug_selector(|| "calendar-toolbar".to_owned())
@@ -1008,10 +1017,10 @@ impl Render for CalendarView {
             .pl(px(16.))
             .pr(px(12.))
             .gap_2()
-            .child(IconButton::new("calendar-toggle-sidebar", IconName::PanelLeft)
+            .when(!focused, |el| el.child(IconButton::new("calendar-toggle-sidebar", IconName::PanelLeft)
                 .toggle_state(self.sidebar_open)
                 .tip(strings.mini_calendar, ui::TipSide::Below)
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_calendar_sidebar(cx))))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_calendar_sidebar(cx)))))
             .child(
                 div().flex_1().min_w_0().flex().items_center().child(
                     div()

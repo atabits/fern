@@ -526,7 +526,7 @@ impl TodoView {
     }
 
     pub(super) fn start_new_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_lists = true;
+        self.show_lists = self.focused.is_none();
         self.open_list_dialog(None, None, window, cx);
     }
 
@@ -752,7 +752,7 @@ impl TodoView {
         self.overlays.confirm_delete = None;
         let result = self.store.delete_list_promoting_children(id, None);
         self.check(result);
-        if self.view == View::List(id) {
+        if self.focused.is_none() && self.view == View::List(id) {
             crate::data_version::data_changed(cx.entity_id(), cx);
             self.set_view(View::Inbox, cx);
             return;
@@ -769,7 +769,7 @@ impl TodoView {
                 let deleted_subtree = fern_core::ListTree::build(&self.lists).subtree_ids(id);
                 let result = self.store.delete_list(id);
                 self.check(result);
-                if matches!(self.view, View::List(cur) if deleted_subtree.contains(&cur)) {
+                if self.focused.is_none() && matches!(self.view, View::List(cur) if deleted_subtree.contains(&cur)) {
                     crate::data_version::data_changed(cx.entity_id(), cx);
                     self.set_view(View::Inbox, cx);
                     return;

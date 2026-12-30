@@ -394,7 +394,7 @@ pub const DE: Strings = Strings {
         "Anheften", "Farbe", "Auf- / Zuklappen", "Oben ausrichten", "Links ausrichten", "Rechts ausrichten",
         // Zoom (63..66)
         "Vergrößern", "Verkleinern", "Zoom zurücksetzen",
-        "Neues Fenster", "Fenster schließen",
+        "Neues Fenster", "Fenster schließen", "In neuem Fenster öffnen",
     ],
     shortcut_groups: [
         "Allgemein",
@@ -1090,6 +1090,12 @@ pub const DE: Strings = Strings {
     window_menu: "Fenster",
     new_window: "Neues Fenster",
     open_in_new_window: "In neuem Fenster öffnen",
+    open_focused_window: "In Fokusfenster öffnen",
+    expand_to_workspace: "Zum Arbeitsbereich erweitern",
+    move_to_new_window: "In neues Fenster verschieben",
+    move_to_window: "In Fenster verschieben…",
+    tab_move_failed: "Tab konnte nicht verschoben werden. Deine Entwürfe sind noch hier.",
+    window_item_unavailable: "Dieses Element ist nicht mehr verfügbar.",
     close_window: "Fenster schließen",
     editing_elsewhere: "Wird in einem anderen Fenster bearbeitet",
     text_conflict: "Diese Aufgabe wurde während der Bearbeitung geändert.",

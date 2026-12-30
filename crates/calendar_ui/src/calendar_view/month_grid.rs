@@ -1024,6 +1024,9 @@ impl CalendarView {
             .map(|(first_w, last_w)| self.bucket_range(first_w[0], last_w[6], today, cx));
         let banner_height = if has_horizon_banner { HORIZON_BANNER_HEIGHT } else { 0. };
         let grid_height = window.viewport_size().height
+            - if desktop_common::window_requests::focused_target(window, cx).is_some() {
+                desktop_common::window_chrome::FOCUSED_HEADER_HEIGHT
+            } else { px(0.) }
             - crate::title_bar::header_inset(window, cx)
             - crate::title_bar::frame_vertical_inset(window)
             - px(CALENDAR_HEADER_HEIGHT + WEEKDAY_HEADER_HEIGHT + banner_height + 1.);

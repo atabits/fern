@@ -394,7 +394,7 @@ pub const FR: Strings = Strings {
         "Épingler", "Couleur", "Déplier / Replier", "Aligner en haut", "Aligner à gauche", "Aligner à droite",
         // Zoom (63..66)
         "Zoom avant", "Zoom arrière", "Réinitialiser le zoom",
-        "Nouvelle fenêtre", "Fermer la fenêtre",
+        "Nouvelle fenêtre", "Fermer la fenêtre", "Ouvrir dans une nouvelle fenêtre",
     ],
     shortcut_groups: [
         "Général",
@@ -1090,6 +1090,12 @@ pub const FR: Strings = Strings {
     window_menu: "Fenêtre",
     new_window: "Nouvelle fenêtre",
     open_in_new_window: "Ouvrir dans une nouvelle fenêtre",
+    open_focused_window: "Ouvrir dans une fenêtre dédiée",
+    expand_to_workspace: "Agrandir en espace de travail",
+    move_to_new_window: "Déplacer vers une nouvelle fenêtre",
+    move_to_window: "Déplacer vers une fenêtre…",
+    tab_move_failed: "Impossible de déplacer cet onglet. Vos brouillons sont toujours ici.",
+    window_item_unavailable: "Cet élément n’est plus disponible.",
     close_window: "Fermer la fenêtre",
     editing_elsewhere: "Modification en cours dans une autre fenêtre",
     text_conflict: "Cette tâche a changé pendant que vous la modifiiez.",

@@ -144,8 +144,18 @@ impl ProjectTabs {
 
     pub fn keep(&mut self, store: &Store, id: Id) -> Result<()> {
         if !self.pins.contains(&id) {
-            self.ensure_open(store, id)?;
+            return self.keep_local(store, id);
         }
+        if self.preview == Some(id) {
+            self.preview = None;
+        }
+        Ok(())
+    }
+
+    /// A moved tab needs its own local slot even while a shared pin is
+    /// covering it. Unpinning elsewhere should reveal the destination tab.
+    pub fn keep_local(&mut self, store: &Store, id: Id) -> Result<()> {
+        self.ensure_open(store, id)?;
         if self.preview == Some(id) {
             self.preview = None;
         }
@@ -160,9 +170,21 @@ impl ProjectTabs {
     /// A plain navigation in a single-page window should not populate the
     /// closed-tab history. Keep pins, hidden slots and the last undo operation.
     pub fn leave_single(&mut self, store: &Store, id: Id) -> Result<()> {
+        self.remove_slot(store, id, true)
+    }
+
+    /// A transfer moves the ordinary slot without unpinning or closing the project.
+    pub fn detach(&mut self, store: &Store, id: Id) -> Result<()> {
+        self.remove_slot(store, id, false)?;
+        self.last_batch.retain(|&(closed, _)| closed != id);
+        self.closed.retain(|&(closed, _)| closed != id);
+        Ok(())
+    }
+
+    fn remove_slot(&mut self, store: &Store, id: Id, keep_pinned: bool) -> Result<()> {
         if self.open.contains(&id) {
             let mut saved = self.current(store)?;
-            if saved.pins.contains(&id) {
+            if keep_pinned && saved.pins.contains(&id) {
                 return Ok(());
             }
             saved.open.retain(|&item| item != id);
@@ -311,6 +333,29 @@ mod tests {
         let lists = store.lists().unwrap();
         let archived = ListTree::build(&lists).effectively_archived_ids();
         ProjectTabs::load(store).unwrap().visible(&lists, &archived)
+    }
+
+    #[test]
+    fn moving_a_pinned_tab_only_moves_its_local_slot_and_preserves_recent_visits() -> Result<()> {
+        let store = Store::open_in_memory()?;
+        let project = store.create_list("Studio")?.id;
+        let mut source = ProjectTabs::for_window(&store, true);
+        source.visit(&store, project)?;
+        source.toggle_pin(&store, project)?;
+        let mut destination = ProjectTabs::for_window(&store, false);
+        destination.keep_local(&store, project)?;
+        source.detach(&store, project)?;
+        let lists = store.lists()?;
+        let strip = |tabs: &ProjectTabs| tabs.strip(&lists, &HashSet::new());
+        assert_eq!(strip(&source), (vec![project], vec![]));
+        assert_eq!(strip(&destination), strip(&source));
+        ProjectTabs::for_window(&store, false).toggle_pin(&store, project)?;
+        source.refresh_shared(&store)?;
+        destination.refresh_shared(&store)?;
+        assert_eq!(strip(&source), (vec![], vec![]));
+        assert_eq!(strip(&destination), (vec![project], vec![]));
+        assert_eq!(visible(&store), (vec![], vec![project]));
+        Ok(())
     }
 
     #[test]

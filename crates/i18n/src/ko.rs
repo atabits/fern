@@ -394,7 +394,7 @@ pub const KO: Strings = Strings {
         "고정", "색상", "펼치기 / 접기", "위쪽 정렬", "왼쪽 정렬", "오른쪽 정렬",
         // Zoom (63..66)
         "확대", "축소", "배율 초기화",
-        "새 윈도우", "윈도우 닫기",
+        "새 윈도우", "윈도우 닫기", "새 윈도우에서 열기",
     ],
     shortcut_groups: [
         "일반",
@@ -1090,6 +1090,12 @@ pub const KO: Strings = Strings {
     window_menu: "윈도우",
     new_window: "새 윈도우",
     open_in_new_window: "새 윈도우에서 열기",
+    open_focused_window: "집중 창에서 열기",
+    expand_to_workspace: "작업 공간으로 확장",
+    move_to_new_window: "새 윈도우로 이동",
+    move_to_window: "다른 윈도우로 이동…",
+    tab_move_failed: "탭을 이동할 수 없습니다. 초안은 여기에 남아 있습니다.",
+    window_item_unavailable: "더 이상 사용할 수 없는 항목입니다.",
     close_window: "윈도우 닫기",
     editing_elsewhere: "다른 윈도우에서 편집 중",
     text_conflict: "편집하는 동안 이 작업이 변경되었습니다.",

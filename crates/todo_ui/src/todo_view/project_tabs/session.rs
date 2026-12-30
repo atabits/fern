@@ -33,16 +33,13 @@ fn read_row(value: &Value) -> Vec<Route> {
         .collect()
 }
 
-fn offset(handle: &gpui::ScrollHandle) -> [f32; 2] {
-    let p = handle.offset();
+fn offset(p: &Point<Pixels>) -> [f32; 2] {
     [p.x.into(), p.y.into()]
 }
 
-fn read_handle(value: &Value) -> gpui::ScrollHandle {
-    let handle = gpui::ScrollHandle::new();
+fn read_offset(value: &Value) -> Point<Pixels> {
     let pixel = |v: &Value| px(v.as_f64().unwrap_or_default().clamp(-10_000_000., 0.) as f32);
-    handle.set_offset(gpui::point(pixel(&value[0]), pixel(&value[1])));
-    handle
+    gpui::point(pixel(&value[0]), pixel(&value[1]))
 }
 
 impl Position {
@@ -65,7 +62,7 @@ impl Position {
     fn decode(view: View, data: &Value) -> Self {
         let columns = data["columns"].as_object().into_iter().flatten()
             .filter(|(key, _)| key.len() <= 96)
-            .take(128).map(|(k, v)| (k.clone(), read_handle(v))).collect();
+            .take(128).map(|(k, v)| (k.clone(), read_offset(v))).collect();
         let list = data["list"][0].as_u64().map(|ix| gpui::ListOffset {
             item_ix: ix.min(10_000_000) as usize,
             offset_in_item: px(data["list"][1].as_f64().unwrap_or_default().clamp(0., 8192.) as f32),
@@ -73,8 +70,10 @@ impl Position {
         Self {
             view,
             selected: data["selected"].as_str().and_then(|s| s.parse().ok()),
-            board: read_handle(&data["board"]),
-            timeline: read_handle(&data["timeline"]),
+            card: None,
+            board: read_offset(&data["board"]),
+            timeline: read_offset(&data["timeline"]),
+            timeline_from: None,
             columns,
             list,
         }
@@ -90,10 +89,12 @@ impl TodoView {
         Position {
             view: self.view.clone(),
             selected: self.selected.filter(|_| !self.is_multi_selecting()),
-            board: self.kanban.scroll.clone(),
-            timeline: self.timeline.scroll.clone(),
-            columns: self.kanban.col_scrolls.clone(),
-            list: (!self.uses_board_layout()).then(|| self.list_state.logical_scroll_top()),
+            card: self.card,
+            board: self.kanban.scroll.offset(),
+            timeline: self.timeline.scroll.offset(),
+            timeline_from: self.uses_timeline_layout().then_some(self.timeline.from),
+            columns: self.kanban.col_scrolls.iter().map(|(k, h)| (k.clone(), h.offset())).collect(),
+            list: (!self.uses_board_layout()).then(|| self.projects.list_top.unwrap_or_else(|| self.list_state.logical_scroll_top())),
         }
     }
 

@@ -466,12 +466,8 @@ impl TodoView {
         let next = !self.kanban.quick_add;
         let result = self.set_layout_setting("kanban:quick_add", if next { "1" } else { "0" });
         self.check(result);
+        self.stash_project_drafts(cx);
         self.kanban.quick_add = next;
-        if next {
-            self.kanban.column_add = None;
-        } else {
-            self.clear_kanban_quick_adds();
-        }
         self.sync_kanban_column_state(cx);
         cx.notify();
     }
@@ -610,7 +606,15 @@ impl TodoView {
             self.kanban.col_scrolls.entry(col.key.clone()).or_default();
         }
         self.kanban.col_scrolls.retain(|k, _| active_col_keys.contains(k));
+        // A section can disappear in another window. Keep the unsent text
+        // attached to its original target until it returns or is copied.
+        if let Some((key, target, _)) = &self.kanban.column_add
+            && !columns.iter().any(|col| &col.key == key && col.drop.as_ref() == Some(target))
+        {
+            self.stash_column_input(cx);
+        }
         self.sync_kanban_quick_adds(&columns, strings, cx);
+        self.restore_project_drafts(cx);
     }
 
     pub(super) fn sync_kanban_quick_adds(&mut self, columns: &[BoardCol], strings: &'static Strings, cx: &mut Context<Self>) {
@@ -661,8 +665,7 @@ impl TodoView {
             self.kanban.quick_adds.insert(key.clone(), (target.clone(), input));
             self.kanban.quick_add_subs.insert(key, cancel_sub);
         }
-        self.kanban.quick_adds.retain(|k, _| active_keys.contains(k));
-        self.kanban.quick_add_subs.retain(|k, _| active_keys.contains(k));
+        self.retain_board_inputs(&active_keys, cx);
     }
 
     /// A kanban column's "+": a field at the column's top; the task it adds takes the column's
@@ -671,6 +674,13 @@ impl TodoView {
         if self.is_current_view_archived_list() {
             return;
         }
+        let input = self.new_column_input(window, cx);
+        window.focus(&input.focus_handle(cx), cx);
+        self.kanban.column_add = Some((col_key, target, input));
+        cx.notify();
+    }
+
+    pub(super) fn new_column_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextInput> {
         let strings = i18n::t(cx);
         let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.add_task, cx));
         cx.subscribe(&input, |this, input, _: &Changed, cx| {
@@ -695,9 +705,7 @@ impl TodoView {
             cx.notify();
         })
         .detach();
-        window.focus(&input.focus_handle(cx), cx);
-        self.kanban.column_add = Some((col_key, target, input));
-        cx.notify();
+        input
     }
 
     pub(super) fn start_kanban_section_rename(&mut self, section: Id, window: &mut Window, cx: &mut Context<Self>) {
@@ -1137,7 +1145,7 @@ impl TodoView {
                                 el.on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                                     // GPUI captures the outside press before a title-bar close
                                     // or restart button can ask about the unsent task.
-                                    let caption = desktop_common::layout::title_bar_height(window, cx);
+                                    let caption = desktop_common::window_chrome::document_header_height(window, cx);
                                     let header = if this.uses_task_header() { px(project_tabs::TAB_HEIGHT) } else { px(0.) };
                                     if event.position.y < caption + header
                                         || this.draft_exit_open() || this.is_tab_navigation(event.position)

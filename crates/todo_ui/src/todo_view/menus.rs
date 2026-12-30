@@ -909,6 +909,20 @@ impl TodoView {
                 )
                 .into_any_element()
         };
+        let open_focused = |target: FocusedTarget, cx: &mut Context<Self>| {
+            div().debug_selector(|| "list-menu-focused-window".to_owned())
+                .child(ListItem::new("list-menu-focused-window")
+                    .height(px(34.))
+                    .start_slot(Icon::new(IconName::SquareArrowOutUpRight).color(Color::Icon))
+                    .child(Label::new(strings.open_focused_window).truncate())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.overlays.list_menu = None;
+                        this.overlays.header_menu_open = false;
+                        target.open(cx);
+                        cx.notify();
+                    })))
+                .into_any_element()
+        };
         match target {
             ListMenuTarget::List(id) => {
                 let tree = fern_core::ListTree::build(&self.lists);
@@ -928,6 +942,7 @@ impl TodoView {
                     open_window(View::List(id), cx),
                 ];
                 if !eff_archived {
+                    items.push(open_focused(FocusedTarget::Project(id), cx));
                     items.push(item(
                         "list-menu-add-subproject",
                         IconName::Plus,
@@ -1068,7 +1083,11 @@ impl TodoView {
                     .collect()
             }
             ListMenuTarget::Smart(view, list) => {
+                let target = FocusedTarget::for_view(&view);
                 let mut items = vec![open_window(view, cx)];
+                if let Some(target) = target {
+                    items.push(open_focused(target, cx));
+                }
                 if let Some(list) = list {
                     items.push(
                         ListItem::new("smart-hide")
@@ -1156,6 +1175,7 @@ impl TodoView {
             MenuAction::LinkParent => self.start_detail(id, "link-parent", window, cx),
             MenuAction::Focus(stopwatch) => cx.emit(StartFocus(id, task.title, stopwatch)),
             MenuAction::CopyLink => cx.write_to_clipboard(gpui::ClipboardItem::new_string(fern_core::link::task_link(id))),
+            MenuAction::OpenInNewWindow => FocusedTarget::Task(id).open(cx),
             MenuAction::StickyNote => crate::sticky_opener::open_sticky_note(self.store.clone(), id, cx),
             // Deleting goes the list's usual way, with its Undo.
             MenuAction::Delete => self.delete(id, cx),

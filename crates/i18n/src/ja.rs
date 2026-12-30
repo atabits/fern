@@ -394,7 +394,7 @@ pub const JA: Strings = Strings {
         "ピン留め", "色", "展開 / 折りたたむ", "上端に揃える", "左端に揃える", "右端に揃える",
         // Zoom (63..66)
         "拡大", "縮小", "倍率をリセット",
-        "新規ウインドウ", "ウインドウを閉じる",
+        "新規ウインドウ", "ウインドウを閉じる", "新しいウインドウで開く",
     ],
     shortcut_groups: [
         "一般",
@@ -1090,6 +1090,12 @@ pub const JA: Strings = Strings {
     window_menu: "ウインドウ",
     new_window: "新規ウインドウ",
     open_in_new_window: "新しいウインドウで開く",
+    open_focused_window: "専用ウインドウで開く",
+    expand_to_workspace: "ワークスペースに展開",
+    move_to_new_window: "新しいウインドウに移動",
+    move_to_window: "ウインドウに移動…",
+    tab_move_failed: "タブを移動できませんでした。下書きはここに残っています。",
+    window_item_unavailable: "この項目は利用できなくなりました。",
     close_window: "ウインドウを閉じる",
     editing_elsewhere: "別のウインドウで編集中",
     text_conflict: "編集中にこのタスクが変更されました。",

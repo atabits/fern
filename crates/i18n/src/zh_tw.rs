@@ -393,7 +393,7 @@ pub const ZH_TW: Strings = Strings {
         "釘選", "顏色", "展開 / 收合", "靠上對齊", "靠左對齊", "靠右對齊",
         // Zoom (63..66)
         "放大", "縮小", "重設縮放",
-        "新增視窗", "關閉視窗",
+        "新增視窗", "關閉視窗", "在新視窗中開啟",
     ],
     shortcut_groups: [
         "一般",
@@ -1090,6 +1090,12 @@ pub const ZH_TW: Strings = Strings {
     window_menu: "視窗",
     new_window: "新增視窗",
     open_in_new_window: "在新視窗中開啟",
+    open_focused_window: "在專注視窗中開啟",
+    expand_to_workspace: "展開為工作區",
+    move_to_new_window: "移到新視窗",
+    move_to_window: "移到視窗…",
+    tab_move_failed: "無法移動此分頁。草稿仍保留在這裡。",
+    window_item_unavailable: "此項目已無法使用。",
     close_window: "關閉視窗",
     editing_elsewhere: "正在其他視窗中編輯",
     text_conflict: "你編輯此任務時，內容已變更。",

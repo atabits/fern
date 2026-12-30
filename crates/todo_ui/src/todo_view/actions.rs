@@ -386,6 +386,15 @@ impl TodoView {
     }
 
     pub fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        if self.focused.is_some() && self.view != view {
+            if let Some(target) = FocusedTarget::for_view(&view) {
+                target.open(cx);
+            }
+            // A dialog may have created or duplicated the destination.
+            // Refresh this project's subprojects without changing its route.
+            self.reload_inner(false, false, cx);
+            return;
+        }
         self.overlays.header_menu_open = false;
         self.list_activity = None;
         if self.view != view {
@@ -741,6 +750,9 @@ impl TodoView {
     }
 
     pub fn toggle_lists(&mut self, cx: &mut Context<Self>) {
+        if self.focused.is_some() {
+            return;
+        }
         self.show_lists = !self.show_lists;
         cx.notify();
     }

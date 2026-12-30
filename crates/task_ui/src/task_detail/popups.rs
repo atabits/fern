@@ -46,6 +46,12 @@ impl TaskDetail {
             ListItem::new(id).height(px(34.)).start_slot(Icon::new(icon).color(Color::Icon)).child(Label::new(label))
         };
         let content = v_flex()
+            .when(!task.is_deleted(), |menu| menu.child(self.close_side_menu_on_hover(
+                item("more-new-window", IconName::SquareArrowOutUpRight, strings.open_in_new_window)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_popup(cx);
+                        this.open_in_new_window(cx);
+                    })), cx)))
             .when(self.sticky_style.is_some(), |menu| {
                 menu.when(!is_note, |menu| {
                     let label = if task.is_completed() { strings.reopen } else { strings.completed };

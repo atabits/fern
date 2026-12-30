@@ -1,6 +1,8 @@
 //! Resolve workspace destinations when an action is handled. No long-lived
 //! callback depends on the window that happened to open at launch.
 
+use desktop_common::window_chrome::{CsdWindowOptions, csd_window_options};
+use desktop_common::window_requests::{FocusedTarget, WindowRequests};
 use desktop_common::window_state::{self, MIN_HEIGHT, MIN_WIDTH};
 use fern_core::{View, link::DeepLink};
 use gpui::{
@@ -8,7 +10,7 @@ use gpui::{
     px, size,
 };
 
-use crate::actions::{CloseWindow, NewWindow, OpenSettings, Quit};
+use crate::actions::{CloseWindow, NewWindow, OpenInNewWindow, OpenSettings, Quit};
 use crate::app_view::AppView;
 use crate::runtime::AppRuntime;
 use crate::shutdown::ExitCoordinator;
@@ -19,6 +21,12 @@ pub(crate) struct WindowRouter {
     _closed: gpui::Subscription,
 }
 
+enum DocumentRequest {
+    Launch { first_start: bool, link: Option<DeepLink> },
+    Workspace(Option<View>),
+    Focused(FocusedTarget),
+}
+
 impl Global for WindowRouter {}
 
 impl WindowRouter {
@@ -26,13 +34,18 @@ impl WindowRouter {
         let closed = cx.on_window_closed(|cx, id| {
             if WindowRegistry::closed(id, cx) && !Self::keep_running(cx) {
                 cx.defer(|cx| {
-                    if WindowRegistry::mru(cx).is_none() && !Self::keep_running(cx) {
+                    if WindowRegistry::documents(cx).is_empty() && !Self::keep_running(cx) {
                         ExitCoordinator::quit(cx);
                     }
                 });
             }
         });
         cx.set_global(Self { _closed: closed });
+        cx.set_global(WindowRequests {
+            open: |target, cx| { Self::open_focused(target, cx); },
+            target: WindowRegistry::target,
+            destinations: WindowRegistry::destinations,
+        });
         cx.on_action(|_: &NewWindow, cx| Self::request(None, cx));
         cx.on_action(|_: &Quit, cx| {
             cx.defer(|cx| {
@@ -40,7 +53,7 @@ impl WindowRouter {
             })
         });
         cx.on_action(|_: &CloseWindow, cx| {
-            let target = cx.active_window().or_else(|| WindowRegistry::mru(cx).map(Into::into));
+            let target = cx.active_window().or_else(|| WindowRegistry::front_document(cx).map(Into::into));
             if let Some(target) = target {
                 cx.defer(move |cx| Self::close(target, cx));
             }
@@ -62,6 +75,7 @@ impl WindowRouter {
             ]),
             Menu::new(strings.window_menu).items([
                 MenuItem::action(strings.new_window, NewWindow),
+                MenuItem::action(strings.open_in_new_window, OpenInNewWindow),
                 MenuItem::action(strings.close_window, CloseWindow),
             ]),
         ]);
@@ -94,52 +108,145 @@ impl WindowRouter {
         });
     }
 
-    pub(crate) fn launch(first_start: bool, link: Option<DeepLink>, cx: &mut App) -> anyhow::Result<Workspace> {
-        Self::create(None, Some((first_start, link)), cx)
+    pub(crate) fn request_tab_move(source: Workspace, request: todo_ui::MoveTab, cx: &mut App) {
+        cx.defer(move |cx| Self::move_tab_with(source, request, |cx| Self::open(None, cx), cx));
     }
 
-    pub(crate) fn open(route: Option<View>, cx: &mut App) -> Option<Workspace> {
-        match Self::create(route, None, cx) {
-            Ok(handle) => Some(handle),
-            Err(err) => {
-                desktop_common::logging::log_error("window", format!("failed to open workspace: {err:#}"));
-                None
-            }
+    pub(crate) fn move_tab_with(
+        source: Workspace,
+        request: todo_ui::MoveTab,
+        create: impl FnOnce(&mut App) -> Option<Workspace>,
+        cx: &mut App,
+    ) {
+        let transfer = source.update(cx, |view, _, cx| view.prepare_tab_move(&request, cx)).ok().flatten();
+        let moved = transfer.is_some_and(|transfer| {
+            let destination = match request.destination {
+                None => create(cx),
+                Some(id) => WindowRegistry::workspaces(cx).into_iter().find(|w| w.window_id() == id && *w != source),
+            };
+            let Some(destination) = destination else { return false };
+            let new_window = request.destination.is_none();
+            destination.update(cx, |view, window, cx| {
+                if !view.accept_tab(source, transfer, new_window, window, cx) {
+                    if new_window {
+                        window.remove_window();
+                    }
+                    return false;
+                }
+                if !new_window {
+                    tray::restore_window(window);
+                }
+                window.activate_window();
+                true
+            }).unwrap_or(false)
+        });
+        if !moved {
+            let _ = source.update(cx, |view, _, cx| view.tab_move_failed(cx));
         }
     }
 
-    fn create(
-        route: Option<View>,
-        launch: Option<(bool, Option<DeepLink>)>,
-        cx: &mut App,
-    ) -> anyhow::Result<Workspace> {
+    pub(crate) fn launch(first_start: bool, link: Option<DeepLink>, cx: &mut App) -> anyhow::Result<Workspace> {
+        Self::create(DocumentRequest::Launch { first_start, link }, cx)
+    }
+
+    fn try_create(request: DocumentRequest, cx: &mut App) -> Option<Workspace> {
+        Self::create(request, cx).inspect_err(|err| {
+            desktop_common::logging::log_error("window", format!("failed to open window: {err:#}"));
+        }).ok()
+    }
+
+    pub(crate) fn open(route: Option<View>, cx: &mut App) -> Option<Workspace> {
+        Self::try_create(DocumentRequest::Workspace(route), cx)
+    }
+
+    pub(crate) fn open_focused(target: FocusedTarget, cx: &mut App) -> Option<Workspace> {
+        let existing = WindowRegistry::entity(target, cx);
+        let handle = existing.or_else(|| Self::try_create(DocumentRequest::Focused(target), cx))?;
+        if let Err(err) = handle.update(cx, |_, window, _| {
+            if existing.is_some() {
+                tray::restore_window(window);
+            }
+            window.activate_window();
+        }) {
+            desktop_common::logging::log_error("window", format!("could not activate editor: {err:#}"));
+            return None;
+        }
+        Some(handle)
+    }
+
+    /// A focused window owns its pin, including when the configurable
+    /// system shortcut is used. Unsupported backends leave it off.
+    pub(crate) fn toggle_focused_pin(cx: &mut App) -> bool {
+        let Some(active) = cx.active_window().and_then(|window| window.downcast::<AppView>()) else {
+            return false;
+        };
+        if WindowRegistry::target(active.window_id(), cx).is_none() {
+            return false;
+        }
+        let _ = active.update(cx, |view, window, cx| view.toggle_topmost(window, cx));
+        true
+    }
+
+    fn create(request: DocumentRequest, cx: &mut App) -> anyhow::Result<Workspace> {
         let store = cx.global::<AppRuntime>().store.clone();
-        let parent = WindowRegistry::mru(cx).and_then(|handle| {
+        let target = match request {
+            DocumentRequest::Focused(target) => Some(target),
+            _ => None,
+        };
+        let dimensions = target.map(|target| {
+            let (width, height, min_width) = match target {
+                FocusedTarget::Task(_) => (540., 680., 390.),
+                FocusedTarget::Project(_) | FocusedTarget::Today => (820., 680., 420.),
+                FocusedTarget::Calendar => (1000., 720., 760.),
+                FocusedTarget::Focus => (840., 680., 600.),
+            };
+            let pad = desktop_common::layout::with_linux_csd_pad;
+            (pad(size(px(width), px(height))), pad(size(px(min_width), px(MIN_HEIGHT))))
+        });
+        let origin = cx.active_window().and_then(|w| w.downcast::<AppView>()).or_else(|| WindowRegistry::mru(cx));
+        let parent = origin.and_then(|handle| {
             handle
                 .update(cx, |_, window, cx| {
                     let display = window.display(cx);
-                    let bounds = window.window_bounds().get_bounds();
+                    let mut bounds = window.window_bounds().get_bounds();
+                    if let Some((preferred, _)) = dimensions {
+                        bounds.size = preferred;
+                    } else {
+                        bounds.size.width = bounds.size.width.max(px(MIN_WIDTH));
+                        bounds.size.height = bounds.size.height.max(px(MIN_HEIGHT));
+                    }
                     let bounds = cascade(bounds, display.as_ref().map(|d| d.visible_bounds()));
                     (WindowBounds::Windowed(bounds), display.map(|d| d.id()))
                 })
                 .ok()
         });
-        let (bounds, display_id) = parent.unwrap_or_else(|| (window_state::initial_window_bounds(&store, cx), None));
-        let (titlebar, decorations) = title_bar::window_options();
-        let options = WindowOptions {
-            window_bounds: Some(bounds),
-            display_id,
-            titlebar: Some(titlebar),
-            window_decorations: Some(decorations),
-            app_owns_titlebar_drag: true,
-            app_id: Some(desktop_common::app_id()),
-            window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
-            ..Default::default()
+        let display_id = parent.and_then(|(_, display)| display);
+        let options = if let Some((preferred, minimum)) = dimensions {
+            let mut opts = CsdWindowOptions::new(preferred, cx);
+            opts.title = Some("Fern".into());
+            opts.display_id = display_id;
+            opts.min_size = Some(minimum);
+            opts.bounds_override = parent.map(|(bounds, _)| bounds.get_bounds());
+            opts.traffic_light_position = Some(desktop_common::layout::MACOS_MAIN_TRAFFIC_LIGHTS);
+            csd_window_options(opts)
+        } else {
+            let bounds = parent.map(|(b, _)| b).unwrap_or_else(|| window_state::initial_window_bounds(&store, cx));
+            let (titlebar, decorations) = title_bar::window_options();
+            WindowOptions {
+                window_bounds: Some(bounds),
+                display_id,
+                titlebar: Some(titlebar),
+                window_decorations: Some(decorations),
+                app_owns_titlebar_drag: true,
+                app_id: Some(desktop_common::app_id()),
+                window_min_size: Some(size(px(MIN_WIDTH), px(MIN_HEIGHT))),
+                ..Default::default()
+            }
         };
         let handle = cx.open_window(options, |window, cx| {
             touch::init(window, cx);
             #[cfg(target_os = "linux")]
-            if parent.is_some() {
+            if let Some((bounds, _)) = parent {
                 // X11 window managers can replace the initial bounds when mapping.
                 // Reapply the cascade once, leaving Wayland placement to the compositor.
                 let origin = bounds.get_bounds().origin;
@@ -156,17 +263,16 @@ impl WindowRouter {
                     }
                 });
             }
-            if launch.is_some() {
+            if matches!(request, DocumentRequest::Launch { .. }) {
                 tray::init(window, &store, cx);
             }
-            let (first_start, link) = launch.unwrap_or_default();
             cx.new(|cx| {
-                let mut view = AppView::workspace(first_start, window, cx);
-                if let Some(route) = route {
-                    view.show_view(route, window, cx);
-                }
-                if let Some(link) = link {
-                    view.open_deep_link(link, window, cx);
+                let first_start = matches!(request, DocumentRequest::Launch { first_start: true, .. });
+                let mut view = AppView::document(first_start, target, window, cx);
+                match request {
+                    DocumentRequest::Workspace(Some(route)) => view.show_view(route, window, cx),
+                    DocumentRequest::Launch { link: Some(link), .. } => view.open_deep_link(link, window, cx),
+                    _ => {}
                 }
                 view
             })

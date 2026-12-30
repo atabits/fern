@@ -163,6 +163,10 @@ impl Focusable for HorizonsView {
 }
 
 impl HorizonsView {
+    pub fn selected_task(&self) -> Option<Id> {
+        self.detail_task
+    }
+
     pub fn new(store: Rc<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self::new_with_active(store, window, true, cx)
     }

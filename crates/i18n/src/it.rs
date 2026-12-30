@@ -394,7 +394,7 @@ pub const IT: Strings = Strings {
         "Fissa", "Colore", "Espandi / Comprimi", "Allinea in alto", "Allinea a sinistra", "Allinea a destra",
         // Zoom (63..66)
         "Ingrandisci", "Riduci", "Reimposta zoom",
-        "Nuova finestra", "Chiudi finestra",
+        "Nuova finestra", "Chiudi finestra", "Apri in una nuova finestra",
     ],
     shortcut_groups: [
         "Generali",
@@ -1090,6 +1090,12 @@ pub const IT: Strings = Strings {
     window_menu: "Finestra",
     new_window: "Nuova finestra",
     open_in_new_window: "Apri in una nuova finestra",
+    open_focused_window: "Apri in una finestra dedicata",
+    expand_to_workspace: "Espandi ad area di lavoro",
+    move_to_new_window: "Sposta in una nuova finestra",
+    move_to_window: "Sposta nella finestra…",
+    tab_move_failed: "Impossibile spostare la scheda. Le bozze sono ancora qui.",
+    window_item_unavailable: "Questo elemento non è più disponibile.",
     close_window: "Chiudi finestra",
     editing_elsewhere: "Modifica in corso in un’altra finestra",
     text_conflict: "L’attività è cambiata durante la modifica.",

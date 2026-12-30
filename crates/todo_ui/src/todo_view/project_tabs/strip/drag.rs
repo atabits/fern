@@ -32,6 +32,7 @@ struct Gesture {
     from: usize,
     press: Point<Pixels>,
     last: Cell<Instant>,
+    tear_off: Rc<Cell<Option<gpui::Bounds<Pixels>>>>,
 }
 
 struct Motion {
@@ -219,7 +220,9 @@ impl TodoView {
                 let tracks = routes.iter().enumerate()
                     .map(|(i, &r)| (r, Track::at([frame.layout.x(i)], now))).collect();
                 *state.motion.get_mut() = Some(Motion { source: route, tracks });
-                state.drag = Some(Gesture { frame, routes, from, press: state.down, last: Cell::new(now) });
+                state.drag = Some(Gesture {
+                    frame, routes, from, press: state.down, last: Cell::new(now), tear_off: Rc::default(),
+                });
                 cx.notify();
             });
             cx.new(|_| MovingTab)
@@ -264,6 +267,29 @@ impl TodoView {
         }
     }
 
+    /// A local drop target keeps a release elsewhere (including outside the
+    /// app) a cancellation. No cross-window drag payload is needed.
+    pub(in crate::todo_view) fn render_tear_off(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+        let drag = self.projects.strip.drag.as_ref()?;
+        if !cx.has_global::<desktop_common::window_requests::WindowRequests>() || !self.uses_tab_bar() {
+            return None;
+        }
+        let bounds = drag.tear_off.clone();
+        let over = bounds.get().is_some_and(|rect| rect.contains(&window.mouse_position()));
+        let colors = cx.theme().colors();
+        Some(div().absolute().left_0().right_0().flex().justify_center()
+            .top(crate::title_bar::header_inset(window, cx) + px(TAB_HEIGHT + 32.))
+            .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
+            .child(h_flex().debug_selector(|| "tab-tear-off".to_owned()).occlude()
+                .bg(colors.elevated_surface_background).rounded(px(10.)).shadow_lg()
+                .border_color(if over { colors.accent } else { colors.border }).border_1()
+                .when(over, |el| el.bg(colors.element_selected))
+                .gap_2().h(px(44.)).px_4().max_w_full().min_w_0()
+                .child(Icon::new(IconName::SquareArrowOutUpRight).size(IconSize::Small).color(Color::Accent))
+                .child(Label::new(i18n::t(cx).move_to_new_window).truncate()))
+            .into_any_element())
+    }
+
     fn finish_tab_drag(&mut self, event: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.button != MouseButton::Left {
             return;
@@ -273,14 +299,19 @@ impl TodoView {
         let offset = -f32::from(handle.offset().x);
         let routes = self.tab_routes();
         let valid = self.projects.strip.frame.get().is_some_and(|f| drag.valid(&routes, f.layout))
-            && self.uses_tab_bar() && cx.has_active_drag()
-            && drag.in_lane(event.position, handle.bounds(), offset);
+            && self.uses_tab_bar() && cx.has_active_drag();
+        let reorder = valid && drag.in_lane(event.position, handle.bounds(), offset);
         let (_, to) = drag.project(event.position, offset);
         self.projects.strip.hold = None;
-        if !valid || !self.reorder_tab(drag.routes[drag.from], drag.routes[to], cx) {
+        if !reorder || !self.reorder_tab(drag.routes[drag.from], drag.routes[to], cx) {
             handle.set_offset(gpui::point(px(-drag.frame.offset), px(0.)));
         }
         cx.stop_active_drag(window);
+        if valid && !reorder && drag.tear_off.get().is_some_and(|bounds| bounds.contains(&event.position))
+            && let Some(view) = drag.routes[drag.from].view()
+        {
+            cx.emit(MoveTab { view, destination: None });
+        }
         cx.stop_propagation();
         cx.notify();
     }

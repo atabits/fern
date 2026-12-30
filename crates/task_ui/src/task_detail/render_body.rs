@@ -347,6 +347,9 @@ impl Render for TaskDetail {
             .on_action(cx.listener(|this, _: &crate::actions::PrintDetail, _, cx| {
                 this.print_current(cx);
             }))
+            .on_action(cx.listener(|this, _: &crate::actions::OpenInNewWindow, _, cx| {
+                this.open_in_new_window(cx);
+            }))
             .on_action(cx.listener(|this, _: &DismissTransient, window, cx| {
                 if this.dismiss_pending_delete(window, cx) {
                     return;

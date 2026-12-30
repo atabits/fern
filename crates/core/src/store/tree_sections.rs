@@ -292,11 +292,34 @@ impl Store {
         })
     }
 
+    pub(super) fn list_section(&self, id: Id) -> Result<Option<crate::model::ListSection>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, list_id, name FROM list_sections WHERE id = ?1",
+                [id.to_string()],
+                list_section_from_row,
+            )
+            .optional()?)
+    }
+
     pub fn rename_list_section(&self, id: Id, name: &str) -> Result<()> {
         let name = name.trim();
         anyhow::ensure!(!name.is_empty(), "a section needs a name");
-        self.conn.execute("UPDATE list_sections SET name = ?2 WHERE id = ?1", params![id.to_string(), name])?;
-        Ok(())
+        self.in_tx(|| {
+            let section = self.list_section(id)?.context("section not found")?;
+            if let Some(list) = section.list_id {
+                anyhow::ensure!(
+                    !self.is_list_archived(list)?,
+                    "cannot rename a section in an archived list"
+                );
+            }
+            self.conn.execute(
+                "UPDATE list_sections SET name = ?2 WHERE id = ?1",
+                params![id.to_string(), name],
+            )?;
+            Ok(())
+        })
     }
 
     /// Reorders a section among its list's sections by moving `dragged` to `target`'s position.

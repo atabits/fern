@@ -2548,6 +2548,9 @@ fn kanban_section_rename_keeps_focus_on_click_and_submits(cx: &mut TestAppContex
 fn archived_list_is_read_only_and_restores_editability_when_unarchived(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     let list = store.create_list("ArchiveMe").unwrap();
+    let section = store
+        .add_list_section(Some(list.id), "Frozen section")
+        .unwrap();
     let archived_task = store.add_task("Frozen item").unwrap();
     store.set_list(archived_task.id, Some(list.id)).unwrap();
     let inbox_task = store.add_task("Inbox item").unwrap();
@@ -2579,6 +2582,11 @@ fn archived_list_is_read_only_and_restores_editability_when_unarchived(cx: &mut 
             assert!(v.overlays.context_menu.is_none(), "archived task must not open context menu");
             v.start_new_section(window, cx);
             assert!(v.new_section.is_none(), "cannot add section to archived list");
+            v.start_kanban_section_rename(section.id, window, cx);
+            assert!(
+                v.section_rename.is_none(),
+                "cannot edit an archived section"
+            );
             v.drop_on_view(View::List(list.id), inbox_task.id, cx);
         });
     });

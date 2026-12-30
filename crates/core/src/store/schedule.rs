@@ -87,7 +87,14 @@ impl Placement {
     /// Whether the recorded placement can still be restored as it was.
     fn can_restore(&self, store: &Store) -> Result<bool> {
         if let Some(list) = self.list
-            && store.is_list_archived(list)?
+            && !matches!(store.list_name_and_archived(list)?, Some((_, false)))
+        {
+            return Ok(false);
+        }
+        if let Some(id) = self.section
+            && store
+                .list_section(id)?
+                .is_none_or(|section| section.list_id != self.list)
         {
             return Ok(false);
         }
@@ -325,6 +332,45 @@ mod archived_and_trashed_parent_tests {
         assert_eq!(after.list_id, None);
         assert_eq!(after.parent_id, None);
         assert_eq!(db.sync_position()?, position);
+        Ok(())
+    }
+
+    #[test]
+    fn undo_skips_a_deleted_list_or_missing_or_moved_section() -> Result<()> {
+        for (delete_list, move_section) in [(true, false), (false, false), (false, true)] {
+            let db = Store::open_in_memory()?;
+            let list = db.create_list("Project")?.id;
+            let section = db.add_list_section(Some(list), "Stage")?.id;
+            let task = db.add_task("Task")?.id;
+            db.set_list(task, Some(list))?;
+            if !delete_list {
+                db.set_section(task, Some(section))?;
+            }
+            let change = db.reschedule_task(task, ScheduleTarget::Inbox)?.unwrap();
+            if delete_list {
+                db.delete_list(list)?;
+            } else if move_section {
+                db.move_list_section(section, None)?;
+            } else {
+                db.delete_list_section(section)?;
+            }
+            let position = db.sync_position()?;
+            assert!(!change.undo(&db)?);
+            assert_eq!(db.sync_position()?, position);
+            assert!(db.task(task)?.unwrap().list_id.is_none());
+        }
+
+        // A missing section is different from an existing section owned by Inbox.
+        let db = Store::open_in_memory()?;
+        let section = db.add_list_section(None, "Inbox stage")?.id;
+        let task = db.add_task("Task")?.id;
+        db.set_section(task, Some(section))?;
+        let change = db.reschedule_task(task, ScheduleTarget::Inbox)?.unwrap();
+        assert!(change.undo(&db)?);
+        assert_eq!(db.task(task)?.unwrap().section_id, Some(section));
+        assert!(change.redo(&db)?);
+        db.delete_list_section(section)?;
+        assert!(!change.undo(&db)?);
         Ok(())
     }
 }

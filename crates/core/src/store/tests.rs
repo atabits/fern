@@ -4394,3 +4394,16 @@ fn merge_parent_tag_into_child_promotes_children() -> Result<()> {
     assert!(tags.iter().all(|tag| tag.parent.is_none()));
     Ok(())
 }
+
+#[test]
+fn archived_section_cannot_be_renamed() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let list = store.create_list("project")?.id;
+    let section = store.add_list_section(Some(list), "original")?;
+    let parent = store.create_list("folder")?.id;
+    store.set_list_parent(list, Some(parent))?;
+    store.set_list_archived(parent, true)?;
+    assert!(store.rename_list_section(section.id, "changed").is_err());
+    assert_eq!(store.list_sections(Some(list))?, [section]);
+    Ok(())
+}

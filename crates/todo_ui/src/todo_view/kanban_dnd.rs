@@ -17,7 +17,9 @@ impl TodoView {
         let count = if completed_column { col.completed_cards.len() } else { col.open_count() };
         let overdue = col.drop.is_none() && title == strings.group_overdue && count > 0;
         let section = match col.drop {
-            Some(DropTarget::Section { section: Some(id), .. }) => Some(id),
+            Some(DropTarget::Section {
+                section: Some(id), ..
+            }) if !self.is_current_view_archived_list() => Some(id),
             _ => None,
         };
         let subproject_info = col.subproject.as_ref().and_then(|meta| {

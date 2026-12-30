@@ -162,6 +162,7 @@ pub(super) enum WorkerCmd {
         reply: ReplyTx<()>,
     },
     RenderView {
+        origin: Option<u64>,
         plugin_id: String,
         view_id: String,
         mount: bool,
@@ -173,17 +174,20 @@ pub(super) enum WorkerCmd {
         reply: ReplyTx<()>,
     },
     DispatchUiEvent {
+        origin: Option<u64>,
         plugin_id: String,
         event: UiEvent,
         reply: ReplyTx<Option<UiTreePayload>>,
     },
     RunCommand {
+        origin: Option<u64>,
         plugin_id: String,
         command_id: String,
         arg: Option<String>,
         reply: ReplyTx<JsonValue>,
     },
     Search {
+        origin: Option<u64>,
         query: String,
         reply: ReplyTx<Vec<SearchHit>>,
     },
@@ -197,6 +201,7 @@ pub(super) enum WorkerCmd {
     RunHook {
         hook: HookKind,
         payload: JsonValue,
+        abort: futures::future::AbortRegistration,
         reply: ReplyTx<HookDecision>,
     },
     TestRunScript {
@@ -296,6 +301,7 @@ impl CmdQueue {
 /// Thread-safe handle used by `plugin_ui` and application code to interact with `PluginWorker`.
 #[derive(Clone)]
 pub struct PluginManager {
+    origin: Option<u64>,
     inner: Arc<ManagerInner>,
 }
 
@@ -329,6 +335,13 @@ impl ManagerInner {
 }
 
 impl PluginManager {
+    /// Tag this handle's interactive calls with an opaque host window id.
+    /// The id is never an argument to plugin code.
+    pub fn in_window(mut self, origin: Option<u64>) -> Self {
+        self.origin = origin;
+        self
+    }
+
     /// Spawns the single `PluginWorker` OS thread and initializes plugin discovery.
     pub fn spawn(config: PluginEngineConfig) -> Result<(Self, mpsc::Receiver<HostUpdate>)> {
         let (update_tx, update_rx) = mpsc::channel();
@@ -357,6 +370,7 @@ impl PluginManager {
 
         Ok((
             Self {
+                origin: None,
                 inner: Arc::new(ManagerInner {
                     queue,
                     shutdown_flag,
@@ -368,7 +382,7 @@ impl PluginManager {
         ))
     }
 
-    fn call<T>(&self, build: impl FnOnce(ReplyTx<T>) -> WorkerCmd) -> Result<T> {
+    fn request<T>(&self, build: impl FnOnce(ReplyTx<T>) -> WorkerCmd) -> Result<mpsc::Receiver<Result<T>>> {
         ensure!(
             !self.inner.stopped.load(Ordering::Acquire),
             "plugin manager is shut down"
@@ -378,7 +392,11 @@ impl PluginManager {
             self.inner.queue.push(build(tx)),
             "plugin manager is shut down"
         );
-        rx.recv()
+        Ok(rx)
+    }
+
+    fn call<T>(&self, build: impl FnOnce(ReplyTx<T>) -> WorkerCmd) -> Result<T> {
+        self.request(build)?.recv()
             .map_err(|_| anyhow!("plugin worker exited before replying"))?
     }
 
@@ -464,6 +482,7 @@ impl PluginManager {
         let plugin_id = plugin_id.to_owned();
         let view_id = view_id.to_owned();
         self.call(|reply| WorkerCmd::RenderView {
+            origin: self.origin,
             plugin_id,
             view_id,
             mount: false,
@@ -475,6 +494,7 @@ impl PluginManager {
         let plugin_id = plugin_id.to_owned();
         let view_id = view_id.to_owned();
         self.call(|reply| WorkerCmd::RenderView {
+            origin: self.origin,
             plugin_id,
             view_id,
             mount: true,
@@ -499,6 +519,7 @@ impl PluginManager {
     ) -> Result<Option<UiTreePayload>> {
         let plugin_id = plugin_id.to_owned();
         self.call(|reply| WorkerCmd::DispatchUiEvent {
+            origin: self.origin,
             plugin_id,
             event,
             reply,
@@ -514,6 +535,7 @@ impl PluginManager {
         let plugin_id = plugin_id.to_owned();
         let command_id = command_id.to_owned();
         self.call(|reply| WorkerCmd::RunCommand {
+            origin: self.origin,
             plugin_id,
             command_id,
             arg,
@@ -523,7 +545,7 @@ impl PluginManager {
 
     pub fn search(&self, query: &str) -> Result<Vec<SearchHit>> {
         let query = query.to_owned();
-        self.call(|reply| WorkerCmd::Search { query, reply })
+        self.call(|reply| WorkerCmd::Search { origin: self.origin, query, reply })
     }
 
     pub fn resolve_prompt(&self, request_id: u64, reply_val: PromptReplyValue) -> Result<()> {
@@ -549,36 +571,34 @@ impl PluginManager {
         self.call(WorkerCmd::EmitAppReady)
     }
 
+    fn run_hook(&self, hook: HookKind, payload: JsonValue) -> Result<HookDecision> {
+        let (handle, abort) = futures::future::AbortHandle::new_pair();
+        let request = |reply| WorkerCmd::RunHook { hook, payload, abort, reply };
+        if !matches!(hook, HookKind::QuickAddTransform | HookKind::BeforeTaskCreate) {
+            return self.call(request);
+        }
+        // The JS execution budget does not advance while awaiting a promise.
+        // Bound the wall-clock wait too, including activation and queueing.
+        let rx = self.request(request)?;
+        rx.recv_timeout(super::DEFAULT_COMMAND_TIMEOUT)
+            .inspect_err(|_| handle.abort())
+            .context("plugin worker did not answer the creation hook")?
+    }
+
     pub fn run_before_task_create(&self, draft_json: JsonValue) -> Result<HookDecision> {
-        self.call(|reply| WorkerCmd::RunHook {
-            hook: HookKind::BeforeTaskCreate,
-            payload: draft_json,
-            reply,
-        })
+        self.run_hook(HookKind::BeforeTaskCreate, draft_json)
     }
 
     pub fn run_before_task_complete(&self, task_json: JsonValue) -> Result<HookDecision> {
-        self.call(|reply| WorkerCmd::RunHook {
-            hook: HookKind::BeforeTaskComplete,
-            payload: task_json,
-            reply,
-        })
+        self.run_hook(HookKind::BeforeTaskComplete, task_json)
     }
 
     pub fn run_quick_add_transform(&self, raw_text: String) -> Result<HookDecision> {
-        self.call(|reply| WorkerCmd::RunHook {
-            hook: HookKind::QuickAddTransform,
-            payload: JsonValue::String(raw_text),
-            reply,
-        })
+        self.run_hook(HookKind::QuickAddTransform, JsonValue::String(raw_text))
     }
 
     pub fn run_on_reminder(&self, reminder_json: JsonValue) -> Result<()> {
-        let _ = self.call(|reply| WorkerCmd::RunHook {
-            hook: HookKind::OnReminder,
-            payload: reminder_json,
-            reply,
-        })?;
+        self.run_hook(HookKind::OnReminder, reminder_json)?;
         Ok(())
     }
 

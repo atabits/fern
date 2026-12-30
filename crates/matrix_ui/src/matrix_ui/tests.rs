@@ -46,6 +46,9 @@ fn plugin_can_set_matrix_parent_without_clearing_later_input(cx: &mut gpui::Test
         keymap::load_default(&assets::Assets, cx).unwrap();
         PluginHooksGlobal::set_global(PluginHooksGlobal::new(
             Arc::new(move |mut draft| {
+                if draft["title"] == "Pending" {
+                    return Err(std::sync::mpsc::RecvTimeoutError::Timeout.into());
+                }
                 draft["parentId"] = parent.to_string().into();
                 Ok(Decision::Modify(draft))
             }),
@@ -58,8 +61,14 @@ fn plugin_can_set_matrix_parent_without_clearing_later_input(cx: &mut gpui::Test
         view.start_add(0, window, cx);
         view
     });
+    cx.simulate_input("Pending");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(store.tasks().unwrap().len(), 1);
     cx.update(|_, cx| {
         let input = view.read(cx).adding.as_ref().unwrap().1.clone();
+        assert_eq!(input.read(cx).text(), "Pending");
+        assert!(!view.read(cx).submitting_quadrant_task);
         input.update(cx, |input, cx| {
             cx.emit(Submitted("Child".into()));
             input.set_text("Next task", cx);
@@ -69,6 +78,60 @@ fn plugin_can_set_matrix_parent_without_clearing_later_input(cx: &mut gpui::Test
     let child = store.tasks().unwrap().into_iter().find(|t| t.title == "Child").unwrap();
     assert_eq!(child.parent_id, Some(parent));
     cx.update(|_, cx| assert_eq!(view.read(cx).adding.as_ref().unwrap().1.read(cx).text(), "Next task"));
+}
+
+#[gpui::test]
+fn quadrant_switch_keeps_the_timed_out_draft_for_retry(cx: &mut gpui::TestAppContext) {
+    use desktop_common::plugin_bus::{PluginHookDecision as Decision, PluginHooksGlobal};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    cx.update(|cx| {
+        theme::init(cx);
+        keymap::load_default(&assets::Assets, cx).unwrap();
+        let first = AtomicBool::new(true);
+        PluginHooksGlobal::set_global(PluginHooksGlobal::new(
+            Arc::new(move |_| {
+                if first.swap(false, Ordering::Relaxed) {
+                    return Err(std::sync::mpsc::RecvTimeoutError::Timeout.into());
+                }
+                Ok(Decision::Allow)
+            }),
+            Arc::new(|_| Ok(Decision::Allow)),
+            Arc::new(|_| Ok(Decision::Allow)),
+        ), cx);
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut view = MatrixView::new(store.clone(), cx);
+        view.start_add(0, window, cx);
+        view
+    });
+    cx.simulate_input("First quadrant");
+    // Both the timeout and the successful retry arrive while quadrant two is open.
+    for saved in [false, true] {
+        cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx));
+        cx.update(|window, cx| view.update(cx, |view, cx| {
+            assert!(view.submitting_quadrant_task);
+            view.start_add(1, window, cx);
+        }));
+        if !saved {
+            cx.simulate_input("Second quadrant");
+        }
+        cx.run_until_parked();
+        assert_eq!(store.tasks().unwrap().len(), usize::from(saved));
+        cx.update(|window, cx| view.update(cx, |view, cx| {
+            assert!(!view.submitting_quadrant_task);
+            assert_eq!(view.adding.as_ref().unwrap().1.read(cx).text(), "Second quadrant");
+            view.start_add(0, window, cx);
+            let expected = if saved { "" } else { "First quadrant" };
+            assert_eq!(view.adding.as_ref().unwrap().1.read(cx).text(), expected);
+        }));
+        cx.run_until_parked();
+    }
+    let tasks = store.tasks().unwrap();
+    assert_eq!(tasks[0].title, "First quadrant");
+    assert_eq!(tasks[0].priority, Priority::High);
 }
 
 #[gpui::test]

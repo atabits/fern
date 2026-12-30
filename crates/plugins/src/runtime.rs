@@ -1088,11 +1088,11 @@ async fn ensure_activated_inner(env: &Rc<WorkerEnv>, plugin_id: &str) -> Result<
     let service_caller = make_service_caller(env);
     let env_for_view = Rc::clone(env);
     let pid_for_view = plugin_id.to_owned();
-    let view_refresher: ViewRefresherFn = Rc::new(move |view_id| {
+    let view_refresher: ViewRefresherFn = Rc::new(move |view_id, origin| {
         let env_r = Rc::clone(&env_for_view);
         let pid_r = pid_for_view.clone();
         env_for_view.spawn_task(async move {
-            let _ = render_plugin_view(&env_r, &pid_r, &view_id, false).await;
+            let _ = render_plugin_view(&env_r, &pid_r, &view_id, false, origin).await;
         });
     });
     let effect_emitter = make_effect_emitter(env);

@@ -245,12 +245,30 @@ mod x11 {
         client.conn.flush()
     }
 
-    /// Request a root-relative position in device pixels after the window manager maps the window.
-    pub fn x11_move_window(window_id: u32, x: i32, y: i32) {
+    /// Set the normal client rectangle first. The WM may ignore GPUI's
+    /// pre-map mode toggle, so use idempotent EWMH requests after mapping.
+    pub fn x11_place_window(window_id: u32, x: i32, y: i32, mode: crate::window_state::WindowMode) {
+        use crate::window_state::WindowMode;
         with_x11_client(|client| {
-            let aux = ConfigureWindowAux::new().x(x).y(y);
+            let atom = |name: &[u8]| {
+                x11_reply(client.conn.intern_atom(false, name)).map(|reply| reply.map_or(0, |r| r.atom))
+            };
+            // ConfigureWindow addresses the outer frame with the default
+            // gravity. A server-side title bar must not add drift per launch.
+            let extents = x11_reply(client.conn.get_property(
+                false, window_id, atom(b"_NET_FRAME_EXTENTS")?, AtomEnum::CARDINAL, 0, 4,
+            ))?;
+            let mut edges = extents.as_ref().and_then(|r| r.value32()).into_iter().flatten();
+            let left = edges.next().unwrap_or(0) as i32;
+            let top = edges.nth(1).unwrap_or(0) as i32;
+            let aux = ConfigureWindowAux::new().x(x.saturating_sub(left)).y(y.saturating_sub(top));
             client.conn.configure_window(window_id, &aux)?.ignore_error();
-            client.conn.flush()
+            let (first, second) = match mode {
+                WindowMode::Windowed => return client.conn.flush(),
+                WindowMode::Maximized => (atom(b"_NET_WM_STATE_MAXIMIZED_VERT")?, atom(b"_NET_WM_STATE_MAXIMIZED_HORZ")?),
+                WindowMode::Fullscreen => (atom(b"_NET_WM_STATE_FULLSCREEN")?, 0),
+            };
+            x11_set_wm_states(client, window_id, first, second, true)
         });
     }
 
@@ -440,6 +458,6 @@ mod x11 {
 }
 
 #[cfg(target_os = "linux")]
-pub use x11::{x11_hide_window, x11_move_window, x11_set_topmost, x11_show_window, x11_window_id};
+pub use x11::{x11_hide_window, x11_place_window, x11_set_topmost, x11_show_window, x11_window_id};
 #[cfg(target_os = "linux")]
 pub(super) use x11::{align_to_edge, set_opacity, set_skip_taskbar, set_topmost};

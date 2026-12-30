@@ -1,6 +1,12 @@
 //! Modal dialogs, popovers, manual record form, timer editor, batch management, and white noise controls.
 
 use super::*;
+use fern_core::TextCommit;
+
+pub(super) enum RecordIssue {
+    Conflict(String),
+    Failed,
+}
 
 /// The Focus Record's "+" form and "…" menu, as in the original.
 /// The "Add Timer" popover: the timer it edits (or a new one), its name, Pomo length and mode.
@@ -64,7 +70,11 @@ impl FocusView {
 
     /// Opens a focus record's dialog, its note in the field.
     pub(super) fn open_record(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.flush_record_note(cx) {
+            return;
+        }
         let note = self.sessions.iter().find(|s| s.id == id).map(|s| s.note.clone()).unwrap_or_default();
+        self.record_issue = None;
         self.original_record_note.clone_from(&note);
         self.record_note.update(cx, |input, cx| input.set_text(note, cx));
         window.focus(&self.record_note.focus_handle(cx), cx);
@@ -76,19 +86,35 @@ impl FocusView {
     pub fn flush_record_note(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.open_record else { return true };
         let note = self.record_note.read(cx).text().to_owned();
-        if note != self.original_record_note {
-            if let Err(err) = self.store.set_focus_note(id, &note) {
-                desktop_common::logging::log_error("focus_ui", format!("failed to save the focus note: {err:#}"));
-                self.message = Some(i18n::t(cx).task_save_failed.to_owned());
+        if note == self.original_record_note {
+            return true;
+        }
+        let saved = match self.store.set_focus_note_checked(id, &self.original_record_note, &note) {
+            Ok(TextCommit::Saved(saved)) => {
+                desktop_common::data_version::data_changed_scoped(
+                    cx.entity_id(), desktop_common::data_version::DataScope::FOCUS, cx,
+                );
+                saved
+            }
+            Ok(TextCommit::Unchanged(saved)) => saved,
+            Ok(TextCommit::Conflict(current)) => {
+                self.record_issue = Some(RecordIssue::Conflict(current));
                 cx.notify();
                 return false;
             }
-            self.original_record_note = note;
-            desktop_common::data_version::data_changed_scoped(
-                cx.entity_id(), desktop_common::data_version::DataScope::FOCUS, cx,
-            );
-            self.reload(cx);
+            Err(err) => {
+                desktop_common::logging::log_error("focus_ui", format!("failed to save the focus note: {err:#}"));
+                self.record_issue = Some(RecordIssue::Failed);
+                cx.notify();
+                return false;
+            }
+        };
+        self.record_issue = None;
+        if saved != note {
+            self.record_note.update(cx, |input, cx| input.set_text(saved.clone(), cx));
         }
+        self.original_record_note = saved;
+        self.reload(cx);
         true
     }
 
@@ -100,19 +126,20 @@ impl FocusView {
         cx.notify();
     }
 
+    pub(super) fn keep_record_note(&mut self, cx: &mut Context<Self>) {
+        if let Some(RecordIssue::Conflict(saved)) = &self.record_issue {
+            // Recheck the version shown in the dialog in case another edit landed.
+            self.original_record_note.clone_from(saved);
+            self.close_record(cx);
+        }
+    }
+
     /// The original's Focus Record dialog: the record, its time and length, and a note.
     pub(super) fn render_record_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = self.open_record?;
-        let session = self.sessions.iter().find(|s| s.id == id)?;
+        let session = self.sessions.iter().find(|s| s.id == id);
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
-        let start = session.start_local();
-        let when = format!(
-            "{}, {} - {}",
-            crate::task_rows::short_date(start.date_naive(), strings),
-            crate::calendar::format_time(start, strings, cx),
-            crate::calendar::format_time(session.end_local(), strings, cx)
-        );
         Some(
             Modal::new("focus-record-modal")
                 .width(px(420.))
@@ -128,26 +155,32 @@ impl FocusView {
                                 .on_click(cx.listener(|this, _, _, cx| this.close_record(cx))),
                         ),
                 )
-                .child(
-                    h_flex()
-                        .gap_2()
+                .when_some(session, |dialog, session| {
+                    let start = session.start_local();
+                    let when = format!(
+                        "{}, {} - {}",
+                        crate::task_rows::short_date(start.date_naive(), strings),
+                        crate::calendar::format_time(start, strings, cx),
+                        crate::calendar::format_time(session.end_local(), strings, cx)
+                    );
+                    let icon = if session.stopwatch { IconName::Timer } else { IconName::CircleDot };
+                    dialog
                         .child(
-                            Icon::new(if session.stopwatch { IconName::Timer } else { IconName::CircleDot }).color(Color::Accent),
+                            h_flex().gap_2()
+                                .child(Icon::new(icon).color(Color::Accent))
+                                .child(Label::new(session.title.clone()).truncate()),
                         )
-                        .child(Label::new(session.title.clone()).truncate()),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(Icon::new(IconName::CalendarDays).size(IconSize::Small).color(Color::Muted))
-                        .child(Label::new(when).size(LabelSize::Small).color(Color::Muted)),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(Icon::new(IconName::Clock).size(IconSize::Small).color(Color::Muted))
-                        .child(Label::new(format_minutes(session.minutes(), strings)).size(LabelSize::Small).color(Color::Muted)),
-                )
+                        .child(
+                            h_flex().gap_2()
+                                .child(Icon::new(IconName::CalendarDays).size(IconSize::Small).color(Color::Muted))
+                                .child(Label::new(when).size(LabelSize::Small).color(Color::Muted)),
+                        )
+                        .child(
+                            h_flex().gap_2()
+                                .child(Icon::new(IconName::Clock).size(IconSize::Small).color(Color::Muted))
+                                .child(Label::new(format_minutes(session.minutes(), strings)).size(LabelSize::Small).color(Color::Muted)),
+                        )
+                })
                 .child(
                     div()
                         .min_h(px(110.))
@@ -156,7 +189,35 @@ impl FocusView {
                         .bg(theme.colors().surface_background)
                         .child(self.record_note.clone()),
                 )
-                .child(
+                .when(self.record_issue.is_some() || session.is_none(), |dialog| {
+                    let mut actions = h_flex().flex_wrap().gap_1().justify_end().child(
+                        Button::new("copy-record-note", strings.copy_draft)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let text = this.record_note.read(cx).text().to_owned();
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                            })),
+                    );
+                    let (message, discard) = match (&self.record_issue, session) {
+                        (_, None) => (strings.window_item_unavailable.to_owned(), strings.focus_discard),
+                        (Some(RecordIssue::Conflict(saved)), _) => {
+                            actions = actions.child(
+                                Button::new("keep-record-note", strings.keep_mine)
+                                    .on_click(cx.listener(|this, _, _, cx| this.keep_record_note(cx))),
+                            );
+                            (format!("{}\n{saved}", strings.conflict_saved), strings.use_saved)
+                        }
+                        _ => (strings.focus_save_failed.to_owned(), strings.focus_discard),
+                    };
+                    dialog.child(div().text_size(px(13.)).line_clamp(3).text_color(theme.status().error).child(message))
+                        .child(actions.child(Button::new("discard-record-note", discard)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_record = None;
+                                this.record_issue = None;
+                                this.pending_focus = Some(PendingFocus::View);
+                                cx.notify();
+                            }))))
+                })
+                .when(session.is_some() && self.record_issue.is_none(), |dialog| dialog.child(
                     h_flex().justify_end().child(
                         div()
                             .when(cfg!(test), |el| {
@@ -172,7 +233,7 @@ impl FocusView {
                                     })),
                             ),
                     ),
-                )
+                ))
                 .into_any_element(),
         )
     }

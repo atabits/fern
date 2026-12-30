@@ -786,6 +786,7 @@ impl MatrixView {
                     )
                     .child(
                         div()
+                            .debug_selector(move || format!("matrix-add-{quadrant}"))
                             .opacity(if touch::active() { 1. } else { 0. })
                             .group_hover(header_group.clone(), |s| s.opacity(1.))
                             .child(

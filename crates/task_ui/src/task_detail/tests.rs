@@ -1373,6 +1373,125 @@ fn read_only_and_reopened_tasks_guard_completion_time_popup(cx: &mut TestAppCont
     assert!(cx.debug_bounds("task-detail-completed-bar").is_none());
 }
 
+#[gpui::test]
+fn dismissing_task_popups_keeps_the_comment_editor(cx: &mut gpui::TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Review").unwrap();
+    let comment = store.add_comment(task.id, "Original").unwrap();
+    cx.update(theme::init);
+    let editor = cx.add_window(|window, cx| TaskDetail::new(store.clone(), window, cx));
+    editor.update(cx, |detail, window, cx| {
+        detail.show(Some(task.clone()), cx);
+        detail.start_edit_comment(&comment, false, window, cx);
+        let input = detail.editing_comment.as_ref().unwrap().input.clone();
+        input.update(cx, |input, cx| input.set_text("Unsent edit", cx));
+        detail.open_popup_from_ui(Popup::Due, window, cx);
+        assert!(detail.dismiss_popup(window, cx));
+        assert!(!detail.has_popup());
+        // Moving a sticky note also dismisses transients with no popup open.
+        assert!(!detail.dismiss_popup(window, cx));
+        detail.open_popup_from_ui(Popup::Due, window, cx);
+        detail.dismiss_comment_edit_escape(window, cx);
+        assert!(!detail.has_popup());
+        let edit = detail.editing_comment.as_mut().unwrap();
+        assert_eq!(edit.input, input);
+        edit.picker_open = true;
+        edit.time_open = true;
+        edit.time_input.update(cx, |input, cx| input.set_text("12:42", cx));
+        let before = detail.comment_drafts(cx);
+        detail.open_tags(Popup::Tags, window, cx);
+        assert!(detail.dismiss_popup(window, cx));
+        assert!(!detail.has_popup());
+        assert!(detail.comment_drafts(cx) == before);
+        assert!(input.focus_handle(cx).is_focused(window));
+        assert_eq!(input.read(cx).text(), "Unsent edit");
+        assert_eq!(store.comments(task.id).unwrap()[0], comment);
+    }).unwrap();
+}
+
+#[gpui::test]
+fn parked_comment_edit_keeps_its_original_version_and_timestamp_input(cx: &mut gpui::TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Review").unwrap();
+    let other = store.add_task("Other").unwrap();
+    let comment = store.add_comment(task.id, "Original").unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(i18n::Locale::En));
+    });
+    let editor = cx.add_window(|window, cx| TaskDetail::new(store.clone(), window, cx));
+    editor.update(cx, |detail, window, cx| {
+        detail.show(Some(task.clone()), cx);
+        detail.start_edit_comment(&comment, true, window, cx);
+        assert!(!detail.has_comment_drafts(cx));
+        let edit = detail.editing_comment.as_mut().unwrap();
+        edit.input.update(cx, |input, cx| input.set_text("Draft edit", cx));
+        edit.time_open = true;
+        edit.time_input.update(cx, |input, cx| input.set_text("12:42", cx));
+        detail.comment_input.update(cx, |input, cx| input.set_text("New comment", cx));
+        let before = detail.comment_drafts(cx);
+        detail.show(Some(other), cx);
+        assert!(detail.comment_input.read(cx).text().is_empty());
+        assert!(detail.editing_comment.is_none());
+        assert!(detail.has_comment_drafts(cx));
+        store.update_comment(comment.id, "Peer change", comment.created_at).unwrap();
+        detail.show(Some(task.clone()), cx);
+        assert!(detail.comment_drafts(cx) == before);
+        assert_eq!(detail.comment_input.read(cx).text(), "New comment");
+        detail.save_edit_comment(window, cx);
+        assert!(detail.editing_comment.as_ref().unwrap().issue.is_some());
+        assert_eq!(store.comments(task.id).unwrap()[0].text, "Peer change");
+    }).unwrap();
+}
+
+#[gpui::test]
+fn stale_comment_editor_merges_time_but_keeps_conflicting_text(cx: &mut gpui::TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Review").unwrap();
+    let comment = store.add_comment(task.id, "Original").unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(CurrentLocale(i18n::Locale::En));
+    });
+    let editor = cx.add_window(|window, cx| {
+        let mut detail = TaskDetail::new(store.clone(), window, cx);
+        detail.show(Some(task.clone()), cx);
+        detail
+    });
+    editor.update(cx, |detail, window, cx| {
+        detail.start_edit_comment(&comment, true, window, cx);
+        let edit = detail.editing_comment.as_mut().unwrap();
+        edit.date -= chrono::Duration::days(1);
+        let when = super::popup_actions::local_datetime_to_millis(edit.date, edit.time).unwrap();
+        store.update_comment(comment.id, "Peer", comment.created_at).unwrap();
+        detail.sync_comments();
+        detail.save_edit_comment(window, cx);
+        let saved = store.comments(task.id).unwrap().pop().unwrap();
+        assert_eq!(saved.text, "Peer");
+        assert_eq!(saved.created_at, when);
+        assert!(detail.editing_comment.is_none());
+
+        detail.start_edit_comment(&saved, false, window, cx);
+        detail.editing_comment.as_ref().unwrap().input.update(cx, |input, cx| input.set_text("Mine", cx));
+        store.update_comment(comment.id, "Newer", when).unwrap();
+        detail.save_edit_comment(window, cx);
+        assert_eq!(store.comments(task.id).unwrap()[0].text, "Newer");
+        assert!(detail.editing_comment.as_ref().unwrap().issue.is_some());
+        store.update_comment(comment.id, "Third", when + 123).unwrap();
+        detail.commit_comment(true, window, cx);
+        assert_eq!(store.comments(task.id).unwrap()[0].text, "Third");
+        detail.commit_comment(true, window, cx);
+        let kept = store.comments(task.id).unwrap().pop().unwrap();
+        assert_eq!((kept.text.as_str(), kept.created_at), ("Mine", when + 123));
+        detail.start_edit_comment(&kept, false, window, cx);
+        detail.editing_comment.as_ref().unwrap().input.update(cx, |input, cx| input.set_text("Last edit", cx));
+        store.delete_comment(comment.id).unwrap();
+        detail.sync_comments();
+        detail.save_edit_comment(window, cx);
+        assert_eq!(detail.editing_comment.as_ref().unwrap().input.read(cx).text(), "Last edit");
+    }).unwrap();
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 fn edit_comment_updates_text_and_timestamp_and_reorders(cx: &mut TestAppContext) {
@@ -1427,13 +1546,13 @@ fn edit_comment_updates_text_and_timestamp_and_reorders(cx: &mut TestAppContext)
     assert_eq!(comments[0].created_at, expected_ts);
     assert_eq!(comments[1].id, first.id);
 
-    // Pressing dismiss_popup closes the time picker first, then cancels editing without saving.
+    // Escape closes the time picker first, then cancels editing without saving.
     cx.update(|window, cx| {
         view.update(cx, |detail, cx| {
             detail.start_edit_comment(&first, true, window, cx);
-            assert!(detail.dismiss_popup(window, cx));
+            detail.dismiss_comment_edit_escape(window, cx);
             assert!(detail.editing_comment.as_ref().is_some_and(|e| !e.picker_open));
-            assert!(detail.dismiss_popup(window, cx));
+            detail.dismiss_comment_edit_escape(window, cx);
             assert!(detail.editing_comment.is_none());
         });
     });

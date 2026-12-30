@@ -373,5 +373,7 @@ fn window_button(
 /// rounded corners, a border, a shadow, and edges that resize the window. With server-side
 /// decorations, and on macOS and Windows, the content is returned as is.
 pub fn window_frame(content: impl IntoElement, window: &mut Window, cx: &mut App) -> Stateful<Div> {
+    #[cfg(target_os = "linux")]
+    crate::zoom_platform::before_wayland_frame(window, cx);
     desktop_common::layout::linux_window_frame(content, ROUNDING, window, cx)
 }

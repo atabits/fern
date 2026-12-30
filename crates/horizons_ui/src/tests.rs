@@ -402,6 +402,28 @@ fn inline_add_creates_tasks_in_each_column_with_mutual_exclusion(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn stale_repeat_undo_does_not_enter_the_horizons_redo_stack(cx: &mut TestAppContext) {
+    setup_app(cx);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let id = store.add_task("Daily task").unwrap().id;
+    let today = HorizonsView::today();
+    store.set_repeat(id, Some(fern_core::Recurrence::new(fern_core::Frequency::Daily, 1)), today).unwrap();
+    let (view, cx) = cx.add_window_view(|window, cx| HorizonsView::new(store.clone(), window, cx));
+    cx.update(|window, cx| view.update(cx, |v, cx| {
+        v.toggle_task_done(id, cx);
+        assert_eq!(v.undo_stack.len(), 1);
+        store.set_due(id, Some(today + Duration::days(3)), None).unwrap();
+        let cursor = store.sync_position().unwrap();
+        assert!(!v.perform_undo(window, cx));
+        assert!(v.redo_stack.is_empty());
+        assert_eq!(store.sync_position().unwrap(), cursor);
+        let toast = desktop_common::plugin_bus::PluginBus::global(cx).unwrap().toasts.last().unwrap();
+        assert_eq!(toast.origin, Some(window.window_handle().window_id()));
+        assert_eq!(toast.message, i18n::t(cx).undo_changed);
+    }));
+}
+
+#[gpui::test]
 fn rollover_strip_moves_past_month_and_overdue_tasks_and_undoes(cx: &mut TestAppContext) {
     setup_app(cx);
     let store = Rc::new(Store::open_in_memory().expect("in-memory store"));
@@ -447,7 +469,7 @@ fn rollover_strip_moves_past_month_and_overdue_tasks_and_undoes(cx: &mut TestApp
     );
     assert!(bounds_of(cx, month_btn_id).is_none());
 
-    cx.update(|_, cx| view.update(cx, |v, cx| { v.perform_undo(cx); }));
+    cx.update(|window, cx| view.update(cx, |v, cx| { v.perform_undo(window, cx); }));
     cx.run_until_parked();
     assert_eq!(
         store.task(past_month_task.id).unwrap().unwrap().horizon,

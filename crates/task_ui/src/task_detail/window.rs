@@ -8,7 +8,7 @@ use gpui::{AnyWindowHandle, WeakEntity};
 #[cfg(all(test, debug_assertions))]
 mod tests;
 
-fn subscribe<E: 'static>(
+pub(super) fn subscribe<E: 'static>(
     window: AnyWindowHandle,
     detail: WeakEntity<TaskDetail>,
     input: &Entity<TextInput>,

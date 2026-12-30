@@ -43,6 +43,9 @@ objc2-app-kit.workspace = true
 objc2-foundation.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+uuid = { workspace = true, features = ["v5"] }
+wayland-client.workspace = true
+wayland-protocols.workspace = true
 x11rb.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

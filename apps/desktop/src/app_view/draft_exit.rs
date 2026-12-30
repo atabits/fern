@@ -9,9 +9,24 @@ pub(crate) enum ExitIntent {
     Restart,
 }
 
+/// A discard decision covers the exact unsent inputs in one window.
+#[derive(PartialEq, Eq)]
+pub(crate) struct WorkspaceDrafts {
+    tasks: todo_ui::TaskDraftSnapshot,
+    search: VecDeque<String>,
+    pending_search: HashSet<String>,
+    matrix: Vec<(usize, String)>,
+}
+
+impl WorkspaceDrafts {
+    fn has_search_tasks(&self) -> bool {
+        !self.search.is_empty() || !self.pending_search.is_empty()
+    }
+}
+
 pub(super) struct DraftExit {
     intent: ExitIntent,
-    drafts: todo_ui::TaskDraftSnapshot,
+    drafts: WorkspaceDrafts,
     previous: Option<gpui::FocusHandle>,
     focus: gpui::FocusHandle,
     discard: bool,
@@ -19,6 +34,15 @@ pub(super) struct DraftExit {
 }
 
 impl AppView {
+    pub(super) fn draft_snapshot(&self, cx: &App) -> WorkspaceDrafts {
+        WorkspaceDrafts {
+            tasks: self.todo.read(cx).draft_snapshot(cx),
+            search: self.failed_search_tasks.clone(),
+            pending_search: self.pending_search_tasks.clone(),
+            matrix: self.matrix.read(cx).add_drafts(cx),
+        }
+    }
+
     pub(crate) fn prepare_exit(&mut self, intent: ExitIntent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(dialog) = &mut self.draft_exit {
             if intent == ExitIntent::Close && dialog.intent != intent {
@@ -32,22 +56,32 @@ impl AppView {
         }
         if !self.todo.update(cx, |todo, cx| todo.flush_title_edit(cx))
             || !crate::task_detail::flush_window_text_edits(window.window_handle(), cx)
-            || !self.focus.update(cx, |focus, cx| focus.flush_record_note(cx))
             || !self.prepare_to_leave_calendar(window, cx)
         {
             ExitCoordinator::cancel(cx);
             return false;
         }
-        if ExitCoordinator::approved(window.window_handle().window_id(), intent, self.todo.read(cx), cx) {
+        if !self.focus.update(cx, |focus, cx| focus.flush_record_note(cx)) {
+            ExitCoordinator::cancel(cx);
+            self.close_search(window, cx);
+            if !self.statistics_open {
+                self.select(Section::Pomodoro, window, cx);
+            }
+            return false;
+        }
+        let drafts = self.draft_snapshot(cx);
+        if ExitCoordinator::approved(window.window_handle().window_id(), intent, &drafts, cx) {
             return true;
         }
-        if !self.todo.update(cx, |todo, cx| todo.begin_draft_exit(cx)) {
+        if !self.todo.update(cx, |todo, cx| todo.begin_draft_exit(cx))
+            && !drafts.has_search_tasks() && drafts.matrix.is_empty()
+        {
             return true;
         }
         let focus = cx.focus_handle();
         self.draft_exit = Some(DraftExit {
             intent,
-            drafts: self.todo.read(cx).draft_snapshot(cx),
+            drafts,
             previous: window.focused(cx),
             focus: focus.clone(),
             discard: false,
@@ -79,12 +113,29 @@ impl AppView {
             self.cancel_draft_exit(window, cx);
             return;
         }
+        if dialog.drafts.has_search_tasks() {
+            self.cancel_draft_exit(window, cx);
+            // A retry may have committed while the dialog was open. Restore
+            // only live failures, leaving any newer Search in place.
+            if !self.failed_search_tasks.is_empty() {
+                self.open_search(window, cx);
+            }
+            return;
+        }
+        let review_matrix = !dialog.drafts.matrix.is_empty();
         self.close_search(window, cx);
         self.account_menu_open = false;
         self.notices_open = false;
         if self.statistics_open {
             self.statistics_open = false;
             self.focus.update(cx, |focus, cx| focus.close_stats(cx));
+        }
+        if review_matrix {
+            self.cancel_draft_exit(window, cx);
+            if self.select(Section::Matrix, window, cx) {
+                self.matrix.update(cx, |matrix, cx| matrix.resume_add_draft(window, cx));
+            }
+            return;
         }
         if !self.select(Section::Tasks, window, cx) {
             self.cancel_draft_exit(window, cx);
@@ -104,7 +155,7 @@ impl AppView {
     fn discard_and_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.draft_exit.take() else { return };
         self.todo.update(cx, |todo, _| todo.cancel_draft_exit());
-        if dialog.recovery.is_some() || dialog.drafts != self.todo.read(cx).draft_snapshot(cx) {
+        if dialog.recovery.is_some() || dialog.drafts != self.draft_snapshot(cx) {
             // A background action changed a draft while the prompt was open.
             // Require a fresh decision for the new text.
             ExitCoordinator::cancel(cx);

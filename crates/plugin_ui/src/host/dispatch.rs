@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use anyhow::Result;
 use desktop_common::plugin_bus::{PluginBus, PluginSearchHit, ToastLevel as BusToastLevel};
-use gpui::{App, AppContext as _, BorrowAppContext as _};
+use gpui::{App, AppContext as _, BorrowAppContext as _, Window, WindowId};
 use plugins::PromptReplyValue;
 use plugins::ui_ast::{UiEvent, UiTreePayload};
 
@@ -67,9 +67,11 @@ impl PluginHost {
                     PluginViewOp::Mount {
                         view_id,
                         generation,
+                        origin,
                     } => {
                         let pid = plugin_id.clone();
                         let vid = view_id.clone();
+                        let mgr = mgr.in_window(origin.map(|id| id.as_u64()));
                         let res = bg.spawn(async move { mgr.mount_view(&pid, &vid) }).await;
                         if !signal.closed.load(Ordering::Acquire) {
                             cx.update(|cx| {
@@ -136,7 +138,9 @@ impl PluginHost {
                     PluginViewOp::ReloadAndMount {
                         view_id,
                         generation,
+                        origin,
                     } => {
+                        let mgr = mgr.in_window(origin.map(|id| id.as_u64()));
                         cx.update(|cx| {
                             if let Some(host) = cx.try_global::<PluginHost>() {
                                 host.op_state
@@ -228,7 +232,9 @@ impl PluginHost {
                     PluginViewOp::ResetAndMount {
                         view_id,
                         generation,
+                        origin,
                     } => {
+                        let mgr = mgr.in_window(origin.map(|id| id.as_u64()));
                         cx.update(|cx| {
                             if let Some(host) = cx.try_global::<PluginHost>() {
                                 host.op_state
@@ -269,15 +275,21 @@ impl PluginHost {
 
     /// Mounts and renders a plugin sidebar view off the UI thread, updating `PluginHost` state.
     pub fn mount_view_async(plugin_id: String, view_id: String, cx: &mut App) {
-        Self::request_view_async(plugin_id, view_id, true, cx);
+        Self::request_view_async(plugin_id, view_id, true, None, cx);
     }
 
     /// Re-renders an already mounted plugin view off the UI thread.
     pub fn render_view_async(plugin_id: String, view_id: String, cx: &mut App) {
-        Self::request_view_async(plugin_id, view_id, false, cx);
+        Self::request_view_async(plugin_id, view_id, false, None, cx);
     }
 
-    fn request_view_async(plugin_id: String, view_id: String, mount: bool, cx: &mut App) {
+    pub(crate) fn request_view_async(
+        plugin_id: String,
+        view_id: String,
+        mount: bool,
+        origin: Option<WindowId>,
+        cx: &mut App,
+    ) {
         let generation = {
             let Some(host) = cx.try_global::<Self>() else {
                 return;
@@ -296,6 +308,7 @@ impl PluginHost {
             PluginViewOp::Mount {
                 view_id,
                 generation,
+                origin,
             }
         } else {
             PluginViewOp::Render {
@@ -335,6 +348,10 @@ impl PluginHost {
 
     /// Sequentially reloads a plugin and mounts `view_id` in a single queued task (no race or double-mount).
     pub fn reload_and_mount_view_async(plugin_id: String, view_id: String, cx: &mut App) {
+        Self::reload_and_mount_in(plugin_id, view_id, None, cx);
+    }
+
+    pub(crate) fn reload_and_mount_in(plugin_id: String, view_id: String, origin: Option<WindowId>, cx: &mut App) {
         let generation = {
             let Some(host) = cx.try_global::<Self>() else {
                 return;
@@ -357,6 +374,7 @@ impl PluginHost {
             PluginViewOp::ReloadAndMount {
                 view_id,
                 generation,
+                origin,
             },
             cx,
         );
@@ -364,6 +382,10 @@ impl PluginHost {
 
     /// Sequentially resets a circuit-broken plugin and mounts `view_id` without racing or double-mounting.
     pub fn reset_and_mount_view_async(plugin_id: String, view_id: String, cx: &mut App) {
+        Self::reset_and_mount_in(plugin_id, view_id, None, cx);
+    }
+
+    pub(crate) fn reset_and_mount_in(plugin_id: String, view_id: String, origin: Option<WindowId>, cx: &mut App) {
         let generation = {
             let Some(host) = cx.try_global::<Self>() else {
                 return;
@@ -384,6 +406,7 @@ impl PluginHost {
             PluginViewOp::ResetAndMount {
                 view_id,
                 generation,
+                origin,
             },
             cx,
         );
@@ -391,15 +414,35 @@ impl PluginHost {
 
     /// Dispatches an interactive `UiEvent` from a native widget back to QuickJS off-thread.
     pub fn dispatch_ui_event_async(plugin_id: String, event: UiEvent, cx: &mut App) {
-        let Some(mgr) = Self::global(cx).and_then(|h| h.manager.clone()) else {
+        Self::dispatch_ui_event_in(plugin_id, event, None, cx);
+    }
+
+    pub(crate) fn dispatch_ui_event_in(
+        plugin_id: String,
+        event: UiEvent,
+        origin: Option<WindowId>,
+        cx: &mut App,
+    ) {
+        let Some(host) = Self::global(cx) else { return };
+        let Some(mgr) = host.manager.clone() else {
             return;
         };
+        let signal = Arc::clone(&host.wake_signal);
+        let generation = view_map_get(&host.op_state.borrow().view_generations, &plugin_id, &event.view_id).copied();
+        let modal_id = move |cx: &App| PluginBus::global(cx).and_then(|bus| bus.modal_for(origin)).map(|m| m.id);
+        let active_modal = modal_id(cx);
+        let mgr = mgr.in_window(origin.map(|id| id.as_u64()));
         let pid = plugin_id.clone();
         let vid = event.view_id.clone();
         let task = cx.background_spawn(async move { mgr.dispatch_ui_event(&pid, event) });
         cx.spawn(async move |cx| {
             let res = task.await;
             cx.update(|cx| match res {
+                _ if !Self::global(cx).is_some_and(|host| {
+                    Arc::ptr_eq(&host.wake_signal, &signal)
+                        && view_map_get(&host.op_state.borrow().view_generations, &plugin_id, &vid).copied() == generation
+                        && (vid != "__modal__" || modal_id(cx) == active_modal)
+                }) => {}
                 Ok(Some(payload)) => Self::set_view_tree(plugin_id, vid, payload, cx),
                 Ok(None) => {
                     if vid == "__modal__" {
@@ -410,12 +453,12 @@ impl PluginHost {
                     let msg = format!("{err:#}");
                     if vid == "__modal__" {
                         let modal_open = PluginBus::global(cx)
-                            .and_then(|b| b.active_modal.as_ref())
-                            .is_some_and(|m| m.plugin_id == plugin_id && m.view_id == vid);
+                            .and_then(|b| b.modal_for(origin))
+                            .is_some_and(|m| m.spec.plugin_id == plugin_id && m.spec.view_id == vid);
                         if modal_open {
                             Self::set_view_error(plugin_id, vid, msg, cx);
                         } else {
-                            push_toast_capped(plugin_id, msg, BusToastLevel::Error, now_ms(), cx);
+                            push_toast_capped(origin, plugin_id, msg, BusToastLevel::Error, now_ms(), cx);
                         }
                     } else {
                         Self::set_view_error(plugin_id, vid, msg, cx);
@@ -442,18 +485,21 @@ impl PluginHost {
         plugin_id: String,
         command_id: String,
         arg: Option<String>,
+        window: &Window,
         cx: &mut App,
     ) {
         let Some(mgr) = Self::global(cx).and_then(|h| h.manager.clone()) else {
             return;
         };
+        let origin = Some(window.window_handle().window_id());
+        let mgr = mgr.in_window(origin.map(|id| id.as_u64()));
         let pid = plugin_id.clone();
         let task = cx.background_spawn(async move { mgr.run_command(&pid, &command_id, arg) });
         cx.spawn(async move |cx| {
             if let Err(err) = task.await {
                 let msg = format!("{err:#}");
                 cx.update(|cx| {
-                    push_toast_capped(plugin_id, msg, BusToastLevel::Error, now_ms(), cx);
+                    push_toast_capped(origin, plugin_id, msg, BusToastLevel::Error, now_ms(), cx);
                 });
             }
         })
@@ -461,13 +507,14 @@ impl PluginHost {
     }
 
     /// Return the results directly to the search that requested them.
-    pub fn search_async(query: String, cx: &mut App) -> gpui::Task<Vec<PluginSearchHit>> {
+    pub fn search_async(query: String, origin: Option<WindowId>, cx: &mut App) -> gpui::Task<Vec<PluginSearchHit>> {
         let Some(manager) = Self::global(cx).and_then(|host| host.manager.clone()) else {
             return gpui::Task::ready(Vec::new());
         };
         if query.trim().is_empty() {
             return gpui::Task::ready(Vec::new());
         }
+        let manager = manager.in_window(origin.map(|id| id.as_u64()));
         cx.background_spawn(async move {
             manager.search(&query).unwrap_or_default().into_iter().map(|hit| PluginSearchHit {
                 id: hit.id,

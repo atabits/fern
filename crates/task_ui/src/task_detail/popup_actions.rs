@@ -474,19 +474,6 @@ impl TaskDetail {
         if self.dismiss_image(window, cx) || self.dismiss_pending_delete(window, cx) {
             return true;
         }
-        if let Some(edit) = self.editing_comment.as_mut() {
-            if edit.picker_open {
-                edit.picker_open = false;
-                edit.time_open = false;
-                let input = edit.input.clone();
-                window.focus(&input.focus_handle(cx), cx);
-                cx.notify();
-                return true;
-            }
-            self.editing_comment = None;
-            cx.notify();
-            return true;
-        }
         if self.session.popup.is_none() {
             return false;
         }

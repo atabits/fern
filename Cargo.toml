@@ -161,6 +161,8 @@ sys-locale = "0.3"
 uuid = { version = "1", features = ["v7", "serde", "js"] }
 walkdir = "2"
 wasm-bindgen = "0.2"
+wayland-client = "0.31.11"
+wayland-protocols = { version = "0.32.9", features = ["client", "unstable"] }
 web-time = "1"
 winresource = "0.1"
 x11rb = { version = "0.13", features = ["randr"] }

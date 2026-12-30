@@ -23,9 +23,9 @@ pub(crate) enum UndoEntry {
 }
 
 impl UndoEntry {
-    fn apply(&self, store: &Store) -> bool {
+    fn apply(&self, store: &Store, window: &Window, cx: &mut gpui::App) -> bool {
         match self {
-            Self::Single(action) => action.apply(store).is_ok(),
+            Self::Single(action) => action.apply_with_feedback(store, window.window_handle().window_id(), cx).unwrap_or(false),
             Self::Schedule(change) => change.undo(store).unwrap_or(false),
             Self::Batch(actions) => {
                 for action in actions.iter().rev() {
@@ -136,11 +136,11 @@ impl HorizonsView {
         self.redo_stack.clear();
     }
 
-    pub(crate) fn perform_undo(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn perform_undo(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let Some(entry) = self.undo_stack.pop() else {
             return false;
         };
-        if entry.apply(&self.store) {
+        if entry.apply(&self.store, window, cx) {
             self.redo_stack.push(entry);
             data_changed(cx.entity_id(), cx);
             self.reload(cx);

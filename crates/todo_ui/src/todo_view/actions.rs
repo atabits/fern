@@ -843,14 +843,16 @@ impl TodoView {
             // Repeated complete commands must not advance the recurrence again.
             if completed { return; }
             let action = pending.undo.clone();
-            if self.check(action.apply(&self.store)).is_some() {
+            let result = action.apply_with_feedback(&self.store, self.window_handle.window_id(), cx);
+            let applied = self.check(result);
+            if applied.is_some() {
                 self.completing.remove(&id);
                 desktop_common::celebration::cancel_task(cx);
                 if self.undo.as_ref().is_some_and(|(undo, _, _)| *undo == action) {
                     self.undo = None;
                 }
             }
-            self.reload(cx);
+            self.reload_inner(false, applied == Some(true), cx);
             return;
         }
         // Unchecking a "Won't Do" task reopens it, as in the original.
@@ -937,15 +939,16 @@ impl TodoView {
 
     pub(super) fn apply_undo(&mut self, cx: &mut Context<Self>) {
         if let Some((action, label, _)) = self.undo.take() {
-            let result = action.apply(&self.store);
-            if self.check(result).is_some() {
+            let result = action.apply_with_feedback(&self.store, self.window_handle.window_id(), cx);
+            let applied = self.check(result) == Some(true);
+            self.completing.retain(|_, pending| pending.undo != action);
+            if applied {
                 if matches!(action, crate::undo::UndoAction::Reopen { .. } | crate::undo::UndoAction::ReopenRepeat { .. }) {
                     desktop_common::celebration::cancel_task(cx);
                 }
-                self.completing.retain(|_, pending| pending.undo != action);
                 self.redo = Some((action, label));
             }
-            self.reload(cx);
+            self.reload_inner(false, applied, cx);
         }
     }
 

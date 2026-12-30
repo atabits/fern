@@ -133,7 +133,7 @@ fn plugin_commands_and_search_hits_emit_navigation_and_command_events(cx: &mut g
     });
 
     cx.update(|_, cx| {
-        desktop_common::plugin_bus::set_plugin_search_dispatcher(Some(Rc::new(move |_, _| {
+        desktop_common::plugin_bus::set_plugin_search_dispatcher(Some(Rc::new(move |_, _, _| {
             gpui::Task::ready(vec![PluginSearchHit {
                 id: "hit-1".into(),
                 plugin_id: "notes".into(),
@@ -191,7 +191,7 @@ fn stale_plugin_search_hits_cleared_on_new_query_empty_query_and_close(cx: &mut 
     let task = store.add_task("Alpha task").unwrap();
     cx.update(|cx| {
         cx.set_global(PluginBus::default());
-        desktop_common::plugin_bus::set_plugin_search_dispatcher(Some(Rc::new(move |query, _| {
+        desktop_common::plugin_bus::set_plugin_search_dispatcher(Some(Rc::new(move |query, _, _| {
             gpui::Task::ready(vec![PluginSearchHit {
                 id: format!("hit-{query}"),
                 plugin_id: "notes".into(),
@@ -468,4 +468,57 @@ fn project_tabs_empty_search_shows_shortcuts_without_overriding_typed_results(cx
     }));
     cx.run_until_parked();
     assert_eq!(*opened.borrow(), [recent, task.id]);
+}
+
+#[gpui::test]
+fn identical_plugin_queries_complete_out_of_order_in_their_own_windows(cx: &mut gpui::TestAppContext) {
+    use std::time::Duration;
+
+    cx.update(theme::init);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let first = cx.add_window(|window, cx| {
+        SearchModal::new(store.clone(), cx).with_window_commands(None, Default::default(), window, cx)
+    });
+    let second = cx.add_window(|window, cx| {
+        SearchModal::new(store, cx).with_window_commands(None, Default::default(), window, cx)
+    });
+    cx.update(|cx| {
+        desktop_common::plugin_bus::set_plugin_search_dispatcher(Some(Rc::new(move |query, origin, cx| {
+            let id = origin.expect("search window");
+            let delay = if id == first.window_id() { 200 } else { 50 };
+            let timer = cx.background_executor().timer(Duration::from_millis(delay));
+            cx.background_spawn(async move {
+                timer.await;
+                vec![PluginSearchHit {
+                    id: id.as_u64().to_string(),
+                    plugin_id: "shelf".into(),
+                    provider_id: "external".into(),
+                    title: query,
+                    subtitle: None,
+                    badge: None,
+                    task_id: None,
+                    command_id: None,
+                    command_arg: None,
+                }]
+            })
+        })), cx);
+    });
+    for handle in [first, second] {
+        handle.update(cx, |modal, _, cx| modal.set_query("identical", cx)).unwrap();
+    }
+    cx.run_until_parked();
+    cx.background_executor.advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert!(first.read(cx).unwrap().plugin_hits.is_empty());
+        assert_eq!(second.read(cx).unwrap().plugin_hits.len(), 1);
+    });
+    cx.background_executor.advance_clock(Duration::from_millis(150));
+    cx.run_until_parked();
+    for handle in [first, second] {
+        handle.update(cx, |modal, _, _| {
+            assert_eq!(modal.plugin_hits.len(), 1);
+            assert_eq!(modal.plugin_hits[0].id, handle.window_id().as_u64().to_string());
+        }).unwrap();
+    }
 }

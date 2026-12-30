@@ -1,7 +1,7 @@
 //! Keyboard and pointer share the same commands. Actions refer to project IDs so a
 //! refresh between opening a menu and choosing an item cannot retarget the click.
 use super::*;
-use desktop_common::window_requests::{WorkspaceChoice, other_workspaces};
+use desktop_common::window_requests::{WindowChoice, other_workspaces};
 use gpui::WindowId;
 
 #[derive(Clone, Copy)]
@@ -174,7 +174,7 @@ impl TodoView {
         cx.stop_propagation();
     }
 
-    fn window_submenu(&self, route: Route, index: usize, peers: &[WorkspaceChoice], cx: &mut Context<Self>) -> AnyElement {
+    fn window_submenu(&self, route: Route, index: usize, peers: &[WindowChoice], cx: &mut Context<Self>) -> AnyElement {
         let choice = self.projects.window_choice;
         let items = peers.iter().map(|peer| {
             let id = peer.id;

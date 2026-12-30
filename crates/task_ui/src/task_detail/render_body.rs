@@ -351,10 +351,9 @@ impl Render for TaskDetail {
                 this.open_in_new_window(cx);
             }))
             .on_action(cx.listener(|this, _: &DismissTransient, window, cx| {
-                if this.dismiss_pending_delete(window, cx) {
-                    return;
-                }
-                if !this.dismiss_popup(window, cx) {
+                if this.editing_comment.is_some() {
+                    this.dismiss_comment_edit_escape(window, cx);
+                } else if !this.dismiss_popup(window, cx) {
                     if this.session.draft.is_some() {
                         this.finish_draft(cx);
                     } else {
@@ -583,7 +582,7 @@ impl Render for TaskDetail {
                             el.child(div().pt_2().child(divider))
                                 .child(self.render_subtasks(strings, cx))
                         })
-                        .when(!self.session.comments.is_empty(), |el| {
+                        .when(!self.session.comments.is_empty() || self.editing_comment.is_some(), |el| {
                             el.child(self.render_comments(strings, cx))
                         }),
                 )

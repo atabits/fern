@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 
 use gpui::{App, Global, WindowId};
-use todo_ui::TaskDraftSnapshot;
 
-use crate::app_view::ExitIntent;
+use crate::app_view::{ExitIntent, WorkspaceDrafts};
+use crate::session_restore::SessionRestore;
 use crate::window_registry::WindowRegistry;
 
 #[derive(Default)]
@@ -30,6 +30,7 @@ impl AppShutdown {
     /// at most once across the lifetime of the process.
     pub fn run_once(cx: &mut App) -> bool {
         Self::run_once_with(cx, |cx| {
+            SessionRestore::stop(cx);
             crate::hotkeys::shutdown(cx);
             crate::runtime::AppRuntime::shutdown(cx);
             crate::tray::prepare_quit();
@@ -44,7 +45,7 @@ impl AppShutdown {
 #[derive(Default)]
 pub(crate) struct ExitCoordinator {
     intent: Option<ExitIntent>,
-    approved: HashMap<WindowId, TaskDraftSnapshot>,
+    approved: HashMap<WindowId, WorkspaceDrafts>,
 }
 
 impl Global for ExitCoordinator {}
@@ -56,14 +57,14 @@ impl ExitCoordinator {
         }
     }
 
-    pub(crate) fn approved(id: WindowId, intent: ExitIntent, todo: &todo_ui::TodoView, cx: &App) -> bool {
+    pub(crate) fn approved(id: WindowId, intent: ExitIntent, drafts: &WorkspaceDrafts, cx: &App) -> bool {
         cx.try_global::<Self>()
             .filter(|state| state.intent == Some(intent))
             .and_then(|state| state.approved.get(&id))
-            .is_some_and(|saved| *saved == todo.draft_snapshot(cx))
+            .is_some_and(|saved| saved == drafts)
     }
 
-    pub(crate) fn resume(id: WindowId, intent: ExitIntent, drafts: TaskDraftSnapshot, cx: &mut App) {
+    pub(crate) fn resume(id: WindowId, intent: ExitIntent, drafts: WorkspaceDrafts, cx: &mut App) {
         if !cx.try_global::<Self>().is_some_and(|state| state.intent == Some(intent)) {
             return;
         }
@@ -83,13 +84,24 @@ impl ExitCoordinator {
     }
 
     fn ready(intent: ExitIntent, cx: &mut App) -> bool {
+        if let Some(launcher) = WindowRegistry::quick_add(cx)
+            && !matches!(launcher.update(cx, |qa, window, cx| qa.prepare_exit(window, cx)), Ok(true))
+        {
+            Self::cancel(cx);
+            return false;
+        }
         if !cx.try_global::<Self>().is_some_and(|state| state.intent == Some(intent)) {
             cx.set_global(Self { intent: Some(intent), ..Self::default() });
         }
         // Include sticky notes and inactive editors. A conflict or a failed
         // write always leaves its owning window open with the draft intact.
         for owner in cx.windows() {
-            if !task_ui::task_detail::flush_window_text_edits(owner, cx) {
+            let ready = if let Some(note) = owner.downcast::<crate::sticky_note::StickyNote>() {
+                matches!(note.update(cx, |note, window, cx| note.prepare_exit(window, cx)), Ok(true))
+            } else {
+                task_ui::task_detail::flush_window_text_edits(owner, cx)
+            };
+            if !ready {
                 Self::cancel(cx);
                 let _ = owner.update(cx, |_, window, _| {
                     crate::tray::restore_window(window);
@@ -147,10 +159,14 @@ impl ExitCoordinator {
     /// before spawning the replacement. Keep the editors and workers intact
     /// until launch succeeds so a failure can return to a usable application.
     pub(crate) fn launch_update(cx: &mut App, launch: impl FnOnce() -> anyhow::Result<()>) -> anyhow::Result<()> {
+        let session = SessionRestore::stop(cx);
         let shortcuts = crate::hotkeys::shutdown(cx);
         #[cfg(any(windows, unix))]
         let profile = crate::single_instance::disconnect(cx);
         if let Err(error) = launch() {
+            if let Some(session) = session {
+                cx.set_global(session);
+            }
             Self::cancel(cx);
             #[cfg(any(windows, unix))]
             if let Some(profile) = profile

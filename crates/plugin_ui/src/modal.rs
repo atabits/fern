@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use desktop_common::actions::{DismissSettings, DismissTransient};
 use desktop_common::plugin_bus::{
-    PluginBus, PluginModalKind, PluginModalSpec, PluginToast, ToastLevel,
+    PluginBus, PluginModal, PluginModalKind, PluginModalSpec, PluginToast, ToastLevel,
 };
 use desktop_common::text_input::{Cancelled, Mode, Submitted, TextInput};
 use fern_i18n as i18n;
@@ -58,58 +58,20 @@ fn unregister_overlay_window(handle: AnyWindowHandle, cx: &mut App) {
     }
 }
 
-fn should_render_overlays_in_window(window: &Window, cx: &App) -> bool {
-    let current = window.window_handle();
+pub(crate) fn fallback_overlay_window(
+    cx: &App,
+    available: impl Fn(gpui::WindowId) -> bool,
+) -> Option<AnyWindowHandle> {
     let open = cx.windows();
-    let mounted: Vec<AnyWindowHandle> = cx
-        .try_global::<OverlayWindows>()
-        .map(|m| {
-            m.0.iter()
-                .map(|(h, _)| *h)
-                .filter(|h| open.contains(h))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    if let Some(active) = cx.active_window()
-        && (mounted.is_empty() || mounted.contains(&active))
-    {
-        return active == current;
-    }
-
-    if let Some(&first_mounted) = mounted.first() {
-        first_mounted == current
-    } else {
-        open.first().is_none_or(|&first| first == current)
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct ModalFocusSig {
-    generation: u64,
-    plugin_id: String,
-    view_id: String,
-    kind_tag: u8,
-    request_id: u64,
-}
-
-fn modal_focus_sig(spec: &PluginModalSpec, generation: u64) -> ModalFocusSig {
-    let (kind_tag, request_id) = match &spec.kind {
-        PluginModalKind::Confirm { request_id, .. } => (1, *request_id),
-        PluginModalKind::Prompt { request_id, .. } => (2, *request_id),
-        PluginModalKind::View { .. } => (3, 0),
-    };
-    ModalFocusSig {
-        generation,
-        plugin_id: spec.plugin_id.clone(),
-        view_id: spec.view_id.clone(),
-        kind_tag,
-        request_id,
-    }
+    let active = cx.active_window();
+    cx.try_global::<OverlayWindows>()?.0.iter()
+        .map(|(handle, _)| *handle)
+        .filter(|handle| open.contains(handle) && available(handle.window_id()))
+        .min_by_key(|handle| Some(*handle) != active)
 }
 
 struct ActivePromptState {
-    request_id: u64,
+    modal_id: u64,
     input: Entity<TextInput>,
     _subs: [Subscription; 2],
 }
@@ -118,11 +80,11 @@ struct ActivePromptState {
 pub struct PluginOverlayView {
     focus_handle: FocusHandle,
     previous_focus: Option<FocusHandle>,
-    focused_modal_sig: Option<ModalFocusSig>,
+    focused_modal: Option<u64>,
     prompt: Option<ActivePromptState>,
     modal_tree_key: Option<(String, String)>,
     modal_title: String,
-    seen_modal_gen: u64,
+    seen_modal_id: u64,
     modal_tree_payload: Option<Result<Arc<UiTreePayload>, String>>,
     modal_tree_state: UiTreeState,
     modal_scroll: gpui::ScrollHandle,
@@ -151,11 +113,8 @@ impl PluginOverlayView {
             cx.notify();
         });
         let host_sub = cx.observe_global::<PluginHost>(|_, cx| {
-            let viewing_modal = PluginBus::global(cx).is_some_and(|b| {
-                matches!(
-                    b.active_modal.as_ref().map(|m| &m.kind),
-                    Some(PluginModalKind::View { .. })
-                )
+            let viewing_modal = PluginBus::global(cx).is_some_and(|bus| {
+                bus.modals.iter().any(|m| matches!(m.spec.kind, PluginModalKind::View { .. }))
             });
             if viewing_modal {
                 cx.notify();
@@ -175,11 +134,11 @@ impl PluginOverlayView {
         Self {
             focus_handle: cx.focus_handle(),
             previous_focus: None,
-            focused_modal_sig: None,
+            focused_modal: None,
             prompt: None,
             modal_tree_key: None,
             modal_title: String::new(),
-            seen_modal_gen: 0,
+            seen_modal_id: 0,
             modal_tree_payload: None,
             modal_tree_state: UiTreeState::new(),
             modal_scroll: gpui::ScrollHandle::new(),
@@ -190,29 +149,23 @@ impl PluginOverlayView {
     }
 
     fn dismiss_active_modal_on_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        let is_view_modal = PluginBus::global(cx).is_some_and(|bus| {
-            matches!(
-                bus.active_modal.as_ref().map(|m| &m.kind),
-                Some(PluginModalKind::View { .. })
-            )
-        });
-        if is_view_modal && self.modal_tree_state.close_select() {
+        if self.modal_tree_key.is_some() && self.modal_tree_state.close_select() {
             cx.notify();
             return true;
         }
-        dismiss_active_plugin_modal(cx)
+        self.focused_modal.is_some_and(|id| dismiss_modal(id, cx))
     }
 
     fn sync_prompt(
         &mut self,
-        request_id: u64,
+        modal_id: u64,
         placeholder: &str,
         default_value: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<TextInput> {
         if let Some(active) = &self.prompt
-            && active.request_id == request_id
+            && active.modal_id == modal_id
         {
             return active.input.clone();
         }
@@ -227,15 +180,15 @@ impl PluginOverlayView {
 
         let sub_submit = cx.subscribe(&input, move |_, _, ev: &Submitted, cx| {
             let text = ev.0.clone();
-            resolve_and_close_prompt(request_id, PromptReplyValue::Prompt(Some(text)), cx);
+            resolve_and_close_prompt(modal_id, PromptReplyValue::Prompt(Some(text)), cx);
         });
         let sub_cancel = cx.subscribe(&input, move |_, _, _: &Cancelled, cx| {
-            resolve_and_close_prompt(request_id, PromptReplyValue::Prompt(None), cx);
+            resolve_and_close_prompt(modal_id, PromptReplyValue::Prompt(None), cx);
         });
 
         window.focus(&input.focus_handle(cx), cx);
         self.prompt = Some(ActivePromptState {
-            request_id,
+            modal_id,
             input: input.clone(),
             _subs: [sub_submit, sub_cancel],
         });
@@ -245,7 +198,7 @@ impl PluginOverlayView {
     fn render_modal(
         &mut self,
         spec: &PluginModalSpec,
-        modal_gen: u64,
+        modal_id: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -256,32 +209,30 @@ impl PluginOverlayView {
         let title = spec.title.clone();
 
         match &spec.kind {
-            PluginModalKind::Confirm { body, request_id } => {
-                let req_id = *request_id;
+            PluginModalKind::Confirm { body, .. } => {
                 ConfirmDialog::new("plugin-confirm-modal", title, strings.cancel, strings.confirm)
                     .description(body.clone())
                     .on_cancel(move |_, _, cx| {
-                        resolve_and_close_prompt(req_id, PromptReplyValue::Confirm(false), cx);
+                        resolve_and_close_prompt(modal_id, PromptReplyValue::Confirm(false), cx);
                     })
                     .on_confirm(move |_, _, cx| {
-                        resolve_and_close_prompt(req_id, PromptReplyValue::Confirm(true), cx);
+                        resolve_and_close_prompt(modal_id, PromptReplyValue::Confirm(true), cx);
                     })
                     .into_any_element()
             }
             PluginModalKind::Prompt {
                 placeholder,
                 default_value,
-                request_id,
+                ..
             } => {
-                let req_id = *request_id;
                 let input =
-                    self.sync_prompt(req_id, placeholder, default_value, window, cx);
+                    self.sync_prompt(modal_id, placeholder, default_value, window, cx);
                 let input_confirm = input.clone();
 
                 Modal::new("plugin-prompt-modal")
                     .width(px(420.))
                     .on_dismiss(move |_, _, cx| {
-                        resolve_and_close_prompt(req_id, PromptReplyValue::Prompt(None), cx);
+                        resolve_and_close_prompt(modal_id, PromptReplyValue::Prompt(None), cx);
                     })
                     .child(
                         div()
@@ -316,7 +267,7 @@ impl PluginOverlayView {
                                     .variant(ButtonVariant::Secondary)
                                     .on_click(move |_, _, cx| {
                                         resolve_and_close_prompt(
-                                            req_id,
+                                            modal_id,
                                             PromptReplyValue::Prompt(None),
                                             cx,
                                         );
@@ -328,7 +279,7 @@ impl PluginOverlayView {
                                     .on_click(move |_, _, cx| {
                                         let val = input_confirm.read(cx).text().to_owned();
                                         resolve_and_close_prompt(
-                                            req_id,
+                                            modal_id,
                                             PromptReplyValue::Prompt(Some(val)),
                                             cx,
                                         );
@@ -340,7 +291,7 @@ impl PluginOverlayView {
             PluginModalKind::View { tree } => {
                 let next_key = (spec.plugin_id.clone(), spec.view_id.clone());
                 let key_changed = self.modal_tree_key.as_ref() != Some(&next_key);
-                let gen_changed = self.seen_modal_gen != modal_gen;
+                let gen_changed = self.seen_modal_id != modal_id;
                 if key_changed || gen_changed || self.modal_tree_payload.is_none() {
                     if key_changed || gen_changed {
                         self.modal_scroll = gpui::ScrollHandle::new();
@@ -350,7 +301,7 @@ impl PluginOverlayView {
                         }
                         self.modal_tree_key = Some(next_key);
                         self.modal_title = spec.title.clone();
-                        self.seen_modal_gen = modal_gen;
+                        self.seen_modal_id = modal_id;
                     }
                     self.modal_tree_payload = Some(
                         serde_json::from_value::<UiNode>(tree.clone())
@@ -371,8 +322,9 @@ impl PluginOverlayView {
                 let body = match self.modal_tree_payload.as_ref() {
                     Some(Ok(payload)) => {
                         let pid = spec.plugin_id.clone();
+                        let origin = window.window_handle().window_id();
                         let sink = Rc::new(move |ev, cx: &mut App| {
-                            PluginHost::dispatch_ui_event_async(pid.clone(), ev, cx);
+                            PluginHost::dispatch_ui_event_in(pid.clone(), ev, Some(origin), cx);
                         });
                         let weak = cx.weak_entity();
                         let notify_sink: UiNotifySink = Rc::new(move |cx| {
@@ -391,8 +343,8 @@ impl PluginOverlayView {
                 Modal::new("plugin-view-modal")
                     .max_width(px(560.))
                     .max_height(px(620.))
-                    .on_dismiss(|_, _, cx| {
-                        dismiss_active_plugin_modal(cx);
+                    .on_dismiss(move |_, _, cx| {
+                        dismiss_modal(modal_id, cx);
                     })
                     .child(
                         h_flex()
@@ -408,8 +360,8 @@ impl PluginOverlayView {
                             .child(
                                 IconButton::new("plugin-view-modal-close", IconName::X)
                                     .icon_color(Color::Muted)
-                                    .on_click(|_, _, cx| {
-                                        dismiss_active_plugin_modal(cx);
+                                    .on_click(move |_, _, cx| {
+                                        dismiss_modal(modal_id, cx);
                                     }),
                             ),
                     )
@@ -457,18 +409,16 @@ impl PluginOverlayView {
 
 impl Render for PluginOverlayView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !should_render_overlays_in_window(window, cx) {
-            self.focused_modal_sig = None;
-            self.prompt = None;
-            if let Some(prev) = self.previous_focus.take() {
-                window.focus(&prev, cx);
-            }
-            return div().into_any_element();
-        }
-
-        let (active_modal, toasts) = PluginBus::global(cx)
-            .map(|bus| (bus.active_modal.clone(), bus.toasts.clone()))
-            .unwrap_or((None, Vec::new()));
+        let active = fallback_overlay_window(cx, |_| true).is_none_or(|handle| handle == window.window_handle());
+        let id = window.window_handle().window_id();
+        let visible = |origin: Option<gpui::WindowId>| origin.map_or(active, |owner| owner == id);
+        let (active_modal, modal_id, toasts) = PluginBus::global(cx)
+            .map(|bus| {
+                let modal = bus.modal_for(Some(id)).filter(|m| visible(m.origin));
+                let toasts: Vec<_> = bus.toasts.iter().filter(|t| visible(t.origin)).cloned().collect();
+                (modal.map(|m| m.spec.clone()), modal.map_or(0, |m| m.id), toasts)
+            })
+            .unwrap_or_default();
 
         for toast in &toasts {
             schedule_toast_expiry(toast.id, cx);
@@ -492,22 +442,20 @@ impl Render for PluginOverlayView {
             self.modal_scroll = gpui::ScrollHandle::new();
         }
 
-        let modal_gen = PluginHost::global(cx).map_or(0, PluginHost::modal_generation);
         if let Some(spec) = &active_modal {
-            let sig = modal_focus_sig(spec, modal_gen);
-            if self.focused_modal_sig.as_ref() != Some(&sig) {
+            if self.focused_modal != Some(modal_id) {
                 if self.previous_focus.is_none() {
                     self.previous_focus = window
                         .focused(cx)
                         .filter(|handle| *handle != self.focus_handle);
                 }
-                self.focused_modal_sig = Some(sig);
+                self.focused_modal = Some(modal_id);
                 if !matches!(spec.kind, PluginModalKind::Prompt { .. }) {
                     window.focus(&self.focus_handle, cx);
                 }
             }
         } else {
-            self.focused_modal_sig = None;
+            self.focused_modal = None;
             if let Some(prev) = self.previous_focus.take() {
                 window.focus(&prev, cx);
             }
@@ -521,7 +469,7 @@ impl Render for PluginOverlayView {
         }
 
         let has_modal = active_modal.is_some();
-        let modal_el = active_modal.map(|spec| self.render_modal(&spec, modal_gen, window, cx));
+        let modal_el = active_modal.map(|spec| self.render_modal(&spec, modal_id, window, cx));
         let toast_stack = (!toasts.is_empty() || closing.is_some())
             .then(|| render_toast_stack(&toasts, closing, window, cx));
 
@@ -554,7 +502,8 @@ impl Render for PluginOverlayView {
                             if this.dismiss_active_modal_on_escape(cx) {
                                 cx.stop_propagation();
                             }
-                        } else if PluginBus::global(cx).is_some_and(|b| b.active_modal.is_some()) {
+                        } else if this.prompt.is_none() || event.keystroke.key_char.is_none() {
+                            // Printable keys must reach the platform text input handler.
                             cx.stop_propagation();
                         }
                     }))
@@ -568,17 +517,16 @@ impl Render for PluginOverlayView {
 /// Handles Escape for an active plugin modal: closes any open `Select` popover inside a
 /// `View` modal first, otherwise dismisses the modal itself via [`dismiss_active_plugin_modal`].
 pub fn handle_plugin_modal_escape(cx: &mut App) -> bool {
-    let is_view_modal = match PluginBus::global(cx).and_then(|bus| bus.active_modal.as_ref()) {
-        Some(modal) => matches!(modal.kind, PluginModalKind::View { .. }),
-        None => return false,
-    };
-    if is_view_modal {
+    let Some(modal) = active_plugin_modal(cx) else { return false };
+    let owner = modal.origin.or_else(|| cx.active_window().map(|w| w.window_id()));
+    if matches!(modal.spec.kind, PluginModalKind::View { .. }) {
         let views: Vec<WeakEntity<PluginOverlayView>> = cx
             .try_global::<OverlayWindows>()
             .map(|mounted| {
                 mounted
                     .0
                     .iter()
+                    .filter(|(handle, _)| owner.is_none_or(|id| id == handle.window_id()))
                     .filter_map(|(_, v)| v.clone())
                     .collect()
             })
@@ -599,46 +547,50 @@ pub fn handle_plugin_modal_escape(cx: &mut App) -> bool {
     dismiss_active_plugin_modal(cx)
 }
 
-/// Dismisses any active plugin modal, cleanly resolving pending `Confirm`/`Prompt` promises
-/// and unmounting `"__modal__"` view handlers.
+fn active_plugin_modal(cx: &App) -> Option<&PluginModal> {
+    PluginBus::global(cx)?.modal_for(cx.active_window().map(|w| w.window_id()))
+}
+
+/// Dismiss only the active window's prompt or view, resolving any JS promise.
 pub fn dismiss_active_plugin_modal(cx: &mut App) -> bool {
-    let has_modal = PluginBus::global(cx).is_some_and(|bus| bus.active_modal.is_some());
-    if !has_modal {
-        return false;
-    }
-    let prev = PluginBus::update(cx, |bus| bus.active_modal.take());
-    PluginHost::bump_modal_generation(cx);
-    if let Some(modal) = prev {
-        resolve_displaced_modal(modal, None, cx);
+    let Some(id) = active_plugin_modal(cx).map(|m| m.id) else { return false };
+    dismiss_modal(id, cx)
+}
+
+fn dismiss_modal(id: u64, cx: &mut App) -> bool {
+    if let Some(modal) = PluginBus::update(cx, |bus| bus.take_modal(id)) {
+        resolve_displaced_modal(modal, true, cx);
         true
     } else {
         false
     }
 }
 
-fn resolve_and_close_prompt(request_id: u64, reply: PromptReplyValue, cx: &mut App) {
-    PluginHost::resolve_prompt_async(request_id, reply, cx);
-    let matches_request = PluginBus::global(cx)
-        .and_then(|bus| bus.active_modal.as_ref())
-        .is_some_and(|modal| match &modal.kind {
-            PluginModalKind::Confirm {
-                request_id: active_id,
-                ..
-            }
-            | PluginModalKind::Prompt {
-                request_id: active_id,
-                ..
-            } => *active_id == request_id,
-            PluginModalKind::View { .. } => false,
-        });
-    if matches_request {
-        PluginBus::update(cx, |bus| bus.close_modal());
-        PluginHost::bump_modal_generation(cx);
+/// The closed window is no longer the active window by the time GPUI notifies us.
+pub fn dismiss_window_overlays(id: gpui::WindowId, cx: &mut App) {
+    let Some(bus) = PluginBus::global(cx) else { return };
+    let modal = bus.modals.iter().find(|m| m.origin == Some(id)).map(|m| m.id);
+    if bus.toasts.iter().any(|t| t.origin == Some(id)) {
+        PluginBus::update(cx, |bus| bus.toasts.retain(|t| t.origin != Some(id)));
+    }
+    if let Some(modal) = modal {
+        dismiss_modal(modal, cx);
     }
 }
 
-/// Renders active plugin modals (`View`, `Confirm`, `Prompt`) and the toast stack above the
-/// currently active window (or primary mounted fallback window when none is active).
+fn resolve_and_close_prompt(id: u64, reply: PromptReplyValue, cx: &mut App) {
+    // A delayed button or input event must not resolve a replacement prompt.
+    let Some(modal) = PluginBus::update(cx, |bus| bus.take_modal(id)) else { return };
+    match modal.kind {
+        PluginModalKind::Confirm { request_id, .. } | PluginModalKind::Prompt { request_id, .. } => {
+            PluginHost::resolve_prompt_async(request_id, reply, cx);
+        }
+        PluginModalKind::View { .. } => resolve_displaced_modal(modal, true, cx),
+    }
+}
+
+/// Window-owned prompts stay with their inputs. Application-wide overlays
+/// follow the active window (or the first mounted fallback).
 pub fn render_plugin_overlays(window: &mut Window, cx: &mut App) -> AnyElement {
     let view = window.use_keyed_state("plugin-overlays-root", cx, |window, cx| {
         PluginOverlayView::new_in_window(window, cx)
@@ -667,6 +619,7 @@ fn render_toast_stack(
 
     v_flex()
         .id("plugin-toast-stack")
+        .when(cfg!(test), |el| el.debug_selector(|| "plugin-toast-stack".to_owned()))
         .absolute()
         .bottom_4()
         .right_4()
@@ -745,4 +698,173 @@ fn render_toast_stack(
             )
         }))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext, size};
+    use plugins::PluginUiEffect;
+
+    #[gpui::test]
+    fn headless_prompts_require_a_mounted_overlay(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let prompt = |request_id| PluginUiEffect::Prompt {
+            origin: None,
+            request_id,
+            plugin_id: "one".into(),
+            title: "Name".into(),
+            placeholder: String::new(),
+            default_value: String::new(),
+        };
+        let auxiliary = cx.add_window(|_, cx| TextInput::new(Mode::SingleLine, "", cx));
+        auxiliary.update(cx, |_, window, cx| {
+            window.activate_window();
+            crate::host::apply_ui_effect(prompt(2), cx);
+            assert!(PluginBus::global(cx).is_none_or(|bus| bus.modals.is_empty()));
+        }).unwrap();
+        let owner = cx.add_window(PluginOverlayView::new_in_window);
+        auxiliary.update(cx, |_, window, cx| {
+            window.activate_window();
+            crate::host::apply_ui_effect(prompt(3), cx);
+            assert_eq!(PluginBus::global(cx).unwrap().modals[0].origin, Some(owner.window_id()));
+        }).unwrap();
+        cx.run_until_parked();
+        owner.update(cx, |overlay, _, cx| {
+            overlay.prompt.as_ref().unwrap().input.update(cx, |input, cx| input.set_text("Draft", cx));
+            // The only available overlay is busy. A new headless prompt
+            // must not replace the input the user is still editing.
+            crate::host::apply_ui_effect(prompt(4), cx);
+        }).unwrap();
+        let other = cx.add_window(PluginOverlayView::new_in_window);
+        other.update(cx, |_, window, cx| {
+            window.activate_window();
+            crate::host::apply_ui_effect(prompt(5), cx);
+            assert_eq!(PluginBus::global(cx).unwrap().modals.len(), 2);
+        }).unwrap();
+        cx.run_until_parked();
+        owner.update(cx, |overlay, _, cx| {
+            assert_eq!(overlay.prompt.as_ref().unwrap().input.read(cx).text(), "Draft");
+        }).unwrap();
+    }
+
+    #[gpui::test]
+    fn pending_prompts_keep_their_input_and_dismiss_independently(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let a = cx.add_window(PluginOverlayView::new_in_window);
+        let b = cx.add_window(PluginOverlayView::new_in_window);
+        let mut first = VisualTestContext::from_window(a.into(), cx);
+        let mut second = VisualTestContext::from_window(b.into(), cx);
+        for (window, plugin, request_id) in [(&mut first, "one", 11), (&mut second, "two", 22)] {
+            window.simulate_resize(size(px(640.), px(480.)));
+            window.update(|window, cx| {
+                window.activate_window();
+                crate::host::apply_ui_effect(PluginUiEffect::Prompt {
+                    origin: Some(window.window_handle().window_id().as_u64()),
+                    request_id,
+                    plugin_id: plugin.into(),
+                    title: "Name".into(),
+                    placeholder: String::new(),
+                    default_value: String::new(),
+                }, cx);
+            });
+            window.run_until_parked();
+            window.simulate_input(plugin);
+        }
+        cx.run_until_parked();
+        for (handle, expected) in [(a, "one"), (b, "two")] {
+            handle.update(cx, |overlay, _, cx| {
+                let prompt = overlay.prompt.as_ref().expect("both prompts stay mounted");
+                assert_eq!(prompt.input.read(cx).text(), expected);
+            }).unwrap();
+        }
+        second.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(second.debug_bounds("plugin-overlay-modal").is_none());
+        a.update(cx, |overlay, _, cx| {
+            assert_eq!(overlay.prompt.as_ref().unwrap().input.read(cx).text(), "one");
+        }).unwrap();
+        first.update(|window, _| window.activate_window());
+        first.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(first.debug_bounds("plugin-overlay-modal").is_none());
+    }
+
+    #[gpui::test]
+    fn closing_a_background_owner_only_dismisses_its_prompt(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let a = cx.add_window(PluginOverlayView::new_in_window);
+        let b = cx.add_window(PluginOverlayView::new_in_window);
+        a.update(cx, |_, window, cx| {
+            window.activate_window();
+            crate::host::apply_ui_effect(PluginUiEffect::Prompt {
+                origin: None,
+                request_id: 1,
+                plugin_id: "one".into(),
+                title: "Name".into(),
+                placeholder: String::new(),
+                default_value: "Unsent".into(),
+            }, cx);
+        }).unwrap();
+        cx.run_until_parked();
+        b.update(cx, |_, window, cx| {
+            window.activate_window();
+            for request_id in [2, 3] {
+                crate::host::apply_ui_effect(PluginUiEffect::Confirm {
+                    origin: Some(b.window_id().as_u64()),
+                    request_id,
+                    plugin_id: "two".into(),
+                    title: "Save".into(),
+                    body: String::new(),
+                }, cx);
+            }
+        }).unwrap();
+        cx.run_until_parked();
+        a.update(cx, |first, window, cx| {
+            assert_eq!(first.prompt.as_ref().unwrap().input.read(cx).text(), "Unsent");
+            window.remove_window();
+        }).unwrap();
+        cx.update(|cx| {
+            dismiss_window_overlays(a.window_id(), cx);
+            let bus = PluginBus::global(cx).unwrap();
+            assert_eq!(bus.modals.len(), 1);
+            assert_eq!(bus.modals[0].origin, Some(b.window_id()));
+            assert!(matches!(bus.modals[0].spec.kind, PluginModalKind::Confirm { request_id: 3, .. }));
+            assert!(handle_plugin_modal_escape(cx));
+            assert!(PluginBus::global(cx).unwrap().modals.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn delayed_toast_stays_in_its_window_and_expires_when_closed(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let a = cx.add_window(PluginOverlayView::new_in_window);
+        let b = cx.add_window(PluginOverlayView::new_in_window);
+        let mut first = VisualTestContext::from_window(a.into(), cx);
+        let mut second = VisualTestContext::from_window(b.into(), cx);
+        first.simulate_resize(size(px(640.), px(480.)));
+        second.simulate_resize(size(px(640.), px(480.)));
+        let toast = PluginUiEffect::Toast {
+            origin: Some(a.window_id().as_u64()),
+            plugin_id: "one".into(),
+            message: "Saved".into(),
+            level: plugins::ToastLevel::Success,
+            created_at_ms: 123,
+        };
+        second.update(|window, cx| {
+            window.activate_window();
+            crate::host::apply_ui_effect(toast.clone(), cx);
+        });
+        cx.run_until_parked();
+        assert!(first.debug_bounds("plugin-toast-stack").is_some());
+        assert!(second.debug_bounds("plugin-toast-stack").is_none());
+
+        first.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        cx.update(|cx| {
+            dismiss_window_overlays(a.window_id(), cx);
+            crate::host::apply_ui_effect(toast, cx);
+            assert!(PluginBus::global(cx).unwrap().toasts.is_empty());
+        });
+    }
 }

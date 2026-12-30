@@ -43,7 +43,7 @@ use themes::ThemeSourceSignature;
 use updates::apply_host_update;
 #[cfg(not(test))]
 use updates::spawn_update_consumer;
-use updates::{dismiss_active_modal_on_shutdown, sync_bus_contributions};
+use updates::{dismiss_modals_on_shutdown, sync_bus_contributions};
 
 const HOT_RELOAD_POLL_INTERVAL: Duration = Duration::from_millis(1200);
 
@@ -177,12 +177,12 @@ impl Future for WaitForWake {
 }
 
 pub(super) enum PluginViewOp {
-    Mount { view_id: String, generation: u64 },
+    Mount { view_id: String, generation: u64, origin: Option<gpui::WindowId> },
     Render { view_id: String, generation: u64 },
     Unmount { view_id: String },
     Reload,
-    ReloadAndMount { view_id: String, generation: u64 },
-    ResetAndMount { view_id: String, generation: u64 },
+    ReloadAndMount { view_id: String, generation: u64, origin: Option<gpui::WindowId> },
+    ResetAndMount { view_id: String, generation: u64, origin: Option<gpui::WindowId> },
 }
 
 #[derive(Default)]
@@ -197,6 +197,12 @@ pub(super) struct PluginOpState {
 }
 
 impl PluginOpState {
+    pub(super) fn accepts_render(&self, plugin_id: &str, view_id: &str) -> bool {
+        // A zero count marks the last renderer's release, so late worker
+        // refreshes cannot resurrect the tree. Standalone views have no count.
+        view_map_get(&self.view_users, plugin_id, view_id) != Some(&0)
+    }
+
     pub(super) fn next_view_gen(&mut self, plugin_id: &str, view_id: &str) -> u64 {
         let views = self.view_generations.entry(plugin_id.to_owned()).or_default();
         if let Some(entry) = views.get_mut(view_id) {
@@ -209,6 +215,9 @@ impl PluginOpState {
     }
 
     pub(super) fn set_mounting(&mut self, plugin_id: &str, view_id: &str) {
+        if !self.accepts_render(plugin_id, view_id) {
+            view_map_remove(&mut self.view_users, plugin_id, view_id);
+        }
         self.mounting_views
             .entry(plugin_id.to_owned())
             .or_default()
@@ -260,7 +269,6 @@ pub struct PluginHost {
     requested_settings_open: Option<String>,
     external_data_seq: AtomicU64,
     notified_outbox_seq: AtomicU64,
-    modal_generation: AtomicU64,
     hooks_active: Arc<AtomicBool>,
     _marker: Entity<HostDataMarker>,
     marker_id: EntityId,
@@ -414,7 +422,6 @@ impl PluginHost {
             requested_settings_open: None,
             external_data_seq: AtomicU64::new(0),
             notified_outbox_seq: AtomicU64::new(0),
-            modal_generation: AtomicU64::new(0),
             hooks_active,
             _marker: marker,
             marker_id,
@@ -431,7 +438,7 @@ impl PluginHost {
         let mut prev_theme_ids = HashSet::new();
         let mut prev_theme_errors = Vec::new();
         if cx.try_global::<Self>().is_some() {
-            dismiss_active_modal_on_shutdown(cx);
+            dismiss_modals_on_shutdown(cx);
             let mut old = cx.remove_global::<Self>();
             prev_theme_ids = std::mem::take(&mut old.loaded_plugin_theme_ids);
             prev_theme_errors = std::mem::take(&mut old.plugin_theme_errors);
@@ -597,7 +604,7 @@ impl PluginHost {
 
     /// Shuts down the active [`PluginManager`] and stops async host update tasks.
     pub fn shutdown(cx: &mut App) {
-        dismiss_active_modal_on_shutdown(cx);
+        dismiss_modals_on_shutdown(cx);
         PluginHooksGlobal::clear_global(cx);
         desktop_common::plugin_bus::set_plugin_search_dispatcher(None, cx);
         if cx.has_global::<Self>() {
@@ -638,12 +645,11 @@ impl PluginHost {
         let Some(count) = ops.view_users.get_mut(plugin).and_then(|views| views.get_mut(view)) else {
             return false;
         };
-        *count -= 1;
-        if *count != 0 {
+        if *count == 0 {
             return false;
         }
-        view_map_remove(&mut ops.view_users, plugin, view);
-        true
+        *count -= 1;
+        *count == 0
     }
 
     pub fn manager(&self) -> Option<&PluginManager> {
@@ -688,16 +694,6 @@ impl PluginHost {
             .mounting_views
             .get(plugin_id)
             .is_some_and(|views| views.contains(view_id))
-    }
-
-    pub(crate) fn modal_generation(&self) -> u64 {
-        self.modal_generation.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn bump_modal_generation(cx: &App) {
-        if let Some(host) = cx.try_global::<Self>() {
-            host.modal_generation.fetch_add(1, Ordering::AcqRel);
-        }
     }
 
     pub(crate) fn apply_local_settings(
@@ -797,15 +793,18 @@ impl PluginHost {
 
     /// Requests that [`crate::PluginSettingsView`] open directly to `plugin_id`'s settings form.
     pub fn request_open_settings_for(plugin_id: impl Into<String>, cx: &mut App) {
-        let plugin_id = plugin_id.into();
+        Self::select_plugin_settings(plugin_id.into(), cx);
+        PluginBus::update(cx, |bus| {
+            bus.push_nav(PluginNavAction::OpenSettingsPlugins);
+        });
+    }
+
+    pub fn select_plugin_settings(plugin_id: String, cx: &mut App) {
         if cx.has_global::<Self>() {
             cx.update_global::<Self, _>(|host, _| {
                 host.requested_settings_open = Some(plugin_id);
             });
         }
-        PluginBus::update(cx, |bus| {
-            bus.push_nav(PluginNavAction::OpenSettingsPlugins);
-        });
     }
 
     pub fn take_requested_settings_open(cx: &mut App) -> Option<String> {

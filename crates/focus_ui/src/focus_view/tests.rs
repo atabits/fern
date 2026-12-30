@@ -680,6 +680,48 @@ fn one_session_survives_its_originating_window_and_records_once(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn stale_record_note_survives_peer_save_and_deletion(cx: &mut gpui::TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let id = store.add_focus_session(None, "Review", 0, 60_000).unwrap().id;
+    let timer = cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        cx.new(|cx| FocusController::new(store.clone(), cx))
+    });
+    let first = cx.add_window(|_, cx| FocusView::with_controller(timer.clone(), true, cx));
+    let second = cx.add_window(|_, cx| FocusView::with_controller(timer.clone(), true, cx));
+    for (window, text) in [(first, "First"), (second, "Second")] {
+        window.update(cx, |view, window, cx| {
+            view.open_record(id, window, cx);
+            view.record_note.update(cx, |input, cx| input.set_text(text, cx));
+        }).unwrap();
+    }
+    first.update(cx, |view, _, cx| assert!(view.flush_record_note(cx))).unwrap();
+    cx.run_until_parked();
+    second.update(cx, |view, window, cx| {
+        assert!(!view.flush_record_note(cx));
+        view.close_record(cx);
+        assert_eq!(view.open_record, Some(id));
+        assert_eq!(view.record_note.read(cx).text(), "Second");
+        assert_eq!(store.focus_session(id).unwrap().unwrap().note, "First");
+        store.set_focus_note(id, "Third").unwrap();
+        view.keep_record_note(cx);
+        assert_eq!(store.focus_session(id).unwrap().unwrap().note, "Third");
+        assert_eq!(view.open_record, Some(id));
+        view.keep_record_note(cx);
+        assert_eq!(store.focus_session(id).unwrap().unwrap().note, "Second");
+        assert!(view.open_record.is_none());
+        view.open_record(id, window, cx);
+        view.record_note.update(cx, |input, cx| input.set_text("Last edit", cx));
+        store.delete_focus_session(id).unwrap();
+        view.reload(cx);
+        assert!(!view.flush_record_note(cx));
+        assert!(view.render_record_dialog(cx).is_some());
+        assert_eq!(view.record_note.read(cx).text(), "Last edit");
+    }).unwrap();
+}
+
+#[gpui::test]
 fn record_edits_and_timer_presets_reach_peers_without_replacing_drafts(cx: &mut gpui::TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     let now = now_ms();

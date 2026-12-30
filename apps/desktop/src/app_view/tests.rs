@@ -6,6 +6,7 @@ use crate::reminders::{Notice, Target};
 use desktop_common::plugin_bus::PluginNavAction;
 
 mod focused;
+mod session;
 mod transfer;
 mod windows;
 
@@ -725,7 +726,7 @@ fn plugin_bus_nav_actions_and_rail_reordering_work_with_plugins(cx: &mut gpui::T
     // PluginBus OpenPluginView and OpenTask drain and dispatch cleanly.
     cx.update(|_, cx| {
         PluginBus::update(cx, |bus| {
-            bus.pending_nav.push_back(PluginNavAction::OpenPluginView {
+            bus.push_nav(PluginNavAction::OpenPluginView {
                 plugin_id: "demo".into(),
                 view_id: "panel".into(),
             });
@@ -742,7 +743,7 @@ fn plugin_bus_nav_actions_and_rail_reordering_work_with_plugins(cx: &mut gpui::T
         );
         assert!(app.read(cx).plugin_views.contains_key(&("demo".into(), "panel".into())));
         PluginBus::update(cx, |bus| {
-            bus.pending_nav.push_back(PluginNavAction::OpenTask(task.id));
+            bus.push_nav(PluginNavAction::OpenTask(task.id));
         });
     });
     cx.run_until_parked();
@@ -803,7 +804,7 @@ fn open_plugin_view_validates_target_and_escape_dismisses_plugin_modal_first(
     // Unknown plugin view target must be ignored (not switched to).
     cx.update(|_, cx| {
         PluginBus::update(cx, |bus| {
-            bus.pending_nav.push_back(PluginNavAction::OpenPluginView {
+            bus.push_nav(PluginNavAction::OpenPluginView {
                 plugin_id: "nonexistent".into(),
                 view_id: "ghost".into(),
             });
@@ -834,7 +835,7 @@ fn open_plugin_view_validates_target_and_escape_dismisses_plugin_modal_first(
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     cx.update(|_, cx| {
-        assert!(cx.global::<PluginBus>().active_modal.is_none());
+        assert!(cx.global::<PluginBus>().modals.is_empty());
         assert!(app.read(cx).notices_open, "notices must remain open after Escape closes modal");
     });
 }
@@ -1309,6 +1310,174 @@ fn toggle_fullscreen_updates_window_state_without_overwriting_saved_bounds(cx: &
 }
 
 #[gpui::test]
+fn search_task_timeout_keeps_the_original_query_for_retry(cx: &mut gpui::TestAppContext) {
+    use desktop_common::plugin_bus::{PluginHookDecision as Decision, PluginHooksGlobal};
+    use std::sync::Arc;
+
+    cx.update(|cx| {
+        theme::init(cx);
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+        PluginHooksGlobal::set_global(PluginHooksGlobal::new(
+            Arc::new(|draft| {
+                assert_eq!(draft["title"], "Transformed");
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout.into())
+            }),
+            Arc::new(|_| Ok(Decision::Allow)),
+            Arc::new(|_| Ok(Decision::Modify("Transformed".into()))),
+        ), cx);
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store.clone(), false, window, cx));
+    cx.update(|window, cx| app.update(cx, |view, cx| view.open_search(window, cx)));
+    cx.simulate_input("Original query");
+    // Reopen Search before the background hook replies.
+    cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx));
+    cx.update(|window, cx| app.update(cx, |view, cx| view.open_search(window, cx)));
+    cx.simulate_input("Newer query");
+    assert!(store.tasks().unwrap().is_empty());
+    cx.update(|_, cx| PluginHooksGlobal::clear_global(cx));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(store.tasks().unwrap()[0].title, "Newer query");
+
+    // Merely opening the recovered query and dismissing it isn't a retry.
+    cx.update(|window, cx| app.update(cx, |view, cx| view.open_search(window, cx)));
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, cx| assert!(app.read(cx).search.is_none()));
+    cx.update(|window, cx| app.update(cx, |view, cx| view.open_search(window, cx)));
+    cx.simulate_keystrokes("enter");
+    let tasks = store.tasks().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks.iter().filter(|task| task.title == "Original query").count(), 1);
+    cx.update(|_, cx| assert!(app.read(cx).search.is_none()));
+}
+
+fn timeout_first_task_creation(cx: &mut App) {
+    use desktop_common::plugin_bus::{PluginHookDecision as Decision, PluginHooksGlobal};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let first = AtomicBool::new(true);
+    PluginHooksGlobal::set_global(PluginHooksGlobal::new(
+        Arc::new(move |_| {
+            if first.swap(false, Ordering::Relaxed) {
+                return Err(std::sync::mpsc::RecvTimeoutError::Timeout.into());
+            }
+            Ok(Decision::Allow)
+        }),
+        Arc::new(|_| Ok(Decision::Allow)),
+        Arc::new(|_| Ok(Decision::Allow)),
+    ), cx);
+}
+
+fn review_unsent_task(cx: &mut gpui::VisualTestContext, editor: &'static str) {
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("draft-exit-body").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("draft-exit-body").is_none());
+    cx.simulate_keystrokes("secondary-q");
+    windows::click(cx, "draft-return");
+    assert!(cx.debug_bounds(editor).is_some());
+
+    // The recovered editor must still be protected while it is visible.
+    cx.update(|_, cx| cx.defer(crate::shutdown::ExitCoordinator::restart));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("draft-exit-body").is_some());
+    cx.simulate_keystrokes("enter");
+    assert!(cx.debug_bounds("draft-exit-body").is_none());
+    assert!(cx.debug_bounds(editor).is_some());
+}
+
+#[gpui::test]
+fn failed_search_task_protects_close_quit_and_restart(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    cx.update(timeout_first_task_creation);
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store.clone(), false, window, cx));
+    cx.update(|window, cx| app.update(cx, |view, cx| view.open_search(window, cx)));
+    cx.simulate_input("Recovered query");
+    cx.simulate_keystrokes("enter");
+    review_unsent_task(cx, "search-modal-card");
+    assert!(store.tasks().unwrap().is_empty());
+
+    // Close during the retry, with another Search already open. Returning
+    // after the save must leave the new query alone.
+    cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx));
+    cx.update(|window, cx| app.update(cx, |view, cx| {
+        view.open_search(window, cx);
+        view.search.as_ref().unwrap().update(cx, |search, cx| search.set_query("Another query", cx));
+    }));
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    assert!(cx.debug_bounds("search-modal-card").is_some());
+    let tasks = store.tasks().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].title, "Recovered query");
+    cx.simulate_keystrokes("enter");
+    let tasks = store.tasks().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert!(tasks.iter().any(|task| task.title == "Another query"));
+    assert!(cx.simulate_close());
+}
+
+#[gpui::test]
+fn parked_matrix_task_protects_close_quit_and_restart(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    cx.update(timeout_first_task_creation);
+    let (app, cx) = cx.add_window_view(|window, cx| {
+        let mut view = AppView::new(store.clone(), false, window, cx);
+        view.select(Section::Matrix, window, cx);
+        view
+    });
+    cx.simulate_resize(gpui::size(px(1100.), px(720.)));
+    windows::click(cx, "matrix-add-0");
+    cx.simulate_input("Parked task");
+    cx.simulate_keystrokes("enter");
+    windows::click(cx, "matrix-add-1");
+    assert!(cx.debug_bounds("matrix-add-input-1").is_some());
+    cx.update(|window, cx| app.update(cx, |view, cx| {
+        view.select(Section::Tasks, window, cx);
+    }));
+    review_unsent_task(cx, "matrix-add-input-0");
+    assert!(store.tasks().unwrap().is_empty());
+    cx.simulate_keystrokes("enter");
+    let tasks = store.tasks().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].title, "Parked task");
+    assert_eq!(tasks[0].priority, fern_core::Priority::High);
+    assert!(cx.simulate_close());
+}
+
+#[gpui::test]
+fn quit_rechecks_matrix_edits_while_another_window_reviews_search(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    cx.update(timeout_first_task_creation);
+    let a = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    let mut first = windows::visual(a, cx);
+    first.simulate_keystrokes("secondary-f");
+    first.simulate_input("Unsent search task");
+    first.simulate_keystrokes("enter");
+
+    let b = cx.update(|cx| WindowRouter::open(None, cx).unwrap());
+    b.update(cx, |view, window, cx| view.select(Section::Matrix, window, cx)).unwrap();
+    let mut second = windows::visual(b, cx);
+    windows::click(&mut second, "matrix-add-2");
+    second.simulate_input("Matrix draft");
+    second.simulate_keystrokes("escape secondary-q");
+    windows::click(&mut second, "draft-leave");
+    assert!(first.debug_bounds("draft-exit-body").is_some());
+    windows::click(&mut second, "matrix-add-2");
+    second.simulate_input(" amended");
+    second.simulate_keystrokes("escape");
+    windows::click(&mut first, "draft-leave");
+    assert!(second.debug_bounds("draft-exit-body").is_some());
+    assert!(!cx.read(|cx| cx.has_global::<crate::shutdown::AppShutdown>()));
+    second.simulate_keystrokes("tab enter");
+    assert!(cx.read(|cx| cx.has_global::<crate::shutdown::AppShutdown>()));
+    assert!(store.tasks().unwrap().is_empty());
+}
+
+#[gpui::test]
 fn search_modal_backdrop_blocks_background_clicks_and_dismisses_on_outside_click(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -1713,6 +1882,31 @@ fn workspace_search_and_context_menus_open_independent_destinations(cx: &mut gpu
 }
 
 #[gpui::test]
+fn native_quit_waits_for_drafts_before_permitting_termination(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    let doc = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    let mut surface = windows::visual(doc, cx);
+    let (sender, receiver) = futures::channel::mpsc::unbounded();
+    cx.update(|cx| crate::tray::connect(receiver, store.clone(), cx));
+    surface.simulate_keystrokes("secondary-n");
+    surface.simulate_input("Still editing");
+    assert!(!crate::tray::native_quit_allowed(Some(&sender)));
+    surface.run_until_parked();
+    assert!(surface.debug_bounds("draft-exit-body").is_some());
+    surface.simulate_keystrokes("escape");
+    doc.update(cx, |view, _, cx| {
+        assert_eq!(view.todo.read(cx).unavailable_task_text(cx), "Still editing");
+        assert!(!cx.has_global::<crate::shutdown::AppShutdown>());
+    }).unwrap();
+    assert!(!crate::tray::native_quit_allowed(Some(&sender)));
+    surface.run_until_parked();
+    windows::click(&mut surface, "draft-leave");
+    assert!(cx.read(|cx| cx.has_global::<crate::shutdown::AppShutdown>()));
+    assert!(crate::tray::native_quit_allowed(None));
+    assert!(store.tasks().unwrap().is_empty());
+}
+
+#[gpui::test]
 fn workspace_quit_rechecks_each_approval_and_cancel_preserves_every_draft(cx: &mut gpui::TestAppContext) {
     let store = workspace_setup(cx);
     let a = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
@@ -1736,7 +1930,7 @@ fn workspace_quit_rechecks_each_approval_and_cancel_preserves_every_draft(cx: &m
     second.simulate_input(" amended");
     b.update(cx, |app, _, cx| {
         assert_eq!(app.todo.read(cx).unavailable_task_text(cx), "Second draft amended");
-        assert!(!crate::shutdown::ExitCoordinator::approved(b.window_id(), ExitIntent::Quit, app.todo.read(cx), cx));
+        assert!(!crate::shutdown::ExitCoordinator::approved(b.window_id(), ExitIntent::Quit, &app.draft_snapshot(cx), cx));
     }).unwrap();
     first.simulate_keystrokes("tab enter");
     first.run_until_parked();
@@ -1894,6 +2088,41 @@ fn workspace_quit_waits_for_both_drafts_before_stopping_services(cx: &mut gpui::
         assert!(runtime.focus.read(cx).running_clock().is_none());
     });
     assert!(store.tasks().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn quick_add_survives_blur_and_stops_quit_and_restart_until_submitted(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    let workspace = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    for (text, count) in [("One", 1), ("Two\nThree", 3)] {
+        cx.update(crate::quick_add_window::open);
+        let launcher = cx.read(|cx| WindowRegistry::quick_add(cx).unwrap());
+        let mut capture = gpui::VisualTestContext::from_window(launcher.into(), cx);
+        if text.contains('\n') {
+            cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.into())));
+            capture.simulate_keystrokes("secondary-v");
+        } else {
+            capture.simulate_input(text);
+        }
+        workspace.update(cx, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(WindowRegistry::quick_add), Some(launcher));
+        assert!(!cx.update(crate::shutdown::ExitCoordinator::quit));
+        assert_eq!(cx.read(|cx| cx.active_window()), Some(launcher.into()));
+        workspace.update(cx, |_, window, _| window.activate_window()).unwrap();
+        cx.update(crate::shutdown::ExitCoordinator::restart);
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| cx.active_window()), Some(launcher.into()));
+        assert!(!cx.read(|cx| cx.has_global::<crate::shutdown::AppShutdown>()));
+        capture.simulate_keystrokes("enter");
+        capture.run_until_parked();
+        assert_eq!(store.tasks().unwrap().len(), count);
+        assert!(cx.read(WindowRegistry::quick_add).is_none());
+    }
+    cx.update(crate::quick_add_window::open);
+    workspace.update(cx, |_, window, _| window.activate_window()).unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(WindowRegistry::quick_add).is_none());
 }
 
 #[gpui::test]

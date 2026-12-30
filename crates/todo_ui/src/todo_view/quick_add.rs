@@ -382,6 +382,11 @@ impl TodoView {
             let horizons_enabled = crate::calendar::horizons_enabled(cx);
             let window_handle = self.window_handle;
             cx.spawn(async move |this, cx| {
+                let failed = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.quick_add.submitting_task = false;
+                    desktop_common::plugin_bus::PluginBus::warn_window(window_handle.window_id(), i18n::t(cx).task_save_failed, cx);
+                    cx.notify();
+                };
                 let hooks_t = hooks.clone();
                 let raw_for_t = raw_text.clone();
                 let transform = cx
@@ -409,7 +414,8 @@ impl TodoView {
                             "todo_ui",
                             format!("plugin quickAddTransform hook failed: {err:#}"),
                         );
-                        raw_text
+                        let _ = this.update(cx, failed);
+                        return;
                     }
                 };
 
@@ -451,7 +457,8 @@ impl TodoView {
                     Ok(desktop_common::plugin_bus::PluginHookDecision::Allow) => (task_draft, default_top, None),
                     Err(err) => {
                         desktop_common::logging::log_error("todo_ui", format!("plugin beforeTaskCreate hook failed: {err:#}"));
-                        (task_draft, default_top, None)
+                        let _ = this.update(cx, failed);
+                        return;
                     }
                 };
                 let mut input_to_clear = None;

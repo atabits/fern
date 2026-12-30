@@ -394,7 +394,7 @@ pub(super) fn install_views<'js>(
             Function::new(ctx.clone(), move |view_id: String| {
                 let id = view_id.trim();
                 if !id.is_empty() && st.views.borrow().contains_key(id) {
-                    (st.view_refresher)(id.to_owned());
+                    (st.view_refresher)(id.to_owned(), st.window_origin());
                 }
             })?,
         )?;
@@ -420,6 +420,7 @@ pub(super) fn install_ui<'js>(
                 move |ctx: Ctx<'js>, message: String, level: Opt<Option<String>>| -> rquickjs::Result<()> {
                     let level_owned = level.0.flatten();
                     st.push_ui_effect(PluginUiEffect::Toast {
+                        origin: st.window_origin(),
                         plugin_id: st.plugin_id.clone(),
                         message,
                         level: ToastLevel::parse(level_owned.as_deref()),
@@ -447,6 +448,7 @@ pub(super) fn install_ui<'js>(
                     // Emit immediately so confirm() works inside `async activate()` and `UserScript`s
                     // where `slot.runtime` is not yet registered for deferred side-effect flushing.
                     (st.effect_emitter)(PluginUiEffect::Confirm {
+                        origin: st.window_origin(),
                         request_id: req_id,
                         plugin_id: st.plugin_id.clone(),
                         title,
@@ -483,6 +485,7 @@ pub(super) fn install_ui<'js>(
                         .insert(req_id, (st.plugin_id.clone(), tx));
                     // Emit immediately so prompt() works inside `async activate()` and `UserScript`s.
                     (st.effect_emitter)(PluginUiEffect::Prompt {
+                        origin: st.window_origin(),
                         request_id: req_id,
                         plugin_id: st.plugin_id.clone(),
                         title,
@@ -568,8 +571,10 @@ pub(super) fn install_ui<'js>(
                         }
                     };
                     *st.modal_view.borrow_mut() = pending_modal_view;
+                    st.modal_origin.set(st.window_origin());
 
                     st.push_ui_effect(PluginUiEffect::OpenModal {
+                        origin: st.window_origin(),
                         plugin_id: st.plugin_id.clone(),
                         view_id: modal_scope.to_owned(),
                         title,
@@ -586,6 +591,14 @@ pub(super) fn install_ui<'js>(
         obj.set(
             "closeModal",
             Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<()> {
+                // Keep the original window's button handlers alive if a
+                // command in a different window requests a dismissal.
+                if !st.owns_modal() {
+                    return Ok(());
+                }
+                // A headless close must dismiss the view whose handlers
+                // are about to be unmounted, even after focus has moved.
+                let origin = st.modal_origin.take().or_else(|| st.window_origin());
                 if let Some((_, prev_view)) = st.modal_view.borrow_mut().take()
                     && let Some(unmount_pers) = prev_view.unmount
                     && let Ok(unmount_fn) = unmount_pers.restore(&ctx)
@@ -594,6 +607,7 @@ pub(super) fn install_ui<'js>(
                 }
                 st.clear_scope_handlers("__modal__");
                 st.push_ui_effect(PluginUiEffect::CloseModal {
+                    origin,
                     plugin_id: st.plugin_id.clone(),
                 })
                 .map_err(|e| throw_scrubbed(&ctx, &st, e))
@@ -607,7 +621,7 @@ pub(super) fn install_ui<'js>(
             "openTask",
             Function::new(ctx.clone(), move |ctx: Ctx<'js>, id_str: String| -> rquickjs::Result<()> {
                 let task_id = parse_uuid(&id_str).map_err(|e| throw_scrubbed(&ctx, &st, e))?;
-                st.push_ui_effect(PluginUiEffect::OpenTask { task_id })
+                st.push_ui_effect(PluginUiEffect::OpenTask { origin: st.window_origin(), task_id })
                     .map_err(|e| throw_scrubbed(&ctx, &st, e))
             })?,
         )?;
@@ -619,6 +633,7 @@ pub(super) fn install_ui<'js>(
             "openSettings",
             Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<()> {
                 st.push_ui_effect(PluginUiEffect::OpenSettings {
+                    origin: st.window_origin(),
                     plugin_id: st.plugin_id.clone(),
                 })
                 .map_err(|e| throw_scrubbed(&ctx, &st, e))

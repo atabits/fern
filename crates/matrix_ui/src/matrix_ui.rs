@@ -76,6 +76,7 @@ pub struct MatrixView {
     pub(crate) name_input: Entity<TextInput>,
     pub(crate) emoji_picker_open: bool,
     adding: Option<(usize, Entity<TextInput>)>,
+    parked_adds: [Option<Entity<TextInput>>; 4],
     notice: Option<MatrixNotice>,
     header_menu: bool,
     show_completed: bool,
@@ -150,6 +151,7 @@ impl MatrixView {
             name_input,
             emoji_picker_open: false,
             adding: None,
+            parked_adds: Default::default(),
             notice: None,
             header_menu: false,
             show_completed: false,
@@ -398,7 +400,44 @@ impl MatrixView {
         cx.notify();
     }
 
+    /// Include the visible editor first, then any drafts parked in other quadrants.
+    pub fn add_drafts(&self, cx: &App) -> Vec<(usize, String)> {
+        let visible = self.adding.iter().map(|(q, input)| (*q, input));
+        let parked = self.parked_adds.iter().enumerate().filter_map(|(q, input)| Some((q, input.as_ref()?)));
+        visible.chain(parked)
+            .filter_map(|(q, input)| {
+                let text = input.read(cx).text();
+                (!text.trim().is_empty()).then(|| (q, text.to_owned()))
+            })
+            .collect()
+    }
+
+    pub fn resume_add_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(&(quadrant, _)) = self.add_drafts(cx).first() {
+            self.start_add(quadrant, window, cx);
+        }
+    }
+
+    fn park_add(&mut self, cx: &App) -> bool {
+        let Some((quadrant, input)) = self.adding.take() else { return false };
+        // Keep the actual editor so a pending save can clear its own draft.
+        if !input.read(cx).text().is_empty() {
+            self.parked_adds[quadrant] = Some(input);
+        }
+        true
+    }
+
     fn start_add(&mut self, quadrant: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.park_add(cx);
+        let input = self.parked_adds[quadrant].take()
+            .unwrap_or_else(|| Self::new_add_input(quadrant, window, cx));
+        window.focus(&input.focus_handle(cx), cx);
+        self.adding = Some((quadrant, input));
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn new_add_input(quadrant: usize, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextInput> {
         let strings = i18n::t(cx);
         let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.matrix_add_placeholder, cx).without_cancel());
         cx.subscribe(&input, |this, input, _: &desktop_common::text_input::Changed, cx| {
@@ -411,16 +450,13 @@ impl MatrixView {
         })
         .detach();
         cx.subscribe_in(&input, window, move |this, input, Submitted(title), window, cx| {
-            if title.trim().is_empty() {
+            if this.submitting_quadrant_task || title.trim().is_empty() {
                 return;
             }
             let today = Local::now().date_naive();
             if let Some(hooks) = desktop_common::plugin_bus::PluginHooksGlobal::global(cx)
                 .filter(desktop_common::plugin_bus::PluginHooksGlobal::is_active)
             {
-                if this.submitting_quadrant_task {
-                    return;
-                }
                 this.submitting_quadrant_task = true;
                 let raw_title = title.clone();
                 let submitted = title.clone();
@@ -429,6 +465,11 @@ impl MatrixView {
                 let input_entity = input.clone();
                 let window_handle = window.window_handle();
                 cx.spawn(async move |this, cx| {
+                    let failed = |this: &mut Self, cx: &mut Context<Self>| {
+                        this.submitting_quadrant_task = false;
+                        this.notice = Some(MatrixNotice::Failed);
+                        cx.notify();
+                    };
                     let hooks_t = hooks.clone();
                     let raw_for_t = raw_title.clone();
                     let transform = cx
@@ -453,7 +494,8 @@ impl MatrixView {
                         Ok(desktop_common::plugin_bus::PluginHookDecision::Allow) => raw_title,
                         Err(err) => {
                             desktop_common::logging::log_error("matrix_ui", format!("plugin quickAddTransform hook failed: {err:#}"));
-                            raw_title
+                            let _ = this.update(cx, failed);
+                            return;
                         }
                     };
 
@@ -462,11 +504,7 @@ impl MatrixView {
                         Ok(pair) => pair,
                         Err(err) => {
                             desktop_common::logging::log_error("matrix_ui", format!("failed to prepare matrix task: {err:#}"));
-                            let _ = this.update(cx, |this, cx| {
-                                this.submitting_quadrant_task = false;
-                                this.notice = Some(MatrixNotice::Failed);
-                                cx.notify();
-                            });
+                            let _ = this.update(cx, failed);
                             return;
                         }
                     };
@@ -506,7 +544,8 @@ impl MatrixView {
                         }
                         Err(err) => {
                             desktop_common::logging::log_error("matrix_ui", format!("plugin beforeTaskCreate hook failed: {err:#}"));
-                            (base_draft, default_top, None)
+                            let _ = this.update(cx, failed);
+                            return;
                         }
                     };
 
@@ -563,10 +602,7 @@ impl MatrixView {
             this.notice = this.destination_notice(quadrant, &task, today, i18n::t(cx));
         })
         .detach();
-        window.focus(&input.focus_handle(cx), cx);
-        self.adding = Some((quadrant, input));
-        self.notice = None;
-        cx.notify();
+        input
     }
 
     fn destination_notice(&self, quadrant: usize, task: &Task, today: NaiveDate, strings: &Strings) -> Option<MatrixNotice> {
@@ -711,7 +747,7 @@ impl MatrixView {
             return true;
         } else if self.menu.take().is_some()
             || std::mem::take(&mut self.header_menu)
-            || self.adding.take().is_some()
+            || (!self.submitting_quadrant_task && self.park_add(cx))
             || self.notice.take().is_some()
         {
             cx.notify();

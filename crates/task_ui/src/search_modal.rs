@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use chrono::Local;
 use desktop_common::plugin_bus::{PluginBus, PluginCommandSpec, PluginSearchHit};
-use desktop_common::window_requests::FocusedTarget;
+use desktop_common::window_requests::{FocusedTarget, WindowMenu};
 use fern_core::search::{DateRange, TagRule, TaskFilter};
 use fern_core::{Habit, Id, Kind, List, Priority, Store, Tag, Task, View};
 use gpui::{
@@ -47,6 +47,8 @@ enum Menu {
 #[derive(Clone)]
 pub enum SearchEvent {
     NewWindow,
+    ActivateWindow(gpui::WindowId),
+    BringAllToFront,
     OpenFocused(FocusedTarget),
     OpenTask(Id),
     OpenHabit(Id),
@@ -110,6 +112,7 @@ pub struct SearchModal {
     tags: Vec<Tag>,
     lists: Vec<List>,
     pinned_count: usize,
+    origin: Option<gpui::WindowId>,
     window_context: Option<(Option<FocusedTarget>, fern_core::Features)>,
     window_commands: Vec<(SharedString, SearchEvent)>,
     plugin_commands: Vec<PluginCommandSpec>,
@@ -178,6 +181,7 @@ impl SearchModal {
             this.sync_plugin_results(cx);
         })
         .detach();
+        cx.observe_global::<WindowMenu>(|this, cx| this.sync_plugin_results(cx)).detach();
         let custom_from = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.range_from, cx));
         let custom_until = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.range_until, cx));
         let mut modal = Self {
@@ -189,6 +193,7 @@ impl SearchModal {
             tags: Vec::new(),
             lists: Vec::new(),
             pinned_count: 0,
+            origin: None,
             window_context: None,
             window_commands: vec![(strings.new_window.into(), SearchEvent::NewWindow)],
             plugin_commands: Vec::new(),
@@ -225,8 +230,10 @@ impl SearchModal {
         mut self,
         selection: Option<FocusedTarget>,
         features: fern_core::Features,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        self.origin = Some(window.window_handle().window_id());
         self.window_context = Some((selection, features));
         self.sync_plugin_results(cx);
         self
@@ -257,6 +264,14 @@ impl SearchModal {
                 add(format!("{name} · {}", strings.open_focused_window).into(), SearchEvent::OpenFocused(target));
             }
         }
+        if let Some(menu) = cx.try_global::<WindowMenu>().filter(|menu| menu.items.len() > 1) {
+            for item in &menu.items {
+                add(item.label.clone().into(), SearchEvent::ActivateWindow(item.id));
+            }
+            if menu.bring_all {
+                add(strings.bring_all_to_front.into(), SearchEvent::BringAllToFront);
+            }
+        }
     }
 
     fn emit_close(&mut self, event: SearchEvent, cx: &mut Context<Self>) {
@@ -267,7 +282,6 @@ impl SearchModal {
         cx.emit(event);
     }
 
-    #[cfg(debug_assertions)]
     pub fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
         let query = query.to_owned();
         self.input.update(cx, |input, cx| input.set_text(query, cx));
@@ -386,7 +400,7 @@ impl SearchModal {
             self.plugin_hits.clear();
             self.plugin_search = None;
             self.sync_plugin_results(cx);
-            if let Some(results) = desktop_common::plugin_bus::dispatch_plugin_search(query.clone(), cx) {
+            if let Some(results) = desktop_common::plugin_bus::dispatch_plugin_search(query.clone(), self.origin, cx) {
                 self.plugin_search = Some(cx.spawn(async move |this, cx| {
                     let hits = results.await;
                     let _ = this.update(cx, |this, cx| {
@@ -1240,10 +1254,15 @@ impl SearchModal {
                     return div().into_any_element();
                 };
                 let event = event.clone();
+                let icon = match &event {
+                    SearchEvent::ActivateWindow(id) if cx.global::<WindowMenu>().active == Some(*id) => IconName::Check,
+                    SearchEvent::ActivateWindow(_) | SearchEvent::BringAllToFront => IconName::Layers,
+                    _ => IconName::SquareArrowOutUpRight,
+                };
                 ListItem::new(("search-window", idx))
                     .height(px(30.))
                     .toggle_state(selectable_idx == selected_index)
-                    .start_slot(Icon::new(IconName::SquareArrowOutUpRight).color(Color::Accent))
+                    .start_slot(Icon::new(icon).color(Color::Accent))
                     .child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(17.)).child(self.highlighted(name, query, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.emit_close(event.clone(), cx)))
                     .into_any_element()

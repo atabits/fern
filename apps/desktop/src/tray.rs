@@ -27,7 +27,7 @@ use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::refresh_dock_badge;
+pub(crate) use macos::{install_quit_guard, refresh_dock_badge};
 #[cfg(windows)]
 use windows as platform;
 
@@ -272,6 +272,18 @@ pub fn update_labels(strings: &'static Strings) {
 /// so early tray clicks during startup are queued rather than dropped.
 pub fn prepare_channel() -> UnboundedReceiver<TrayAction> {
     platform::prepare_channel()
+}
+
+/// The application channel exists even when the tray icon is disabled.
+/// Cancel AppKit's request and let the normal quit action check every
+/// editor. Only the subsequent quit after prepare_quit may terminate.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn native_quit_allowed(sender: Option<&futures::channel::mpsc::UnboundedSender<TrayAction>>) -> bool {
+    let Some(sender) = sender else { return true };
+    if let Err(err) = sender.unbounded_send(TrayAction::Quit) {
+        desktop_common::logging::log_error("tray", format!("could not forward native quit: {err}"));
+    }
+    false
 }
 
 pub fn init(window: &Window, store: &Store, cx: &mut App) {

@@ -8,7 +8,7 @@ use anyhow::Result;
 use chrono::NaiveDate;
 use fern_core::{Id, Priority, Store, Task, TaskDraft};
 use fern_i18n as i18n;
-use gpui::{App, AppContext as _, Global};
+use gpui::{App, AppContext as _, Global, WindowId};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -23,6 +23,7 @@ pub enum ToastLevel {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginToast {
     pub id: u64,
+    pub origin: Option<WindowId>,
     pub plugin_id: String,
     pub message: String,
     pub level: ToastLevel,
@@ -45,6 +46,12 @@ pub struct PluginModalSpec {
     pub view_id: String,
     pub title: String,
     pub kind: PluginModalKind,
+}
+
+pub struct PluginModal {
+    pub id: u64,
+    pub origin: Option<WindowId>,
+    pub spec: PluginModalSpec,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,7 +94,15 @@ pub enum PluginNavAction {
     OpenTask(Id),
     OpenPluginView { plugin_id: String, view_id: String },
     OpenSettingsPlugins,
+    OpenPluginSettings { plugin_id: String },
     RunCommand { plugin_id: String, command_id: String, arg: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginNavigation {
+    /// Only application-wide events (startup, timers) have no origin.
+    pub origin: Option<WindowId>,
+    pub action: PluginNavAction,
 }
 
 /// Reserved for future Yellow-Zone task row badges.
@@ -123,10 +138,11 @@ pub struct PluginBus {
     pub revision: u64,
     next_toast_id: u64,
     pub toasts: Vec<PluginToast>,
-    pub active_modal: Option<PluginModalSpec>,
+    next_modal_id: u64,
+    pub modals: Vec<PluginModal>,
     pub commands: Vec<PluginCommandSpec>,
     pub sidebar_views: Vec<PluginSidebarViewSpec>,
-    pub pending_nav: VecDeque<PluginNavAction>,
+    pending_nav: VecDeque<PluginNavigation>,
     // Reserved Yellow-Zone contribution registries.
     pub task_badges: Vec<TaskBadgeSpec>,
     pub task_actions: Vec<TaskActionSpec>,
@@ -146,8 +162,25 @@ impl PluginBus {
         f(bus)
     }
 
+    pub fn warn_window(window: WindowId, message: &str, cx: &mut App) {
+        Self::update(cx, |bus| {
+            bus.push_toast_for(Some(window), "", message, ToastLevel::Warning, chrono::Utc::now().timestamp_millis());
+        });
+    }
+
     pub fn push_toast(
         &mut self,
+        plugin_id: impl Into<String>,
+        message: impl Into<String>,
+        level: ToastLevel,
+        created_at_ms: i64,
+    ) -> u64 {
+        self.push_toast_for(None, plugin_id, message, level, created_at_ms)
+    }
+
+    pub fn push_toast_for(
+        &mut self,
+        origin: Option<WindowId>,
         plugin_id: impl Into<String>,
         message: impl Into<String>,
         level: ToastLevel,
@@ -157,6 +190,7 @@ impl PluginBus {
         let id = self.next_toast_id;
         self.toasts.push(PluginToast {
             id,
+            origin,
             plugin_id: plugin_id.into(),
             message: message.into(),
             level,
@@ -170,18 +204,39 @@ impl PluginBus {
     }
 
     pub fn open_modal(&mut self, modal: PluginModalSpec) {
-        self.active_modal = Some(modal);
+        self.open_modal_for(None, modal);
     }
 
-    pub fn close_modal(&mut self) {
-        self.active_modal = None;
+    pub fn modal_for(&self, window: Option<WindowId>) -> Option<&PluginModal> {
+        self.modals.iter().find(|m| m.origin == window)
+            .or_else(|| self.modals.iter().find(|m| m.origin.is_none()))
+    }
+
+    pub fn open_modal_for(&mut self, origin: Option<WindowId>, spec: PluginModalSpec) -> Option<PluginModalSpec> {
+        let previous = self.modal_for(origin).map(|m| m.id).and_then(|id| self.take_modal(id));
+        self.next_modal_id += 1;
+        self.modals.push(PluginModal { id: self.next_modal_id, origin, spec });
+        previous
+    }
+
+    pub fn take_modal(&mut self, id: u64) -> Option<PluginModalSpec> {
+        let index = self.modals.iter().position(|m| m.id == id)?;
+        Some(self.modals.swap_remove(index).spec)
+    }
+
+    pub fn has_navigation(&self) -> bool {
+        !self.pending_nav.is_empty()
     }
 
     pub fn push_nav(&mut self, action: PluginNavAction) {
-        self.pending_nav.push_back(action);
+        self.push_nav_for(None, action);
     }
 
-    pub fn drain_nav(&mut self) -> Vec<PluginNavAction> {
+    pub fn push_nav_for(&mut self, origin: Option<WindowId>, action: PluginNavAction) {
+        self.pending_nav.push_back(PluginNavigation { origin, action });
+    }
+
+    pub fn drain_nav(&mut self) -> Vec<PluginNavigation> {
         self.pending_nav.drain(..).collect()
     }
 }
@@ -418,7 +473,7 @@ impl PluginHooksGlobal {
 }
 
 /// Callback type for dispatching asynchronous plugin search queries without coupling UI crates to `plugin_ui`.
-pub type PluginSearchFn = Rc<dyn Fn(String, &mut App) -> gpui::Task<Vec<PluginSearchHit>>>;
+pub type PluginSearchFn = Rc<dyn Fn(String, Option<WindowId>, &mut App) -> gpui::Task<Vec<PluginSearchHit>>>;
 
 /// Global dispatcher registered by `PluginHost` so `SearchModal` can trigger plugin searches cleanly.
 pub struct PluginSearchDispatcher(pub PluginSearchFn);
@@ -437,9 +492,9 @@ pub fn set_plugin_search_dispatcher(dispatcher: Option<PluginSearchFn>, cx: &mut
 }
 
 /// The requesting modal owns the task, including cancellation and result delivery.
-pub fn dispatch_plugin_search(query: String, cx: &mut App) -> Option<gpui::Task<Vec<PluginSearchHit>>> {
+pub fn dispatch_plugin_search(query: String, origin: Option<WindowId>, cx: &mut App) -> Option<gpui::Task<Vec<PluginSearchHit>>> {
     let dispatcher = cx.try_global::<PluginSearchDispatcher>()?.0.clone();
-    Some(dispatcher(query, cx))
+    Some(dispatcher(query, origin, cx))
 }
 
 /// Extracts a transformed quick-add string returned by a `quickAddTransform` plugin hook.
@@ -521,8 +576,8 @@ pub fn run_quick_add_hooks(
     );
 }
 
-/// The desktop reports whether each write committed. Keep failed source lines
-/// available for retry, excluding successful writes and plugin cancellations.
+/// The desktop reports whether each write committed. Keep the original text
+/// of every unsaved line. A hook can cancel when no prompt editor is free.
 #[allow(clippy::too_many_arguments)]
 pub fn run_quick_add_hooks_with_parent(
     lines: Vec<String>,
@@ -550,7 +605,8 @@ pub fn run_quick_add_hooks_with_parent(
     };
     let horizons_on = crate::active_preferences::ActivePreferences::get(cx).horizons_enabled;
     cx.spawn(async move |cx| {
-        for original in lines {
+        let mut lines = lines.into_iter();
+        for original in lines.by_ref() {
             let line = original.clone();
             let hooks_t = hooks.clone();
             let raw_line = line.clone();
@@ -565,6 +621,7 @@ pub fn run_quick_add_hooks_with_parent(
                         let fallback = i18n::t(cx).plugins_task_create_cancelled;
                         push_hook_cancel_toast(&reason, fallback, cx);
                     });
+                    failed.push(original);
                     continue;
                 }
                 Ok(PluginHookDecision::Modify(val)) => {
@@ -573,7 +630,8 @@ pub fn run_quick_add_hooks_with_parent(
                 Ok(PluginHookDecision::Allow) => line,
                 Err(err) => {
                     crate::logging::log_error("plugin_bus", format!("plugin quickAddTransform hook failed: {err:#}"));
-                    line
+                    failed.push(original);
+                    break;
                 }
             };
 
@@ -596,6 +654,7 @@ pub fn run_quick_add_hooks_with_parent(
                         let fallback = i18n::t(cx).plugins_task_create_cancelled;
                         push_hook_cancel_toast(&reason, fallback, cx);
                     });
+                    failed.push(original);
                     continue;
                 }
                 Ok(PluginHookDecision::Modify(json)) => {
@@ -607,7 +666,8 @@ pub fn run_quick_add_hooks_with_parent(
                 Ok(PluginHookDecision::Allow) => None,
                 Err(err) => {
                     crate::logging::log_error("plugin_bus", format!("plugin beforeTaskCreate hook failed: {err:#}"));
-                    None
+                    failed.push(original);
+                    break;
                 }
             };
             let (item, parent) = match modified {
@@ -620,6 +680,9 @@ pub fn run_quick_add_hooks_with_parent(
                 failed.push(original);
             }
         }
+        // A missing worker reply stops the batch at the first unanswered
+        // hook. Keep its original line and the unprocessed tail for retry.
+        failed.extend(lines);
         cx.update(|cx| on_finished(created_any, failed, cx));
     })
     .detach();

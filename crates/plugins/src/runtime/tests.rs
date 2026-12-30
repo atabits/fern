@@ -212,6 +212,48 @@ fn js_crud_canonical_recurrence_batch_rollback_and_outbox_echo_depth_guard() -> 
 }
 
 #[test]
+fn pending_quick_add_hook_times_out_and_late_resolution_cannot_answer_a_retry() -> Result<()> {
+    let env = TestEnv::new()?;
+    let id = "com.test.pending";
+    env.write_plugin(
+        id,
+        r#"{
+            "api_version": 1, "id": "com.test.pending", "name": "Pending",
+            "version": "1.0.0", "entry": "index.js", "permissions": ["hooks:intercept"],
+            "activation_events": ["onHook:quickAddTransform"]
+        }"#,
+        &[("index.js", r#"
+            import { hooks } from "fern";
+            export function activate() {
+                let resolveFirst;
+                hooks.quickAddTransform(text => {
+                    if (text === "pending") return new Promise(resolve => { resolveFirst = resolve; });
+                    resolveFirst("late");
+                    return "retry";
+                });
+            }
+        "#)],
+    )?;
+    let (manager, _rx) = PluginManager::spawn(env.engine_config())?;
+    manager.approve_permissions(id)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let caller = manager.clone();
+    let thread = std::thread::spawn(move || {
+        let _ = tx.send(caller.run_quick_add_transform("pending".into()));
+    });
+    let reply = rx.recv_timeout(super::DEFAULT_COMMAND_TIMEOUT + Duration::from_secs(3));
+    if reply.is_err() {
+        manager.shutdown();
+    }
+    let error = reply?.unwrap_err();
+    thread.join().unwrap();
+    assert_eq!(error.downcast_ref(), Some(&std::sync::mpsc::RecvTimeoutError::Timeout));
+    assert_eq!(manager.run_quick_add_transform("again".into())?, HookDecision::Modify(json!("retry")));
+    manager.shutdown();
+    Ok(())
+}
+
+#[test]
 fn interrupt_timeout_circuit_breaker_and_recovery() -> Result<()> {
     let env = TestEnv::new()?;
     env.write_plugin(
@@ -2099,5 +2141,111 @@ fn js_create_with_parent_and_batch_checklists() -> Result<()> {
     assert_eq!(out["parentChecklistLen"], 2);
     assert_eq!(out["childChecklistLen"], 0);
     mgr.shutdown();
+    Ok(())
+}
+
+#[test]
+fn window_navigation_survives_a_suspended_command_and_another_window_call() -> Result<()> {
+    let env = TestEnv::new()?;
+    let plugin = "com.test.window";
+    env.write_plugin(
+        plugin,
+        r#"{
+            "api_version": 1, "id": "com.test.window", "name": "Window", "version": "1.0.0",
+            "entry": "index.js", "activation_events": ["onCommand:*"],
+            "contributions": { "commands": [
+                {"id":"wait","title":"Wait"}, {"id":"open","title":"Open"},
+                {"id":"show","title":"Show"}, {"id":"close","title":"Close"}
+            ]}
+        }"#,
+        &[("index.js", r#"
+            import { commands, ui } from "fern";
+            import { button } from "fern:ui";
+            export function activate() {
+                commands.register("show", id => {
+                    ui.openModal("Confirm", button({ label: "Open", onClick: () => ui.openTask(id) }));
+                    return true;
+                });
+                commands.register("close", () => { ui.closeModal(); return true; });
+                commands.register("wait", async id => {
+                    if (await ui.confirm("Open", "Continue?")) {
+                        ui.toast("Opened");
+                        ui.openTask(id);
+                    }
+                    return true;
+                });
+                commands.register("open", async id => {
+                    await Promise.resolve();
+                    ui.openTask(id);
+                    return true;
+                });
+            }
+        "#)],
+    )?;
+    let first = env.store.add_task("First")?.id;
+    let second = env.store.add_task("Second")?.id;
+    let (mgr, rx) = PluginManager::spawn(env.engine_config())?;
+    mgr.approve_permissions(plugin)?;
+    let a = mgr.clone().in_window(Some(101));
+    let waiting = std::thread::spawn(move || a.run_command(plugin, "wait", Some(first.to_string())));
+    let request_id = loop {
+        if let HostUpdate::UiEffect(PluginUiEffect::Confirm { origin, request_id, .. }) =
+            rx.recv_timeout(Duration::from_secs(3))?
+        {
+            assert_eq!(origin, Some(101));
+            break request_id;
+        }
+    };
+    let b = mgr.clone().in_window(Some(202));
+    let other = std::thread::spawn(move || b.run_command(plugin, "open", Some(second.to_string())));
+    mgr.resolve_prompt(request_id, PromptReplyValue::Confirm(true))?;
+    waiting.join().unwrap()?;
+    other.join().unwrap()?;
+    // Subsequent headless calls must not inherit a previously active window.
+    mgr.run_command(plugin, "open", Some(second.to_string()))?;
+    let mut seen = Vec::new();
+    let mut toast = None;
+    while seen.len() < 3 || toast.is_none() {
+        match rx.recv_timeout(Duration::from_secs(3))? {
+            HostUpdate::UiEffect(PluginUiEffect::OpenTask { origin, task_id }) => seen.push((origin, task_id)),
+            HostUpdate::UiEffect(PluginUiEffect::Toast { origin, .. }) => toast = Some(origin),
+            _ => {}
+        }
+    }
+    assert_eq!(toast, Some(Some(101)));
+    assert_eq!(seen, [(Some(101), first), (Some(202), second), (None, second)]);
+
+    let a = mgr.clone().in_window(Some(101));
+    let b = mgr.clone().in_window(Some(202));
+    a.run_command(plugin, "show", Some(first.to_string()))?;
+    let handler = loop {
+        if let HostUpdate::UiEffect(PluginUiEffect::OpenModal { origin, tree, .. }) =
+            rx.recv_timeout(Duration::from_secs(3))?
+        {
+            assert_eq!(origin, Some(101));
+            let UiNode::Button { on_click: Some(handler), .. } = tree else { bail!("missing modal action") };
+            break handler;
+        }
+    };
+    b.run_command(plugin, "close", None)?;
+    b.dispatch_ui_event(plugin, UiEvent::click("__modal__", handler))?;
+    a.dispatch_ui_event(plugin, UiEvent::click("__modal__", handler))?;
+    loop {
+        match rx.recv_timeout(Duration::from_secs(3))? {
+            HostUpdate::UiEffect(PluginUiEffect::CloseModal { .. }) => bail!("peer dismissed the modal"),
+            HostUpdate::UiEffect(PluginUiEffect::OpenTask { origin, task_id }) => {
+                assert_eq!((origin, task_id), (Some(101), first));
+                break;
+            }
+            _ => {}
+        }
+    }
+    mgr.run_command(plugin, "close", None)?;
+    loop {
+        if let HostUpdate::UiEffect(PluginUiEffect::CloseModal { origin, .. }) = rx.recv_timeout(Duration::from_secs(3))? {
+            assert_eq!(origin, Some(101));
+            break;
+        }
+    }
     Ok(())
 }

@@ -24,6 +24,7 @@ use crate::markdown_toolbar::ToolbarAction;
 use crate::text_input::{Cancelled, Changed, FilesPasted, ImagePasted, Mode, Submitted, TextInput};
 
 mod clipboard_image;
+mod comment_drafts;
 mod comments_attachments;
 mod draft;
 mod due_popup;
@@ -37,6 +38,7 @@ mod session;
 mod subtasks_checklist;
 mod text_edits;
 mod window;
+pub use comment_drafts::{CommentDraft, CommentDrafts, window_comment_editors};
 pub use draft::DraftClosed;
 pub use render_body::{render_markdown, render_release_markdown};
 use session::TaskDetailSession;
@@ -117,6 +119,7 @@ pub struct TaskDetail {
     comment_open: bool,
     comment_emoji: bool,
     editing_comment: Option<CommentEditState>,
+    parked_comments: CommentDrafts,
     /// The bottom bar's "A": the Markdown toolbar for the description, and its headings menu.
     format_bar: bool,
     format_headings: bool,
@@ -175,8 +178,14 @@ pub struct TaskDetail {
     _session_subscriptions: Vec<Subscription>,
 }
 
+enum CommentIssue {
+    Conflict(fern_core::Comment),
+    Failed,
+}
+
 pub(super) struct CommentEditState {
-    pub(super) id: Id,
+    original: fern_core::Comment,
+    issue: Option<CommentIssue>,
     pub(super) input: Entity<TextInput>,
     pub(super) date: NaiveDate,
     pub(super) time: NaiveTime,
@@ -339,6 +348,7 @@ impl TaskDetail {
         ];
 
         text_edits::watch(cx);
+        comment_drafts::watch(window.window_handle(), cx);
         let mut editor_window = EditorWindow::new(&title, &notes, &new_item, &subtask_input, &comment_input, window, cx);
         editor_window.inline_popup = Some(PopupWindow::new(cx.weak_entity(), &tag_input, &time_input, window, cx));
         Self {
@@ -349,6 +359,7 @@ impl TaskDetail {
             comment_open: false,
             comment_emoji: false,
             editing_comment: None,
+            parked_comments: CommentDrafts::default(),
             format_bar: false,
             format_headings: false,
             image_overlay: None,
@@ -538,15 +549,15 @@ impl TaskDetail {
         if read_only {
             self.format_bar = false;
             self.format_headings = false;
-            self.comment_open = false;
-            self.comment_emoji = false;
-            self.editing_comment = None;
+            self.park_comments(cx);
             self.subtask_open = false;
             self.session.popup = None;
             self.session.tag_draft = None;
             self.session.deadline_draft = None;
             self.session.completed_at_draft = None;
             self.clear_pending_delete();
+        } else {
+            self.restore_comments(cx);
         }
         self.sync_read_only_inputs(cx);
     }
@@ -568,6 +579,7 @@ impl TaskDetail {
         }
         let task_changed = self.session.task.as_ref().map(|t| t.id) != task.as_ref().map(|t| t.id);
         if task_changed {
+            self.park_comments(cx);
             self.image_overlay = None;
             self.files_collapsed = false;
             let persisted = self.session.draft.is_none();
@@ -594,10 +606,6 @@ impl TaskDetail {
         self.location_input.update(cx, |input, cx| input.set_text(location, cx));
         self.new_item.update(cx, |input, cx| input.set_text("", cx));
         self.subtask_input.update(cx, |input, cx| input.set_text("", cx));
-        self.comment_input.update(cx, |input, cx| input.set_text("", cx));
-        self.comment_open = false;
-        self.comment_emoji = false;
-        self.editing_comment = None;
         self.format_headings = false;
         self.focus_submenu = false;
         self.copied_feedback = false;
@@ -639,11 +647,6 @@ impl TaskDetail {
             && !self.session.comments.iter().any(|comment| comment.id == *id)
         {
             self.clear_pending_delete();
-        }
-        if let Some(edit) = &self.editing_comment
-            && !self.session.comments.iter().any(|comment| comment.id == edit.id)
-        {
-            self.editing_comment = None;
         }
     }
 

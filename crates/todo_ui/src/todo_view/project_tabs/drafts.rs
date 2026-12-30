@@ -1,6 +1,11 @@
 //! Session-only inputs. Text, tags, attachments and date choices never enter tab settings.
 //! An Inbox draft must never appear in Today or inherit another tab's target.
 use super::*;
+use crate::task_detail::CommentDrafts;
+
+// The list detail and the board card are independent editors, even when
+// they happen to show the same task.
+type TabComments = [CommentDrafts; 2];
 
 #[derive(Clone, Default, PartialEq, Eq)]
 struct PendingAdd {
@@ -21,7 +26,8 @@ pub(super) struct Drafts {
     exit_prompt: bool,
     pub(super) inline: Option<Id>,
     lists: HashMap<View, PendingAdd>,
-    columns: HashMap<View, ColumnAdd>,
+    comments: HashMap<View, TabComments>,
+    columns: HashMap<View, Vec<ColumnAdd>>,
 }
 
 /// An exit decision covers only the inputs the user actually reviewed. This
@@ -29,8 +35,10 @@ pub(super) struct Drafts {
 #[derive(PartialEq, Eq)]
 pub struct TaskDraftSnapshot {
     lists: HashMap<View, PendingAdd>,
-    columns: HashMap<View, (String, DropTarget, String)>,
-    boards: HashMap<View, HashMap<String, (DropTarget, String)>>,
+    comments: HashMap<View, TabComments>,
+    other_comments: Vec<(gpui::EntityId, CommentDrafts)>,
+    columns: HashMap<View, Vec<(String, DropTarget, String)>>,
+    boards: HashMap<View, BoardDrafts>,
 }
 
 /// The transferable part of one tab. A temporary column gets a fresh input
@@ -38,13 +46,52 @@ pub struct TaskDraftSnapshot {
 #[derive(Default, PartialEq, Eq)]
 pub(super) struct TabDraft {
     list: Option<PendingAdd>,
-    column: Option<(String, DropTarget, String)>,
-    boards: HashMap<String, (DropTarget, String)>,
+    comments: TabComments,
+    columns: Vec<(String, DropTarget, String)>,
+    boards: BoardDrafts,
+}
+
+impl TaskDraftSnapshot {
+    fn take_tab(&mut self, view: &View) -> TabDraft {
+        TabDraft {
+            list: self.lists.remove(view),
+            comments: self.comments.remove(view).unwrap_or_default(),
+            columns: self.columns.remove(view).unwrap_or_default(),
+            boards: self.boards.remove(view).unwrap_or_default(),
+        }
+    }
 }
 
 impl TodoView {
+    fn other_comment_drafts(&self, cx: &App) -> Vec<(Entity<TaskDetail>, CommentDrafts)> {
+        crate::task_detail::window_comment_editors(self.window_handle, cx)
+            .filter(|editor| editor != &self.detail && editor != &self.card_detail)
+            .filter(|editor| editor.read(cx).has_comment_drafts(cx))
+            .map(|editor| {
+                let drafts = editor.read(cx).comment_drafts(cx);
+                (editor, drafts)
+            })
+            .collect()
+    }
+
+    fn tab_comments(&self, cx: &App) -> TabComments {
+        [&self.detail, &self.card_detail].map(|editor| editor.read(cx).comment_drafts(cx))
+    }
+
+    fn replace_tab_comments(&self, [list, card]: TabComments, cx: &mut App) -> TabComments {
+        [
+            self.detail.update(cx, |editor, cx| editor.replace_comment_drafts(list, cx)),
+            self.card_detail.update(cx, |editor, cx| editor.replace_comment_drafts(card, cx)),
+        ]
+    }
+
     pub fn draft_snapshot(&self, cx: &App) -> TaskDraftSnapshot {
         let pending = &self.projects.pending;
+        let mut comments = pending.comments.clone();
+        let live = self.tab_comments(cx);
+        if live.iter().any(|drafts| !drafts.is_empty()) {
+            comments.insert(self.view.clone(), live);
+        }
         let mut lists = pending.lists.clone();
         lists.insert(self.view.clone(), PendingAdd {
             text: self.quick_add.input.read(cx).text().to_owned(),
@@ -52,50 +99,64 @@ impl TodoView {
             inline: self.active_inline_project,
         });
         lists.retain(|_, draft| !draft.text.trim().is_empty() || draft.draft != AddDraft::default());
-        let mut columns: HashMap<_, _> = pending.columns.iter().map(|(view, column)| {
-            (view.clone(), (column.key.clone(), column.target.clone(), column.input.read(cx).text().to_owned()))
-        }).collect();
+        let mut columns: HashMap<_, Vec<_>> = HashMap::new();
+        for (view, parked) in &pending.columns {
+            for column in parked {
+                columns.entry(view.clone()).or_default().push((
+                    column.key.clone(), column.target.clone(), column.input.read(cx).text().to_owned(),
+                ));
+            }
+        }
         if let Some((key, target, input)) = &self.kanban.column_add {
-            columns.insert(self.view.clone(), (key.clone(), target.clone(), input.read(cx).text().to_owned()));
+            columns.entry(self.view.clone()).or_default().push((key.clone(), target.clone(), input.read(cx).text().to_owned()));
         }
-        columns.retain(|_, (_, _, text)| !text.trim().is_empty());
-        let mut boards = self.projects.drafts.clone();
-        for (key, (target, field)) in &self.kanban.quick_adds {
-            boards.entry(self.view.clone()).or_default()
-                .insert(key.clone(), (target.clone(), field.read(cx).text().to_owned()));
-        }
-        boards.retain(|_, entries| {
-            entries.retain(|_, (_, text)| !text.trim().is_empty());
+        columns.retain(|_, entries| {
+            entries.retain(|(_, _, text)| !text.trim().is_empty());
             !entries.is_empty()
         });
-        TaskDraftSnapshot { lists, columns, boards }
+        let mut boards = self.projects.drafts.clone();
+        for (key, (target, field)) in &self.kanban.quick_adds {
+            let text = field.read(cx).text();
+            if !text.trim().is_empty() {
+                boards.entry(self.view.clone()).or_default()
+                    .insert((key.clone(), target.clone()), text.to_owned());
+            }
+        }
+        boards.retain(|_, entries| {
+            entries.retain(|_, text| !text.trim().is_empty());
+            !entries.is_empty()
+        });
+        let other_comments = self.other_comment_drafts(cx).into_iter()
+            .map(|(editor, drafts)| (editor.entity_id(), drafts)).collect();
+        TaskDraftSnapshot { lists, comments, other_comments, columns, boards }
     }
 
     pub(super) fn tab_draft(&self, view: &View, cx: &App) -> TabDraft {
-        let mut snapshot = self.draft_snapshot(cx);
-        TabDraft {
-            list: snapshot.lists.remove(view),
-            column: snapshot.columns.remove(view),
-            boards: snapshot.boards.remove(view).unwrap_or_default(),
-        }
+        self.draft_snapshot(cx).take_tab(view)
     }
 
     pub(super) fn remove_parked_draft(&mut self, view: &View) {
         self.projects.pending.lists.remove(view);
+        self.projects.pending.comments.remove(view);
         self.projects.pending.columns.remove(view);
         self.projects.drafts.remove(view);
     }
 
     pub(super) fn receive_tab_draft(&mut self, draft: TabDraft, window: &mut Window, cx: &mut Context<Self>) {
+        if draft.comments.iter().any(|drafts| !drafts.is_empty()) {
+            self.replace_tab_comments(draft.comments, cx);
+        }
         if let Some(list) = draft.list {
             self.active_inline_project = None;
             self.apply_pending_add(list, true, cx);
         }
-        if let Some((key, target, text)) = draft.column {
+        if !draft.columns.is_empty() {
+            self.kanban.column_add = None;
+        }
+        for (key, target, text) in draft.columns {
             let input = self.new_column_input(window, cx);
             input.update(cx, |input, cx| input.set_text(text, cx));
-            self.kanban.column_add = None;
-            self.projects.pending.columns.insert(self.view.clone(), ColumnAdd { key, target, input });
+            self.projects.pending.columns.entry(self.view.clone()).or_default().push(ColumnAdd { key, target, input });
         }
         if !draft.boards.is_empty() {
             self.projects.drafts.insert(self.view.clone(), draft.boards);
@@ -106,18 +167,23 @@ impl TodoView {
     // Called only after a successful snapshot, including a redirect after a remote delete.
     pub(in crate::todo_view) fn sync_project_input(&mut self, cx: &mut Context<Self>) {
         let next = self.view.clone();
-        let saved = &mut self.projects.pending;
-        if saved.owner.as_ref() == Some(&next) {
+        if self.projects.pending.owner.as_ref() == Some(&next) {
             return;
         }
+        let incoming = self.projects.pending.comments.remove(&next).unwrap_or_default();
+        let comments = self.replace_tab_comments(incoming, cx);
+        let saved = &mut self.projects.pending;
         let text = self.quick_add.input.read(cx).text().to_owned();
         let draft = std::mem::take(&mut self.quick_add.draft);
         let inline = saved.inline.take();
         let editing = !text.is_empty();
-        if let Some(previous) = saved.owner.replace(next.clone())
-            && (editing || draft != AddDraft::default())
-        {
-            saved.lists.insert(previous, PendingAdd { text, draft, inline });
+        if let Some(previous) = saved.owner.replace(next.clone()) {
+            if comments.iter().any(|drafts| !drafts.is_empty()) {
+                saved.comments.insert(previous.clone(), comments);
+            }
+            if editing || draft != AddDraft::default() {
+                saved.lists.insert(previous, PendingAdd { text, draft, inline });
+            }
         }
         let pending = saved.lists.remove(&next).unwrap_or_default();
         self.apply_pending_add(pending, editing, cx);
@@ -164,54 +230,55 @@ impl TodoView {
         let typed = |input: &Entity<TextInput>| !input.read(cx).text().trim().is_empty();
         let live = self.view == *view && (
             typed(&self.quick_add.input) || self.quick_add.draft != AddDraft::default()
+            || self.detail.read(cx).has_comment_drafts(cx) || self.card_detail.read(cx).has_comment_drafts(cx)
             || self.kanban.column_add.as_ref().is_some_and(|(_, _, input)| typed(input))
             || self.kanban.quick_adds.values().any(|(_, input)| typed(input))
         );
-        live || pending.lists.get(view).is_some_and(|p| !p.text.trim().is_empty() || p.draft != AddDraft::default())
-            || pending.columns.get(view).is_some_and(|column| typed(&column.input))
-            || self.projects.drafts.get(view).is_some_and(|items| items.values().any(|(_, text)| !text.trim().is_empty()))
+        live || pending.comments.contains_key(view)
+            || pending.lists.get(view).is_some_and(|p| !p.text.trim().is_empty() || p.draft != AddDraft::default())
+            || pending.columns.get(view).is_some_and(|columns| columns.iter().any(|column| typed(&column.input)))
+            || self.projects.drafts.get(view).is_some_and(|items| items.values().any(|text| !text.trim().is_empty()))
     }
 
-    /// Only unfinished task inputs count. Pinned tabs, restored scroll positions
-    /// and already submitted tasks must never delay a normal exit.
-    fn unsent_task_target(&self, cx: &App) -> Option<View> {
+    fn draft_views(&self) -> impl Iterator<Item = &View> {
         let pending = &self.projects.pending;
         // Prefer what's on screen, then the last visited tab. Closed tabs and
         // drafts beyond the bounded scroll history still need protection.
         std::iter::once(&self.view)
             .chain(self.projects.positions.iter().map(|p| &p.view))
-            .chain(pending.lists.keys()).chain(pending.columns.keys()).chain(self.projects.drafts.keys())
-            .find(|v| self.has_tab_draft(v, cx)).cloned()
+            .chain(pending.lists.keys()).chain(pending.comments.keys()).chain(pending.columns.keys()).chain(self.projects.drafts.keys())
     }
 
-    /// A deleted filter or a removed column can no longer own an editor.
-    /// Offer its text for explicit copying, never auto-save it into Inbox.
+    fn unsent_task_target(&self, cx: &App) -> Option<View> {
+        self.draft_views().find(|v| self.has_tab_draft(v, cx)).cloned()
+    }
+
+    /// When a draft cannot be reopened, offer all draft text in this window.
+    /// Consume each tab once from the snapshot, leaving the editors untouched.
     pub fn unavailable_task_text(&self, cx: &App) -> String {
-        let Some(view) = self.unsent_task_target(cx) else { return String::new() };
-        let pending = &self.projects.pending;
+        let mut snapshot = self.draft_snapshot(cx);
         let mut lines = Vec::new();
-        if self.view == view {
-            lines.push(self.quick_add.input.read(cx).text());
-            if let Some((_, _, field)) = &self.kanban.column_add {
-                lines.push(field.read(cx).text());
+        for view in self.draft_views() {
+            let tab = snapshot.take_tab(view);
+            for comments in tab.comments {
+                lines.extend(comments.values().map(|draft| draft.recovery_text()));
             }
-            lines.extend(self.kanban.quick_adds.values().map(|(_, field)| field.read(cx).text()));
+            if let Some(list) = tab.list {
+                lines.push(list.text);
+            }
+            lines.extend(tab.columns.into_iter().map(|(_, _, text)| text));
+            lines.extend(tab.boards.into_values());
         }
-        if let Some(draft) = pending.lists.get(&view) {
-            lines.push(&draft.text);
-        }
-        if let Some(draft) = pending.columns.get(&view) {
-            lines.push(draft.input.read(cx).text());
-        }
-        if let Some(drafts) = self.projects.drafts.get(&view) {
-            lines.extend(drafts.values().map(|(_, text)| text.as_str()));
+        for (_, comments) in snapshot.other_comments {
+            lines.extend(comments.values().map(|draft| draft.recovery_text()));
         }
         lines.retain(|s| !s.trim().is_empty());
         lines.join("\n")
     }
 
     pub fn begin_draft_exit(&mut self, cx: &mut Context<Self>) -> bool {
-        self.projects.pending.exit_prompt = self.unsent_task_target(cx).is_some();
+        self.projects.pending.exit_prompt = self.unsent_task_target(cx).is_some()
+            || !self.other_comment_drafts(cx).is_empty();
         self.projects.pending.exit_prompt
     }
 
@@ -229,7 +296,21 @@ impl TodoView {
         if self.target_unavailable {
             return false;
         }
-        let Some(target) = self.unsent_task_target(cx) else { return true };
+        let Some(target) = self.unsent_task_target(cx) else {
+            // An inactive section's card may no longer have an anchor. Move
+            // only the reviewed draft, after opening its task successfully.
+            let Some((source, mut drafts)) = self.other_comment_drafts(cx).into_iter().next() else { return true };
+            let Some((id, draft)) = drafts.pop_first() else { return false };
+            self.open_task_in_all(id, cx);
+            self.select(id, cx);
+            let detail = self.detail.read(cx);
+            if detail.task_id() != Some(id) || detail.is_read_only() || detail.has_comment_drafts(cx) {
+                return false;
+            }
+            source.update(cx, |editor, cx| editor.replace_comment_drafts(drafts, cx));
+            self.detail.update(cx, |editor, cx| editor.replace_comment_drafts(CommentDrafts::from([(id, draft)]), cx));
+            return self.detail.update(cx, |editor, cx| editor.focus_comment_draft(window, cx));
+        };
         if matches!(target, View::List(id) if self.is_list_archived(id) || !self.lists.iter().any(|l| l.id == id))
             || matches!(target, View::Filter(id) if !self.filters.iter().any(|(f, _)| f.id == id))
         {
@@ -241,6 +322,22 @@ impl TodoView {
             return false;
         }
         self.close_card(cx);
+        let [list, mut card] = self.tab_comments(cx);
+        if let Some(&id) = list.keys().next().or_else(|| card.keys().next()) {
+            if !matches!(self.store.task(id), Ok(Some(task)) if !task.is_deleted()) {
+                return false;
+            }
+            // A transferred card may have no anchor in this window's layout.
+            // Open its task in the detail panel without changing the draft.
+            if list.is_empty() && let Some(draft) = card.remove(&id) {
+                self.replace_tab_comments([CommentDrafts::from([(id, draft)]), card], cx);
+            }
+            self.list_activity = None;
+            self.select(id, cx);
+            return self.detail.update(cx, |detail, cx| {
+                detail.task_id() == Some(id) && detail.focus_comment_draft(window, cx)
+            });
+        }
         let list_draft = !self.quick_add.input.read(cx).text().trim().is_empty() || self.quick_add.draft != AddDraft::default();
         let board_draft = self.projects.pending.columns.contains_key(&self.view)
             || self.projects.drafts.contains_key(&self.view);
@@ -248,6 +345,9 @@ impl TodoView {
         // its normal layout only when the user explicitly asks to resume it.
         if !list_draft && board_draft && !self.kanban.enabled {
             self.set_layout(true, false, cx);
+        }
+        if board_draft && self.kanban.column_add.as_ref().is_some_and(|(_, _, input)| input.read(cx).text().trim().is_empty()) {
+            self.kanban.column_add = None;
         }
         // A tab moved into an existing workspace can inherit a different
         // column input mode. Change it only on an explicit return to a draft.
@@ -260,6 +360,7 @@ impl TodoView {
             self.toggle_kanban_quick_add(cx);
         }
         if self.kanban.enabled && !self.timeline.enabled {
+            self.restore_column_input(cx);
             let columns = self.board_columns(i18n::t(cx), cx);
             for (index, col) in columns.iter().enumerate() {
                 let input = self.kanban.column_add.as_ref().filter(|(key, _, _)| *key == col.key)
@@ -285,26 +386,26 @@ impl TodoView {
         false
     }
 
-    pub(in crate::todo_view) fn retain_board_inputs(&mut self, active_keys: &HashSet<String>, cx: &App) {
+    pub(in crate::todo_view) fn retain_board_inputs(&mut self, active: &HashMap<&str, &DropTarget>, cx: &App) {
         self.kanban.quick_adds.retain(|key, (target, input)| {
-            if active_keys.contains(key) {
+            if active.get(key.as_str()).copied() == Some(target) {
                 return true;
             }
             let text = input.read(cx).text();
             if !text.is_empty() {
                 self.projects.drafts.entry(self.view.clone()).or_default()
-                    .insert(key.clone(), (target.clone(), text.to_owned()));
+                    .insert((key.clone(), target.clone()), text.to_owned());
             }
             false
         });
-        self.kanban.quick_add_subs.retain(|key, _| active_keys.contains(key));
+        self.kanban.quick_add_subs.retain(|key, _| self.kanban.quick_adds.contains_key(key));
     }
 
     pub(in crate::todo_view) fn stash_column_input(&mut self, cx: &App) {
         if let Some((key, target, input)) = self.kanban.column_add.take()
             && !input.read(cx).text().is_empty()
         {
-            self.projects.pending.columns.insert(self.view.clone(), ColumnAdd { key, target, input });
+            self.projects.pending.columns.entry(self.view.clone()).or_default().push(ColumnAdd { key, target, input });
         }
     }
 
@@ -312,13 +413,31 @@ impl TodoView {
         if !self.kanban.enabled || self.kanban.quick_add || self.kanban.column_add.is_some() {
             return;
         }
-        let Some(pending) = self.projects.pending.columns.get(&self.view) else { return };
+        if !self.projects.pending.columns.contains_key(&self.view) {
+            return;
+        }
         let columns = self.board_columns(i18n::t(cx), cx);
-        if columns.iter().any(|c| c.key == pending.key && c.drop.as_ref() == Some(&pending.target))
-            && let Some(saved) = self.projects.pending.columns.remove(&self.view)
-        {
+        // Prefer the most recently active input. Other columns may have
+        // disappeared, but their drafts must remain available for recovery.
+        if let Some(saved) = self.take_column_input(|draft| {
+            columns.iter().any(|c| c.key == draft.key && c.drop.as_ref() == Some(&draft.target))
+        }) {
             self.kanban.column_add = Some((saved.key, saved.target, saved.input));
         }
+    }
+
+    fn take_column_input(&mut self, matches: impl Fn(&ColumnAdd) -> bool) -> Option<ColumnAdd> {
+        let columns = self.projects.pending.columns.get_mut(&self.view)?;
+        let index = columns.iter().rposition(matches)?;
+        let saved = columns.remove(index);
+        if columns.is_empty() {
+            self.projects.pending.columns.remove(&self.view);
+        }
+        Some(saved)
+    }
+
+    pub(in crate::todo_view) fn resume_column_input(&mut self, key: &str, target: &DropTarget) -> Option<Entity<TextInput>> {
+        self.take_column_input(|c| c.key == key && &c.target == target).map(|draft| draft.input)
     }
 }
 

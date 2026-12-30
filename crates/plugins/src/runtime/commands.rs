@@ -108,6 +108,7 @@ pub(super) fn handle_worker_cmd(env: &Rc<WorkerEnv>, cmd: WorkerCmd) {
             let _ = reply.send(Ok(()));
         }
         WorkerCmd::RenderView {
+            origin,
             plugin_id,
             view_id,
             mount,
@@ -115,7 +116,7 @@ pub(super) fn handle_worker_cmd(env: &Rc<WorkerEnv>, cmd: WorkerCmd) {
         } => {
             let env_c = Rc::clone(env);
             env.spawn_task(async move {
-                let res = render_plugin_view(&env_c, &plugin_id, &view_id, mount).await;
+                let res = render_plugin_view(&env_c, &plugin_id, &view_id, mount, origin).await;
                 let _ = reply.send(res);
             });
         }
@@ -131,17 +132,19 @@ pub(super) fn handle_worker_cmd(env: &Rc<WorkerEnv>, cmd: WorkerCmd) {
             });
         }
         WorkerCmd::DispatchUiEvent {
+            origin,
             plugin_id,
             event,
             reply,
         } => {
             let env_c = Rc::clone(env);
             env.spawn_task(async move {
-                let res = handle_ui_event(&env_c, &plugin_id, event).await;
+                let res = handle_ui_event(&env_c, &plugin_id, event, origin).await;
                 let _ = reply.send(res);
             });
         }
         WorkerCmd::RunCommand {
+            origin,
             plugin_id,
             command_id,
             arg,
@@ -149,14 +152,14 @@ pub(super) fn handle_worker_cmd(env: &Rc<WorkerEnv>, cmd: WorkerCmd) {
         } => {
             let env_c = Rc::clone(env);
             env.spawn_task(async move {
-                let res = execute_plugin_command(&env_c, &plugin_id, &command_id, arg).await;
+                let res = execute_plugin_command(&env_c, &plugin_id, &command_id, arg, origin).await;
                 let _ = reply.send(res);
             });
         }
-        WorkerCmd::Search { query, reply } => {
+        WorkerCmd::Search { origin, query, reply } => {
             let env_c = Rc::clone(env);
             env.spawn_task(async move {
-                let res = run_search_providers(&env_c, &query).await;
+                let res = run_search_providers(&env_c, &query, origin).await;
                 let _ = reply.send(res);
             });
         }
@@ -185,12 +188,15 @@ pub(super) fn handle_worker_cmd(env: &Rc<WorkerEnv>, cmd: WorkerCmd) {
         WorkerCmd::RunHook {
             hook,
             payload,
+            abort,
             reply,
         } => {
             let env_c = Rc::clone(env);
             env.spawn_task(async move {
-                let res = run_hooks(&env_c, hook, payload).await;
-                let _ = reply.send(res);
+                let hooks = run_hooks(&env_c, hook, payload);
+                if let Ok(res) = futures::future::Abortable::new(hooks, abort).await {
+                    let _ = reply.send(res);
+                }
             });
         }
         WorkerCmd::TestRunScript { script, arg, reply } => {
@@ -550,9 +556,12 @@ pub(super) async fn render_plugin_view(
     plugin_id: &str,
     view_id: &str,
     mount: bool,
+    origin: Option<u64>,
 ) -> Result<UiTreePayload> {
     ensure_activated(env, plugin_id).await?;
     let (rt_gen, rt, ctx, gate, api, driver_state) = active_runtime_handles(env, plugin_id)?;
+    let _invocation = api.enter_window(origin).await;
+    ensure!(!api.shutdown_flag.load(std::sync::atomic::Ordering::Acquire), "plugin unloaded");
     let start = Instant::now();
     let view_id_own = view_id.to_owned();
     let api_c = Rc::clone(&api);
@@ -702,6 +711,7 @@ async fn render_modal_view(
 
     let payload = finish_plugin_call(env, plugin_id, &rt, rt_gen, start, res).await?;
     env.emit(HostUpdate::UiEffect(PluginUiEffect::OpenModal {
+        origin: api.window_origin(),
         plugin_id: plugin_id.to_owned(),
         view_id: payload.view_id.clone(),
         title,
@@ -722,6 +732,7 @@ async fn unmount_plugin_view(env: &Rc<WorkerEnv>, plugin_id: &str, view_id: &str
         GateOptions::for_runtime(DEFAULT_EVENT_TIMEOUT, driver_state, Rc::clone(&api)),
         async move |ctx| {
             let unmount = if view_id_own == "__modal__" {
+                api_c.modal_origin.set(None);
                 api_c
                     .modal_view
                     .borrow_mut()
@@ -752,11 +763,17 @@ async fn handle_ui_event(
     env: &Rc<WorkerEnv>,
     plugin_id: &str,
     event: UiEvent,
+    origin: Option<u64>,
 ) -> Result<Option<UiTreePayload>> {
     ensure_activated(env, plugin_id).await?;
     let (rt_gen, rt, ctx, gate, api, driver_state) = active_runtime_handles(env, plugin_id)?;
+    let _invocation = api.enter_window(origin).await;
+    ensure!(!api.shutdown_flag.load(std::sync::atomic::Ordering::Acquire), "plugin unloaded");
     let start = Instant::now();
     let scope = event.view_id.clone();
+    if scope == "__modal__" && !api.owns_modal() {
+        return Ok(None);
+    }
     let hid = event.handler_id.0;
     let payload = event.payload.clone();
     let api_c = Rc::clone(&api);
@@ -807,7 +824,7 @@ async fn handle_ui_event(
             }
             let has_view = api.views.borrow().contains_key(&event.view_id);
             if has_view {
-                let tree = render_plugin_view(env, plugin_id, &event.view_id, false).await?;
+                let tree = render_plugin_view(env, plugin_id, &event.view_id, false, origin).await?;
                 Ok(Some(tree))
             } else {
                 Ok(None)
@@ -826,9 +843,12 @@ async fn execute_plugin_command(
     plugin_id: &str,
     command_id: &str,
     arg: Option<String>,
+    origin: Option<u64>,
 ) -> Result<JsonValue> {
     ensure_activated(env, plugin_id).await?;
     let (rt_gen, rt, ctx, gate, api, driver_state) = active_runtime_handles(env, plugin_id)?;
+    let _invocation = api.enter_window(origin).await;
+    ensure!(!api.shutdown_flag.load(std::sync::atomic::Ordering::Acquire), "plugin unloaded");
     let start = Instant::now();
     let cmd_id = command_id.to_owned();
     let api_c = Rc::clone(&api);
@@ -856,7 +876,7 @@ async fn execute_plugin_command(
     finish_plugin_call(env, plugin_id, &rt, rt_gen, start, res).await
 }
 
-async fn run_search_providers(env: &Rc<WorkerEnv>, query: &str) -> Result<Vec<SearchHit>> {
+async fn run_search_providers(env: &Rc<WorkerEnv>, query: &str, origin: Option<u64>) -> Result<Vec<SearchHit>> {
     if env.config.safe_mode {
         return Ok(Vec::new());
     }
@@ -884,6 +904,10 @@ async fn run_search_providers(env: &Rc<WorkerEnv>, query: &str) -> Result<Vec<Se
         let Ok((rt_gen, rt, ctx, gate, api, driver_state)) = active_runtime_handles(env, &pid) else {
             continue;
         };
+        let _invocation = api.enter_window(origin).await;
+        if api.shutdown_flag.load(std::sync::atomic::Ordering::Acquire) {
+            continue;
+        }
         let q = query.to_owned();
         let api_c = Rc::clone(&api);
         let start = Instant::now();

@@ -71,14 +71,22 @@ impl AppRuntime {
         })
         .detach();
         cx.observe_global::<PluginBus>(|cx| {
-            if !cx.global::<PluginBus>().pending_nav.is_empty() {
-                // Let the originating plugin view handle its own Open Logs event first.
+            if cx.global::<PluginBus>().has_navigation() {
                 cx.defer(AppView::route_plugin_actions);
             }
         })
         .detach();
-        cx.intercept_keystrokes(|event, _, cx| {
-            if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && dismiss_plugin_modal(cx) {
+        cx.intercept_keystrokes(|event, window, cx| {
+            if event.keystroke.modifiers.modified() {
+                return;
+            }
+            let key = event.keystroke.key.as_str();
+            if (key == "escape" && dismiss_plugin_modal(cx))
+                || (matches!(key, "escape" | "left" | "up" | "down" | "enter")
+                    && window.root::<AppView>().flatten().is_some_and(|root| {
+                        root.read(cx).account_menu_open && root.update(cx, |view, cx| view.window_menu_key(key, cx))
+                    }))
+            {
                 cx.stop_propagation();
             }
         })

@@ -255,6 +255,7 @@ pub struct StickyNote {
     palette: Option<WindowHandle<StickyPalette>>,
     detail_popup: Option<WindowHandle<popup::DetailPopup>>,
     opening_detail_popup: bool,
+    recovering_comments: bool,
     compact: bool,
     expanded_height: Pixels,
     last_bounds: Bounds<Pixels>,
@@ -323,18 +324,14 @@ impl StickyNote {
         cx.observe_window_bounds(window, |this, window, cx| this.bounds_changed(window, cx)).detach();
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            if !crate::task_detail::flush_window_text_edits(window.window_handle(), cx) {
-                return false;
-            }
-            weak.update(cx, |this, cx| this.forget(cx)).ok();
-            true
+            weak.update(cx, |this, cx| this.prepare_close(window, cx)).unwrap_or(true)
         });
         let mut this = Self {
             store, detail, focus_handle: cx.focus_handle(), should_move: false, pinned: note.pinned, settings, title: SharedString::default(),
             saved_task: None, color: note.color.filter(|color| *color < PALETTE.len()),
             #[cfg(windows)]
             taskbar: win32_window_handle(window).map(|hwnd| taskbar::TaskbarButton::new(hwnd, settings.hide_from_taskbar, cx)),
-            palette: None, detail_popup: None, opening_detail_popup: false,
+            palette: None, detail_popup: None, opening_detail_popup: false, recovering_comments: false,
             compact: note.compact,
             expanded_height: if note.compact { note.expanded_height() } else { initial_bounds.size.height.max(px(MIN_EXPANDED_HEIGHT)) },
             last_bounds: initial_bounds,
@@ -408,10 +405,56 @@ impl StickyNote {
         self.remember(window, cx);
     }
 
+    /// A sticky note has no workspace draft dialog. Return to the comment
+    /// editor, or offer recovery if the original task is no longer visible.
+    pub fn prepare_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !crate::task_detail::flush_window_text_edits(window.window_handle(), cx) || self.recovering_comments {
+            return false;
+        }
+        let drafts = self.detail.read(cx).comment_drafts(cx);
+        if drafts.is_empty() {
+            return true;
+        }
+        if self.compact {
+            self.toggle_compact(window, cx);
+        }
+        if self.detail.update(cx, |detail, cx| detail.focus_comment_draft(window, cx)) {
+            return false;
+        }
+        self.recovering_comments = true;
+        let t = i18n::t(cx);
+        let answer = window.prompt(gpui::PromptLevel::Warning, t.comments, Some(t.draft_exit_unavailable),
+            &[t.cancel, t.copy_draft, t.focus_discard], cx);
+        cx.spawn(async move |note, cx| {
+            let choice = answer.await;
+            let _ = note.update(cx, |note, cx| {
+                note.recovering_comments = false;
+                match choice {
+                    Ok(1) => {
+                        let text = drafts.values().map(|d| d.recovery_text()).collect::<Vec<_>>().join("\n");
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    }
+                    Ok(2) if drafts == note.detail.read(cx).comment_drafts(cx) => {
+                        note.detail.update(cx, |detail, cx| detail.replace_comment_drafts(Default::default(), cx));
+                    }
+                    _ => {}
+                }
+            });
+        }).detach();
+        false
+    }
+
+    fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.prepare_exit(window, cx) {
+            return false;
+        }
+        self.forget(cx);
+        true
+    }
+
     /// Marks the note closed in local state and removes its native window.
     pub fn close_and_forget(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::task_detail::flush_window_text_edits(window.window_handle(), cx) {
-            self.forget(cx);
+        if self.prepare_close(window, cx) {
             window.remove_window();
         }
     }
@@ -676,8 +719,7 @@ impl Render for StickyNote {
             .track_focus(&self.focus_handle)
             .key_context("StickyNote")
             .on_action(cx.listener(|this, _: &desktop_common::actions::CloseWindow, window, cx| {
-                if crate::task_detail::flush_window_text_edits(window.window_handle(), cx) {
-                    this.forget(cx);
+                if this.prepare_close(window, cx) {
                     window.defer(cx, |window, _| window.remove_window());
                 }
             }))

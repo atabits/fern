@@ -336,6 +336,7 @@ pub struct FocusView {
     open_record: Option<Id>,
     record_note: Entity<TextInput>,
     original_record_note: String,
+    record_issue: Option<modals::RecordIssue>,
     pending_focus: Option<PendingFocus>,
     refresh: desktop_common::data_version::ViewRefreshState,
 }
@@ -367,7 +368,6 @@ impl FocusView {
         cx.subscribe(&record_note, |this, _, _: &crate::text_input::Cancelled, cx| {
             if this.open_record.is_some() {
                 this.close_record(cx);
-                this.pending_focus = Some(PendingFocus::View);
             }
         })
         .detach();
@@ -423,6 +423,7 @@ impl FocusView {
             open_record: None,
             record_note,
             original_record_note: String::new(),
+            record_issue: None,
             pending_focus: None,
             refresh: desktop_common::data_version::ViewRefreshState::new(
                 initial_active,

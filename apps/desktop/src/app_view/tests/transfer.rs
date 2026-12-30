@@ -31,6 +31,102 @@ fn assert_draft(handle: Workspace, expected: &str, cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn recovery_copies_all_deleted_project_drafts_without_discarding_them(cx: &mut TestAppContext) {
+    let (store, source, project, task) = setup(cx);
+    let other = store.create_list("Other").unwrap().id;
+    let mut surface = visual(source, cx);
+    click(&mut surface, "task-detail-comments");
+    surface.simulate_input("Parked comment");
+    source.update(cx, |view, win, cx| view.show_view(View::List(other), win, cx)).unwrap();
+    draft(&mut surface, "Unsent task");
+    source.update(cx, |view, win, cx| view.show_view(View::Inbox, win, cx)).unwrap();
+    store.delete_list(project).unwrap();
+    store.delete_list(other).unwrap();
+    cx.update(desktop_common::data_version::data_reloaded);
+    surface.run_until_parked();
+    let cursor = store.changes_since(0).unwrap().1;
+    for _ in 0..2 {
+        assert!(!cx.update(crate::shutdown::ExitCoordinator::quit));
+        surface.run_until_parked();
+        click(&mut surface, "draft-return");
+        click(&mut surface, "draft-return");
+        let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+        let mut lines: Vec<_> = copied.lines().collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["Parked comment", "Unsent task"]);
+        assert!(surface.debug_bounds("draft-exit-body").is_none());
+    }
+    assert!(store.comments(task).unwrap().is_empty());
+    assert!(store.changes_since(cursor).unwrap().0.is_empty());
+}
+
+#[gpui::test]
+fn inactive_section_comment_stays_with_its_window_when_a_tab_moves(cx: &mut TestAppContext) {
+    let (store, source, project, task) = setup(cx);
+    let mut first = visual(source, cx);
+    source.update(cx, |view, window, cx| {
+        assert!(view.select(Section::Horizons, window, cx));
+        view.horizons.update(cx, |horizons, cx| horizons.open_task(task, window, cx));
+    }).unwrap();
+    first.run_until_parked();
+    click(&mut first, "task-detail-comments");
+    first.simulate_input("From Horizons");
+    source.update(cx, |view, window, cx| {
+        assert!(view.select(Section::Tasks, window, cx));
+    }).unwrap();
+    first.run_until_parked();
+    assert_draft(source, "From Horizons", cx);
+    context(&mut first, format!("project-tab-{project}").leak());
+    click(&mut first, "tab-move-new-window");
+    let destination = cx.read(|cx| WindowRegistry::mru(cx).unwrap());
+    assert_ne!(source, destination);
+    assert_draft(destination, "", cx);
+    assert!(!cx.update(crate::shutdown::ExitCoordinator::quit));
+    first.run_until_parked();
+    click(&mut first, "draft-return");
+    first.simulate_keystrokes("enter");
+    first.run_until_parked();
+    assert_eq!(store.comments(task).unwrap()[0].text, "From Horizons");
+    assert_draft(source, "", cx);
+}
+
+#[gpui::test]
+fn unsent_comment_moves_once_and_blocks_close_quit_and_restart(cx: &mut TestAppContext) {
+    let (store, source, project, task) = setup(cx);
+    let mut first = visual(source, cx);
+    click(&mut first, "task-detail-comments");
+    first.simulate_input("Unsent comment");
+    assert_draft(source, "Unsent comment", cx);
+    context(&mut first, format!("project-tab-{project}").leak());
+    click(&mut first, "tab-move-new-window");
+    let destination = cx.read(|cx| WindowRegistry::mru(cx).unwrap());
+    assert_ne!(source, destination);
+    let mut moved = visual(destination, cx);
+    assert_draft(source, "", cx);
+    assert_draft(destination, "Unsent comment", cx);
+    destination.update(cx, |view, win, cx| view.show_view(View::Today, win, cx)).unwrap();
+    moved.simulate_keystrokes("secondary-w");
+    moved.run_until_parked();
+    assert!(moved.debug_bounds("draft-exit-body").is_some());
+    moved.simulate_keystrokes("escape");
+    cx.update(crate::shutdown::ExitCoordinator::restart);
+    moved.run_until_parked();
+    assert!(moved.debug_bounds("draft-exit-body").is_some());
+    moved.simulate_keystrokes("escape");
+    assert!(!cx.update(crate::shutdown::ExitCoordinator::quit));
+    moved.run_until_parked();
+    click(&mut moved, "draft-return");
+    assert_draft(destination, "Unsent comment", cx);
+    assert!(store.comments(task).unwrap().is_empty());
+    moved.simulate_keystrokes("enter");
+    moved.run_until_parked();
+    let comments = store.comments(task).unwrap();
+    assert_eq!(comments.len(), 1);
+    assert_eq!(comments[0].text, "Unsent comment");
+    assert_draft(destination, "", cx);
+}
+
+#[gpui::test]
 fn tab_transfer_to_new_workspace_moves_selection_and_draft_once(cx: &mut TestAppContext) {
     let (store, source, project, task) = setup(cx);
     let mut surface = visual(source, cx);
@@ -122,11 +218,11 @@ fn tab_transfer_submenu_excludes_focused_windows_and_preserves_other_tabs(cx: &m
     assert!(first.debug_bounds(tab).is_none());
     assert!(second.debug_bounds(tab).is_some());
     assert_draft(source, "Keep in Today", cx);
-    assert_draft(destination, "Parked draft", cx);
+    assert_draft(destination, "Parked draft\nKeep in Inbox", cx);
     click(&mut second, "tab-inbox");
-    assert_draft(destination, "Keep in Inbox", cx);
+    assert_draft(destination, "Keep in Inbox\nParked draft", cx);
     click(&mut second, tab);
-    assert_draft(destination, "Parked draft", cx);
+    assert_draft(destination, "Parked draft\nKeep in Inbox", cx);
 }
 
 #[gpui::test]

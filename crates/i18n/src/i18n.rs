@@ -580,6 +580,7 @@ pub struct Strings {
     pub quick_add_help: [(&'static str, &'static str); 4],
     pub undo: &'static str,
     /// "{title}" is replaced: "Completed “{title}”".
+    pub undo_changed: &'static str,
     pub undo_completed: &'static str,
     pub undo_deleted: &'static str,
     pub filters: &'static str,
@@ -1262,6 +1263,7 @@ pub struct Strings {
     pub project_tabs_more: &'static str,
     pub draft_exit_unavailable: &'static str,
     pub window_menu: &'static str,
+    pub bring_all_to_front: &'static str,
     pub new_window: &'static str,
     pub open_in_new_window: &'static str,
     pub open_focused_window: &'static str,

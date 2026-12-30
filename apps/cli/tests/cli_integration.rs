@@ -2020,3 +2020,25 @@ fn update_converts_a_note_to_a_task_and_attaches_a_parent_in_one_command() {
         "conflict",
     );
 }
+
+#[test]
+fn search_open_includes_in_progress_but_excludes_wont_do() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let store = Store::open(dir.path().join("tasks.db")).unwrap();
+        let skipped = store.add_task("Report skipped").unwrap();
+        store.set_wont_do(skipped.id, true).unwrap();
+        let started = store.add_task("Report started").unwrap();
+        store.set_in_progress(started.id, true).unwrap();
+    }
+    let search = |status| {
+        parse_json_stdout(&run_cli(
+            dir.path(),
+            &["search", "Report", "--status", status, "--json"],
+        ))
+    };
+    let open = search("open");
+    assert_eq!(open.as_array().unwrap().len(), 1);
+    assert_eq!(open[0]["status"], "in_progress");
+    assert_eq!(search("all").as_array().unwrap().len(), 2);
+}

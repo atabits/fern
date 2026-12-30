@@ -182,7 +182,7 @@ impl StatusFilter {
 
     pub(crate) fn matches(self, task: &Task) -> bool {
         match self {
-            Self::Open => !task.is_completed(),
+            Self::Open => !task.is_closed(),
             Self::Completed => task.is_completed(),
             Self::All => true,
         }

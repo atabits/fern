@@ -6642,20 +6642,19 @@ fn batch_merge_cannot_trash_the_selected_target(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn slow_hook_only_consumes_the_original_board_draft(cx: &mut TestAppContext) {
+fn board_with_creation_hooks(cx: &mut TestAppContext) -> (Rc<Store>, Id, Id) {
     use desktop_common::plugin_bus::{PluginHookDecision as Decision, PluginHooksGlobal};
     use std::sync::Arc;
 
     let store = Rc::new(Store::open_in_memory().unwrap());
     let list = store.create_list("Board").unwrap().id;
     let section = store.add_list_section(Some(list), "Doing").unwrap().id;
-    let key = format!("sec:{section}");
     store
         .set_setting(&format!("kanban:list:{list}"), "1")
         .unwrap();
     cx.update(|cx| {
         theme::init(cx);
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
         PluginHooksGlobal::set_global(
             PluginHooksGlobal::new(
                 Arc::new(|_| Ok(Decision::Allow)),
@@ -6665,6 +6664,13 @@ fn slow_hook_only_consumes_the_original_board_draft(cx: &mut TestAppContext) {
             cx,
         );
     });
+    (store, list, section)
+}
+
+#[gpui::test]
+fn slow_hook_only_consumes_the_original_board_draft(cx: &mut TestAppContext) {
+    let (store, list, section) = board_with_creation_hooks(cx);
+    let key = format!("sec:{section}");
     let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
     for (come_back, replacement) in [(false, ""), (true, ""), (true, "Next"), (false, "Next")] {
         cx.update(|window, cx| {
@@ -6728,4 +6734,53 @@ fn slow_hook_only_consumes_the_original_board_draft(cx: &mut TestAppContext) {
         })
     });
     assert_eq!(store.tasks().unwrap().len(), 5);
+}
+
+#[gpui::test]
+fn enter_keeps_only_the_active_column_editor_open(cx: &mut TestAppContext) {
+    let (store, list, section) = board_with_creation_hooks(cx);
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.simulate_resize(gpui::size(px(1200.), px(750.)));
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.select_view(View::List(list), window, cx);
+            if v.kanban.quick_add {
+                v.toggle_kanban_quick_add(cx);
+            }
+            let target = DropTarget::Section {
+                list: Some(list),
+                section: Some(section),
+            };
+            v.start_column_add(format!("sec:{section}"), target, window, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_input("Stay here");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(store.tasks().unwrap().len(), 1);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let input = &v.kanban.column_add.as_ref().unwrap().2;
+            assert!(input.read(cx).text().is_empty());
+            // Navigate after Enter dispatches the creation hook, before the reply.
+            cx.subscribe_in(input, window, move |v, _, _: &Submitted, window, cx| {
+                assert!(v.quick_add.submitting_task);
+                v.select_view(View::Inbox, window, cx);
+            })
+            .detach();
+        })
+    });
+    cx.simulate_input("Switch tabs");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(store.tasks().unwrap().len(), 2);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            assert_eq!(v.view, View::Inbox);
+            assert!(!v.quick_add.submitting_task);
+            v.select_view(View::List(list), window, cx);
+            assert!(v.kanban.column_add.is_none());
+        })
+    });
 }

@@ -225,15 +225,22 @@ impl TodoView {
         true
     }
 
-    /// Temporary column editors keep their identity when parked.
-    pub(in crate::todo_view) fn close_submitted_column(&mut self, input: &Entity<TextInput>) {
+    /// Enter keeps a live editor open for the next task. If the user left
+    /// before the hook returned, discard the submitted editor by identity.
+    pub(in crate::todo_view) fn finish_column_add(
+        &mut self,
+        input: &Entity<TextInput>,
+        close_after_save: bool,
+    ) {
         if self
             .kanban
             .column_add
             .as_ref()
             .is_some_and(|(_, _, field)| field == input)
         {
-            self.kanban.column_add = None;
+            if close_after_save {
+                self.kanban.column_add = None;
+            }
         } else {
             self.projects.pending.columns.retain(|_, columns| {
                 columns.retain(|saved| &saved.input != input);

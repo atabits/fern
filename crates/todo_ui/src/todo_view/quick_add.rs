@@ -338,9 +338,7 @@ impl TodoView {
 
     fn finish_input(&mut self, column: Option<&ColumnInput>) {
         if let Some(column) = column {
-            if column.close_after_save {
-                self.close_submitted_column(&column.input);
-            }
+            self.finish_column_add(&column.input, column.close_after_save);
         } else {
             self.quick_add.due = None;
             self.quick_add.deadline = None;

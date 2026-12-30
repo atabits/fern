@@ -973,7 +973,7 @@ fn displaced_confirm_resolves_and_escape_dismisses_modal_and_surfaces_view_error
     cx.run_until_parked();
     cx.update(|_, cx| {
         assert!(
-            PluginBus::global(cx).unwrap().active_modal.is_none(),
+            PluginBus::global(cx).unwrap().modals.is_empty(),
             "Escape must dismiss active Confirm modal"
         );
     });
@@ -1013,7 +1013,7 @@ fn displaced_confirm_resolves_and_escape_dismisses_modal_and_surfaces_view_error
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     cx.update(|_, cx| {
-        assert!(PluginBus::global(cx).unwrap().active_modal.is_none());
+        assert!(PluginBus::global(cx).unwrap().modals.is_empty());
         assert!(
             PluginHost::global(cx)
                 .unwrap()

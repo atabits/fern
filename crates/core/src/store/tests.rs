@@ -2341,6 +2341,52 @@ fn nested_in_tx_works_across_store_mutations_and_rolls_back() -> Result<()> {
 }
 
 #[test]
+fn checked_repeat_undo_preserves_dependents_and_newer_schedules() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("tasks.db");
+    let first = Store::open(&path)?;
+    let peer = Store::open(&path)?;
+    let day = d(2026, 10, 18);
+    for edit in ["comment", "child", "checklist", "attachment", "focus", "order", "parent", "unrelated"] {
+        let id = first.add_task(edit)?.id;
+        first.set_due(id, Some(day), None)?;
+        first.set_repeat(id, Some(Recurrence::new(crate::Frequency::Daily, 1)), day)?;
+        let item = first.add_checklist_item(id, "Check", None)?;
+        first.set_checklist_item_completed(item.id, true)?;
+        let undo = first.complete_for_undo(id)?.0.unwrap();
+        let copy = undo.copy_id();
+        match edit {
+            "comment" => { peer.add_comment(copy, "Peer comment")?; }
+            "child" => { peer.add_subtask(copy, "Peer subtask")?; }
+            "checklist" => peer.set_checklist_item_title(peer.checklist(copy)?[0].id, "Peer item")?,
+            "attachment" => {
+                let path = dir.path().join("note.txt");
+                std::fs::write(&path, "Peer attachment")?;
+                peer.add_attachment(copy, &path, &dir.path().join("attachments"))?;
+            }
+            "focus" => { peer.add_focus_session(Some(copy), "Review", 0, 60_000)?; }
+            "order" => {
+                peer.conn.execute("UPDATE tasks SET sort_order = sort_order + 1 WHERE id = ?1", [copy.to_string()])?;
+            }
+            "parent" => peer.set_due(id, Some(d(2027, 1, 12)), None)?,
+            _ => { peer.add_task("Other")?; }
+        }
+        let cursor = peer.sync_position()?;
+        undo.undo(&first)?;
+        if edit == "unrelated" {
+            assert!(peer.task(copy)?.is_none());
+            assert_eq!(peer.task(id)?.unwrap().due_date, Some(day));
+            assert!(peer.checklist(id)?[0].completed);
+        } else {
+            assert!(peer.task(copy)?.is_some(), "{edit}");
+            assert!(!peer.checklist(id)?[0].completed);
+            assert_eq!(peer.sync_position()?, cursor, "{edit}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn undo_repeat_preserves_completed_copy_if_parent_was_purged() -> Result<()> {
     let store = Store::open_in_memory()?;
     let task = store.add_task("Daily standup")?;
@@ -4178,6 +4224,56 @@ fn update_task_matches_tags_after_sanitizing_whitespace_and_controls() -> Result
         .update_task(t, &TaskPatch { add_tags: vec![" home ".into()], ..Default::default() })?
         .unwrap();
     assert_eq!(added.tags, vec!["home".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn checked_focus_note_rejects_stale_and_deleted_records_across_connections() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("tasks.db");
+    let first = Store::open(&path)?;
+    let id = first.add_focus_session(None, "Plan", 0, 60_000)?.id;
+    let second = Store::open(&path)?;
+    assert_eq!(first.set_focus_note_checked(id, "", " One ")?, TextCommit::Saved("One".into()));
+    let cursor = first.changes_since(0)?.1;
+    assert_eq!(second.set_focus_note_checked(id, "", "Two")?, TextCommit::Conflict("One".into()));
+    assert_eq!(second.set_focus_note_checked(id, "", " One ")?, TextCommit::Unchanged("One".into()));
+    assert!(first.changes_since(cursor)?.0.is_empty());
+    first.delete_focus_session(id)?;
+    assert!(second.set_focus_note_checked(id, "One", "Two").is_err());
+    assert!(second.set_focus_note(id, "Two").is_err());
+    Ok(())
+}
+
+#[test]
+fn checked_comment_merges_only_disjoint_fields_across_connections() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("tasks.db");
+    let first = Store::open(&path)?;
+    let task = first.add_task("Plan")?;
+    let original = first.add_comment(task.id, "First")?;
+    let second = Store::open(&path)?;
+    let when = original.created_at - 60_000;
+    first.update_comment_checked(&original, "First", when)?;
+    let TextCommit::Saved(merged) = second.update_comment_checked(&original, " Edited ", original.created_at)? else {
+        panic!("the time and text edits must merge");
+    };
+    assert_eq!(merged.text, "Edited");
+    assert_eq!(merged.created_at, when);
+    let cursor = first.changes_since(0)?.1;
+    for (text, time) in [("Other", when), ("First", when - 1), ("Other", when - 1)] {
+        assert_eq!(second.update_comment_checked(&original, text, time)?, TextCommit::Conflict(merged.clone()));
+    }
+    assert_eq!(first.update_comment_checked(&original, " Edited ", when)?, TextCommit::Unchanged(merged.clone()));
+    assert!(first.changes_since(cursor)?.0.is_empty());
+    first.conn.execute("UPDATE task_comments SET text = ' Spaced ' WHERE id = ?1", [original.id.to_string()])?;
+    second.update_comment_checked(&merged, "Edited", when + 1)?;
+    assert_eq!(first.comments(task.id)?[0].text, " Spaced ");
+    first.delete_task(task.id)?;
+    assert!(second.update_comment_checked(&merged, "Read only", when).is_err());
+    first.restore_task(task.id)?;
+    first.delete_comment(original.id)?;
+    assert!(second.update_comment_checked(&merged, "Gone", when).is_err());
     Ok(())
 }
 

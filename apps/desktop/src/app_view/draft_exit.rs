@@ -32,10 +32,17 @@ impl AppView {
         }
         if !self.todo.update(cx, |todo, cx| todo.flush_title_edit(cx))
             || !crate::task_detail::flush_window_text_edits(window.window_handle(), cx)
-            || !self.focus.update(cx, |focus, cx| focus.flush_record_note(cx))
             || !self.prepare_to_leave_calendar(window, cx)
         {
             ExitCoordinator::cancel(cx);
+            return false;
+        }
+        if !self.focus.update(cx, |focus, cx| focus.flush_record_note(cx)) {
+            ExitCoordinator::cancel(cx);
+            self.close_search(window, cx);
+            if !self.statistics_open {
+                self.select(Section::Pomodoro, window, cx);
+            }
             return false;
         }
         if ExitCoordinator::approved(window.window_handle().window_id(), intent, self.todo.read(cx), cx) {

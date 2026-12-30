@@ -34,9 +34,7 @@ impl Global for WindowRouter {}
 impl WindowRouter {
     pub(crate) fn init(cx: &mut App) {
         let closed = cx.on_window_closed(|cx, id| {
-            if desktop_common::plugin_bus::PluginBus::global(cx).is_some_and(|bus| bus.modal_origin == Some(id)) {
-                plugin_ui::dismiss_active_plugin_modal(cx);
-            }
+            plugin_ui::modal::dismiss_window_overlays(id, cx);
             if WindowRegistry::closed(id, cx) && !Self::keep_running(cx) {
                 cx.defer(|cx| {
                     if WindowRegistry::documents(cx).is_empty() && !Self::keep_running(cx) {
@@ -83,6 +81,8 @@ impl WindowRouter {
             let _ = settings.update(cx, |settings, window, cx| settings.close(window, cx));
         } else if let Some(sticky) = target.downcast::<crate::sticky_note::StickyNote>() {
             let _ = sticky.update(cx, |note, window, cx| note.close_and_forget(window, cx));
+        } else if let Some(launcher) = target.downcast::<crate::quick_add_window::QuickAddWindow>() {
+            let _ = launcher.update(cx, |launcher, window, cx| launcher.dismiss(window, cx));
         } else {
             let _ = target.update(cx, |_, window, _| window.remove_window());
         }

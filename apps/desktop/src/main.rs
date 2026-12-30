@@ -146,7 +146,7 @@ fn print_help() {
          \x20   --focus-mini    Toggle the floating Focus timer mini window\n\
          \x20   --quick-note    Run the Quick Note shortcut (uses the resume setting)\n\
          \x20   --new-note      Always create and open a blank Sticky Note\n\
-         \x20   --safe-mode     Start with plugins disabled\n\
+         \x20   --safe-mode     Skip plugins and window session restore\n\
          \x20   -V, --version   Print version information and exit\n\
          \x20   -h, --help      Print this help message and exit\n\n\
          WAYLAND SHORTCUTS:\n\
@@ -191,12 +191,12 @@ fn main() -> Result<()> {
     };
 
     let (store, first_start, db_path, db_health) = open_store(&dir).inspect_err(profile::report_open_error)?;
-    let session = session_restore::load(&dir, first_start || !db_health.healthy, &store);
     let store = Rc::new(store);
     let safe_mode_setting = store
         .setting("plugins_safe_mode")?
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     let safe_mode = cli.safe_mode || safe_mode_setting;
+    let session = session_restore::begin_restore(&dir, first_start || !db_health.healthy || safe_mode, &store);
     let initial_link = cli.deep_link;
     let plugin_db_path = db_path.clone();
     let locale = store
@@ -215,6 +215,8 @@ fn main() -> Result<()> {
     let platform = zoom_platform::wrap(gpui_platform::current_platform(false), zoom.clone());
     let text_system = platform.text_system();
     let app = gpui::Application::with_platform(platform).with_assets(Assets);
+    #[cfg(target_os = "macos")]
+    tray::install_quit_guard()?;
     app.on_reopen(WindowRouter::activate);
     #[cfg(target_os = "macos")]
     let (open_urls_tx, open_urls_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
@@ -271,6 +273,7 @@ fn main() -> Result<()> {
             Ok(window) => window,
             Err(err) => {
                 desktop_common::logging::log_error("window", format!("failed to open workspace: {err:#}"));
+                shutdown::AppShutdown::run_once(cx);
                 cx.quit();
                 return;
             }
@@ -281,7 +284,9 @@ fn main() -> Result<()> {
         #[cfg(any(windows, target_os = "macos"))]
         tray::update_minimize_target(cx);
         if cx.global::<desktop_common::diagnostics::DbHealth>().healthy {
-            session_restore::SessionRestore::start(&dir, cx);
+            if !safe_mode {
+                session_restore::SessionRestore::start(&dir, cx);
+            }
         } else {
             initial_window.update(cx, |_, window, cx| profile::show_warning(window, cx))
                 .unwrap_or_else(|err| desktop_common::logging::log_error("db", format!("cannot display database warning: {err:#}")));

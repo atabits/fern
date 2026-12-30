@@ -674,7 +674,8 @@ impl TodoView {
         if self.is_current_view_archived_list() {
             return;
         }
-        let input = self.new_column_input(window, cx);
+        self.stash_column_input(cx);
+        let input = self.resume_column_input(&col_key, &target).unwrap_or_else(|| self.new_column_input(window, cx));
         window.focus(&input.focus_handle(cx), cx);
         self.kanban.column_add = Some((col_key, target, input));
         cx.notify();
@@ -695,14 +696,18 @@ impl TodoView {
         })
         .detach();
         cx.subscribe(&input, |this, input, Submitted(text), cx| {
-            if let Some((_, target, _)) = this.kanban.column_add.clone() {
-                this.submit_column_task(text, input, target, false, cx);
+            if let Some((_, target, active)) = &this.kanban.column_add
+                && active == &input
+            {
+                this.submit_column_task(text, input, target.clone(), false, cx);
             }
         }).detach();
-        cx.subscribe_in(&input, window, |this, _, _: &Cancelled, window, cx| {
-            this.kanban.column_add = None;
-            window.focus(&this.list_focus, cx);
-            cx.notify();
+        cx.subscribe_in(&input, window, |this, input, _: &Cancelled, window, cx| {
+            if this.kanban.column_add.as_ref().is_some_and(|(_, _, active)| active == input) {
+                this.kanban.column_add = None;
+                window.focus(&this.list_focus, cx);
+                cx.notify();
+            }
         })
         .detach();
         input

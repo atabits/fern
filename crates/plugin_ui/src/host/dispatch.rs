@@ -429,7 +429,8 @@ impl PluginHost {
         };
         let signal = Arc::clone(&host.wake_signal);
         let generation = view_map_get(&host.op_state.borrow().view_generations, &plugin_id, &event.view_id).copied();
-        let modal_generation = host.modal_generation();
+        let modal_id = move |cx: &App| PluginBus::global(cx).and_then(|bus| bus.modal_for(origin)).map(|m| m.id);
+        let active_modal = modal_id(cx);
         let mgr = mgr.in_window(origin.map(|id| id.as_u64()));
         let pid = plugin_id.clone();
         let vid = event.view_id.clone();
@@ -440,7 +441,7 @@ impl PluginHost {
                 _ if !Self::global(cx).is_some_and(|host| {
                     Arc::ptr_eq(&host.wake_signal, &signal)
                         && view_map_get(&host.op_state.borrow().view_generations, &plugin_id, &vid).copied() == generation
-                        && (vid != "__modal__" || host.modal_generation() == modal_generation)
+                        && (vid != "__modal__" || modal_id(cx) == active_modal)
                 }) => {}
                 Ok(Some(payload)) => Self::set_view_tree(plugin_id, vid, payload, cx),
                 Ok(None) => {
@@ -452,12 +453,12 @@ impl PluginHost {
                     let msg = format!("{err:#}");
                     if vid == "__modal__" {
                         let modal_open = PluginBus::global(cx)
-                            .and_then(|b| b.active_modal.as_ref())
-                            .is_some_and(|m| m.plugin_id == plugin_id && m.view_id == vid);
+                            .and_then(|b| b.modal_for(origin))
+                            .is_some_and(|m| m.spec.plugin_id == plugin_id && m.spec.view_id == vid);
                         if modal_open {
                             Self::set_view_error(plugin_id, vid, msg, cx);
                         } else {
-                            push_toast_capped(plugin_id, msg, BusToastLevel::Error, now_ms(), cx);
+                            push_toast_capped(origin, plugin_id, msg, BusToastLevel::Error, now_ms(), cx);
                         }
                     } else {
                         Self::set_view_error(plugin_id, vid, msg, cx);
@@ -490,14 +491,15 @@ impl PluginHost {
         let Some(mgr) = Self::global(cx).and_then(|h| h.manager.clone()) else {
             return;
         };
-        let mgr = mgr.in_window(Some(window.window_handle().window_id().as_u64()));
+        let origin = Some(window.window_handle().window_id());
+        let mgr = mgr.in_window(origin.map(|id| id.as_u64()));
         let pid = plugin_id.clone();
         let task = cx.background_spawn(async move { mgr.run_command(&pid, &command_id, arg) });
         cx.spawn(async move |cx| {
             if let Err(err) = task.await {
                 let msg = format!("{err:#}");
                 cx.update(|cx| {
-                    push_toast_capped(plugin_id, msg, BusToastLevel::Error, now_ms(), cx);
+                    push_toast_capped(origin, plugin_id, msg, BusToastLevel::Error, now_ms(), cx);
                 });
             }
         })

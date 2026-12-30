@@ -2126,7 +2126,10 @@ fn window_navigation_survives_a_suspended_command_and_another_window_call() -> R
                 });
                 commands.register("close", () => { ui.closeModal(); return true; });
                 commands.register("wait", async id => {
-                    if (await ui.confirm("Open", "Continue?")) ui.openTask(id);
+                    if (await ui.confirm("Open", "Continue?")) {
+                        ui.toast("Opened");
+                        ui.openTask(id);
+                    }
                     return true;
                 });
                 commands.register("open", async id => {
@@ -2159,17 +2162,19 @@ fn window_navigation_survives_a_suspended_command_and_another_window_call() -> R
     // Subsequent headless calls must not inherit a previously active window.
     mgr.run_command(plugin, "open", Some(second.to_string()))?;
     let mut seen = Vec::new();
-    while seen.len() < 3 {
-        if let HostUpdate::UiEffect(PluginUiEffect::OpenTask { origin, task_id }) =
-            rx.recv_timeout(Duration::from_secs(3))?
-        {
-            seen.push((origin, task_id));
+    let mut toast = None;
+    while seen.len() < 3 || toast.is_none() {
+        match rx.recv_timeout(Duration::from_secs(3))? {
+            HostUpdate::UiEffect(PluginUiEffect::OpenTask { origin, task_id }) => seen.push((origin, task_id)),
+            HostUpdate::UiEffect(PluginUiEffect::Toast { origin, .. }) => toast = Some(origin),
+            _ => {}
         }
     }
+    assert_eq!(toast, Some(Some(101)));
     assert_eq!(seen, [(Some(101), first), (Some(202), second), (None, second)]);
 
     let a = mgr.clone().in_window(Some(101));
-    let b = mgr.in_window(Some(202));
+    let b = mgr.clone().in_window(Some(202));
     a.run_command(plugin, "show", Some(first.to_string()))?;
     let handler = loop {
         if let HostUpdate::UiEffect(PluginUiEffect::OpenModal { origin, tree, .. }) =
@@ -2191,6 +2196,13 @@ fn window_navigation_survives_a_suspended_command_and_another_window_call() -> R
                 break;
             }
             _ => {}
+        }
+    }
+    mgr.run_command(plugin, "close", None)?;
+    loop {
+        if let HostUpdate::UiEffect(PluginUiEffect::CloseModal { origin, .. }) = rx.recv_timeout(Duration::from_secs(3))? {
+            assert_eq!(origin, Some(101));
+            break;
         }
     }
     Ok(())

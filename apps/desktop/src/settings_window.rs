@@ -221,7 +221,7 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         cx.update(|_, cx| {
-            assert!(cx.global::<PluginBus>().active_modal.is_none());
+            assert!(cx.global::<PluginBus>().modals.is_empty());
             assert_eq!(
                 plugin_settings.read(cx).active_plugin_page_id(),
                 Some(("demo", "main"))

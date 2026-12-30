@@ -583,7 +583,7 @@ impl Render for TaskDetail {
                             el.child(div().pt_2().child(divider))
                                 .child(self.render_subtasks(strings, cx))
                         })
-                        .when(!self.session.comments.is_empty(), |el| {
+                        .when(!self.session.comments.is_empty() || self.editing_comment.is_some(), |el| {
                             el.child(self.render_comments(strings, cx))
                         }),
                 )

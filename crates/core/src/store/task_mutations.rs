@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::attachment::PreparedAttachment;
 use crate::horizon::Horizon;
-use crate::model::{Attachment, Id, Kind, Priority, ScheduleBucket, Task, TaskDraft, TaskPatch};
+use crate::model::{Attachment, Comment, Id, Kind, Priority, ScheduleBucket, Task, TaskDraft, TaskPatch};
 use crate::recurrence::Recurrence;
 
 use super::{DATE_FORMAT, SNOOZE_FORMAT, Store, TIME_FORMAT, TaskParentError, now_ms, parse_uuid};
@@ -37,10 +37,67 @@ pub struct TaskTextPatch {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum TextCommit {
-    Saved(Task),
-    Unchanged(Task),
-    Conflict(Task),
+pub enum TextCommit<T = Task> {
+    Saved(T),
+    Unchanged(T),
+    Conflict(T),
+}
+
+/// Captured in the completion transaction. Millisecond timestamps alone cannot
+/// distinguish rapid edits, and a comment need not touch the task row at all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepeatCompletion {
+    before: Task,
+    advanced: Task,
+    copy: Task,
+    checklist: std::collections::HashMap<Id, Vec<crate::ChecklistItem>>,
+    copy_order: i64,
+}
+
+impl RepeatCompletion {
+    pub fn before(&self) -> &Task {
+        &self.before
+    }
+
+    pub fn copy_id(&self) -> Id {
+        self.copy.id
+    }
+
+    pub fn undo(&self, store: &Store) -> Result<()> {
+        store.in_tx(|| {
+            let task = &self.before;
+            let copy = self.copy.id;
+            if store.task(task.id)?.as_ref() != Some(&self.advanced)
+                || store.task(copy)?.as_ref() != Some(&self.copy)
+                || store.is_task_read_only(task.id)?
+                || store.checklists_for_tasks(&[task.id, copy])? != self.checklist
+            {
+                return Ok(());
+            }
+            // None of these associations exist on a fresh occurrence. A
+            // cascading delete would remove them or detach a focus record.
+            let changed: bool = store.conn.query_row(
+                "SELECT sort_order != ?2
+                     OR EXISTS (SELECT 1 FROM tasks WHERE parent_id = ?1)
+                     OR EXISTS (SELECT 1 FROM task_comments WHERE task_id = ?1)
+                     OR EXISTS (SELECT 1 FROM task_attachments WHERE task_id = ?1)
+                     OR EXISTS (SELECT 1 FROM focus_sessions WHERE task_id = ?1)
+                 FROM tasks WHERE id = ?1",
+                params![copy.to_string(), self.copy_order], |row| row.get(0),
+            )?;
+            if changed {
+                return Ok(());
+            }
+            store.undo_repeat_full(task.id, copy, task.due_date, task.end_date, task.horizon, task.deadline, task.repeat.as_ref())?;
+            if task.in_progress_at.is_some() {
+                store.set_in_progress(task.id, true)?;
+            }
+            if let Some(at) = task.snoozed_until {
+                store.snooze_task(task.id, at)?;
+            }
+            Ok(())
+        })
+    }
 }
 
 const INSERT_REPEAT_SNAPSHOT_SQL: &str = concat!(
@@ -416,17 +473,44 @@ impl Store {
     /// ancestors when a subtask is reopened. Returns the repeating copy (if
     /// any) and the list of descendants newly completed alongside `id`.
     pub fn complete_with_cascaded(&self, id: Id, completed: bool) -> Result<(Option<Id>, Vec<Id>)> {
-        if completed && let Some(mut task) = self.task(id)? {
+        if !completed {
+            self.reopen_tasks(&[id])?;
+            return Ok((None, Vec::new()));
+        }
+        self.complete_loaded(id, self.task(id)?.as_ref())
+    }
+
+    /// Capture both sides of a repeat completion before another connection
+    /// can edit the occurrence, its checklist, or the next date.
+    pub fn complete_for_undo(&self, id: Id) -> Result<(Option<Box<RepeatCompletion>>, Vec<Id>)> {
+        self.in_tx(|| {
+            let before = self.task(id)?.context("task no longer exists")?;
+            let (copy, cascaded) = self.complete_loaded(id, Some(&before))?;
+            let Some(copy) = copy else { return Ok((None, cascaded)) };
+            let completion = RepeatCompletion {
+                before,
+                advanced: self.task(id)?.context("repeating task disappeared")?,
+                copy: self.task(copy)?.context("completed occurrence disappeared")?,
+                checklist: self.checklists_for_tasks(&[id, copy])?,
+                copy_order: self.conn.query_row("SELECT sort_order FROM tasks WHERE id = ?1", [copy.to_string()], |r| r.get(0))?,
+            };
+            Ok((Some(Box::new(completion)), cascaded))
+        })
+    }
+
+    fn complete_loaded(&self, id: Id, task: Option<&Task>) -> Result<(Option<Id>, Vec<Id>)> {
+        if let Some(task) = task {
             // Older clients could save a bare rule. Advance those tasks on the
             // next explicit completion without rewriting profiles during upgrade.
-            if task.repeat.is_some() && task.due_date.is_none() && task.start_date.is_none()
+            let mut due_date = task.due_date;
+            if task.repeat.is_some() && due_date.is_none() && task.start_date.is_none()
                 && task.deadline.is_none() && task.horizon.is_none() && !task.is_completed()
             {
-                task.due_date = Some(chrono::Local::now().date_naive());
+                due_date = Some(chrono::Local::now().date_naive());
             }
             if let (Some(repeat), Some(anchor_date)) = (
                 task.repeat.clone(),
-                task.due_date.or(task.start_date).or(task.deadline),
+                due_date.or(task.start_date).or(task.deadline),
             ) {
                 let today = chrono::Local::now().date_naive();
                 let holidays = if repeat.skip_holidays {
@@ -441,7 +525,7 @@ impl Store {
                         // Shift due_date, end_date, start_date, and deadline together by the same recurrence delta
                         // so any lead-time buffer before the deadline is preserved across cycles.
                         let delta = next - anchor_date;
-                        let next_due = task.due_date.map(|d| (d + delta).format(DATE_FORMAT).to_string());
+                        let next_due = due_date.map(|d| (d + delta).format(DATE_FORMAT).to_string());
                         let next_end = task.end_date.map(|end| (end + delta).format(DATE_FORMAT).to_string());
                         let next_start = task.start_date.map(|start| (start + delta).format(DATE_FORMAT).to_string());
                         let next_deadline = task.deadline.map(|dl| (dl + delta).format(DATE_FORMAT).to_string());
@@ -475,7 +559,7 @@ impl Store {
                     })?;
                     return Ok((Some(copy), Vec::new()));
                 }
-            } else if task.due_date.is_none()
+            } else if due_date.is_none()
                 && task.start_date.is_none()
                 && task.deadline.is_none()
                 && let (Some(repeat), Some(horizon)) = (task.repeat.clone(), task.horizon)
@@ -496,13 +580,7 @@ impl Store {
                 return Ok((Some(copy), Vec::new()));
             }
         }
-        if completed {
-            let cascaded = self.close_with_descendants(id, true)?;
-            Ok((None, cascaded))
-        } else {
-            self.reopen_tasks(&[id])?;
-            Ok((None, Vec::new()))
-        }
+        Ok((None, self.close_with_descendants(id, true)?))
     }
 
     /// Marks `id` and all open non-deleted descendants completed (`completed = true`) or Won't Do
@@ -1359,12 +1437,49 @@ impl Store {
     pub fn update_comment(&self, id: Id, text: &str, created_at: i64) -> Result<()> {
         let text = text.trim();
         anyhow::ensure!(!text.is_empty(), "a comment needs text");
+        self.write_comment(id, text, created_at)
+    }
+
+    fn write_comment(&self, id: Id, text: &str, created_at: i64) -> Result<()> {
         let changed = self.conn.execute(
             "UPDATE task_comments SET text = ?1, created_at = ?2 WHERE id = ?3",
             params![text, created_at, id.to_string()],
         )?;
         anyhow::ensure!(changed > 0, "comment not found");
         Ok(())
+    }
+
+    /// Merge edits to different fields, keeping the editor's original values
+    /// as the comparison point even if the surrounding task was refreshed.
+    pub fn update_comment_checked(&self, original: &Comment, text: &str, created_at: i64) -> Result<TextCommit<Comment>> {
+        let text = text.trim();
+        anyhow::ensure!(!text.is_empty(), "a comment needs text");
+        self.in_tx(|| {
+            anyhow::ensure!(!self.is_task_read_only(original.task)?, "comment is read-only");
+            let mut current = self.conn.query_row(
+                "SELECT text, created_at FROM task_comments WHERE id = ?1 AND task_id = ?2",
+                params![original.id.to_string(), original.task.to_string()],
+                |row| Ok(Comment { id: original.id, task: original.task, text: row.get(0)?, created_at: row.get(1)? }),
+            ).context("comment no longer exists")?;
+            let change_text = text != original.text.trim() && text != current.text;
+            let change_time = created_at != original.created_at && created_at != current.created_at;
+            if (change_text && original.text != current.text) || (change_time && original.created_at != current.created_at) {
+                return Ok(TextCommit::Conflict(current));
+            }
+            if !change_text && !change_time {
+                return Ok(TextCommit::Unchanged(current));
+            }
+            if change_text {
+                current.text = text.to_owned();
+            }
+            if change_time {
+                current.created_at = created_at;
+            }
+            // A time-only edit must preserve the exact stored text, including
+            // any whitespace supplied by a different client.
+            self.write_comment(current.id, &current.text, current.created_at)?;
+            Ok(TextCommit::Saved(current))
+        })
     }
 
     /// The original's "Skip the Recurrence": a repeating task moves on to its next date without

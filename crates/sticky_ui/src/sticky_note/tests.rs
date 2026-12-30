@@ -13,6 +13,46 @@ fn new_note(store: Rc<Store>, id: Id, window: &mut Window, cx: &mut Context<Stic
 }
 
 #[gpui::test]
+#[cfg(debug_assertions)]
+fn sticky_comment_blocks_close_and_can_be_recovered_after_task_deletion(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let id = store.add_task("Sticky").unwrap().id;
+    store.add_comment(id, "Earlier").unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (note, cx) = cx.add_window_view(|window, cx| new_note(store.clone(), id, window, cx));
+    cx.simulate_resize(size(px(520.), px(720.)));
+    cx.run_until_parked();
+    let time = cx.debug_bounds("task-comment-time").unwrap().center();
+    cx.simulate_click(time, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_input(" draft");
+    cx.update(|window, cx| note.update(cx, |note, cx| {
+        assert!(note.detail.read(cx).has_comment_drafts(cx));
+        note.close_and_forget(window, cx);
+        assert!(!note.prepare_exit(window, cx));
+    }));
+    assert_eq!(store.comments(id).unwrap()[0].text, "Earlier");
+    store.delete_task(id).unwrap();
+    cx.update(|window, cx| note.update(cx, |note, cx| {
+        note.refresh_task(window, cx);
+        assert!(!note.prepare_exit(window, cx));
+    }));
+    let t = i18n::Locale::En.strings();
+    cx.simulate_prompt_answer(t.copy_draft);
+    cx.run_until_parked();
+    cx.update(|window, cx| note.update(cx, |note, cx| {
+        assert!(cx.read_from_clipboard().unwrap().text().unwrap().contains("draft"));
+        assert!(!note.prepare_exit(window, cx));
+    }));
+    cx.simulate_prompt_answer(t.focus_discard);
+    cx.run_until_parked();
+    cx.update(|window, cx| note.update(cx, |note, cx| assert!(note.prepare_exit(window, cx))));
+}
+
+#[gpui::test]
 fn native_title_follows_renames_and_navigation_in_its_own_note(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     let first = store.add_task("First").unwrap().id;

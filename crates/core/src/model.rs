@@ -168,7 +168,7 @@ impl TaskPatch {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
     pub id: Id,
     /// `None` means the task is in the Inbox.

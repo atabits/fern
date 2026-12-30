@@ -1,4 +1,5 @@
 use chrono::{Duration, Local, TimeZone as _, Timelike as _};
+use fern_core::TextCommit;
 use gpui::{Focusable, MouseButton};
 use ui::prelude::*;
 use ui::{Placement, PopoverAttachment, popover};
@@ -13,7 +14,7 @@ use super::image_preview::{
     is_previewable_image,
 };
 use super::popup_actions::local_datetime_to_millis;
-use super::{CommentEditState, PendingDelete, TaskDetail, TaskUpdated, format_size};
+use super::{CommentEditState, CommentIssue, PendingDelete, TaskDetail, TaskUpdated, format_size};
 
 fn comment_delete_preview(text: &str) -> String {
     const MAX_CHARS: usize = 80;
@@ -38,6 +39,21 @@ impl TaskDetail {
         if self.is_read_only() {
             return;
         }
+        if let Some(edit) = &self.editing_comment && edit.changed(cx) {
+            window.focus(&edit.input.focus_handle(cx), cx);
+            return;
+        }
+        let editor = self.comment_editor(comment, open_picker, cx);
+        window.focus(&editor.input.focus_handle(cx), cx);
+        self.editing_comment = Some(editor);
+        self.sync_sticky_inputs(cx);
+        cx.notify();
+    }
+
+    pub(super) fn comment_editor(
+        &self, comment: &fern_core::Comment, open_picker: bool, cx: &mut Context<Self>,
+    ) -> CommentEditState {
+        let window = self.editor_window.window;
         let strings = i18n::t(cx);
         let dt = Local
             .timestamp_millis_opt(comment.created_at)
@@ -55,14 +71,14 @@ impl TaskDetail {
         let time_input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.time_placeholder, cx).without_cancel());
         let subscriptions = vec![
             cx.subscribe(&input, |_, _, _: &Changed, cx| cx.notify()),
-            cx.subscribe_in(&input, window, |this, _, _: &Submitted, window, cx| {
+            super::window::subscribe(window, cx.weak_entity(), &input, |this, _, _: &Submitted, window, cx| {
                 this.save_edit_comment(window, cx);
-            }),
-            cx.subscribe_in(&input, window, |this, _, _: &Cancelled, window, cx| {
+            }, cx),
+            super::window::subscribe(window, cx.weak_entity(), &input, |this, _, _: &Cancelled, window, cx| {
                 this.dismiss_comment_edit_escape(window, cx);
-            }),
+            }, cx),
             cx.subscribe(&time_input, |_, _, _: &Changed, cx| cx.notify()),
-            cx.subscribe_in(&time_input, window, |this, input, Submitted(text), window, cx| {
+            super::window::subscribe(window, cx.weak_entity(), &time_input, |this, input, Submitted(text), window, cx| {
                 if let Some(parsed) = due_picker::parse_time(text) {
                     if let Some(edit) = this.editing_comment.as_mut() {
                         edit.time = parsed;
@@ -71,11 +87,12 @@ impl TaskDetail {
                     input.update(cx, |input, cx| input.clear(window, cx));
                     cx.notify();
                 }
-            }),
+            }, cx),
         ];
-        self.editing_comment = Some(CommentEditState {
-            id: comment.id,
-            input: input.clone(),
+        CommentEditState {
+            original: comment.clone(),
+            issue: None,
+            input,
             date,
             time,
             month,
@@ -83,10 +100,7 @@ impl TaskDetail {
             picker_open: open_picker,
             time_open: false,
             _subscriptions: subscriptions,
-        });
-        self.sync_sticky_inputs(cx);
-        window.focus(&input.focus_handle(cx), cx);
-        cx.notify();
+        }
     }
 
     pub(super) fn dismiss_comment_edit_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -110,42 +124,63 @@ impl TaskDetail {
     }
 
     pub(super) fn save_edit_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_comment(false, window, cx);
+    }
+
+    pub(super) fn commit_comment(&mut self, keep_mine: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_read_only() {
-            self.editing_comment = None;
-            cx.notify();
             return;
         }
-        let Some(edit) = self.editing_comment.as_ref() else {
+        let Some(edit) = self.editing_comment.as_mut() else {
             return;
         };
-        let id = edit.id;
-        let text = edit.input.read(cx).text().trim().to_owned();
+        let text = edit.input.read(cx).text().trim();
         if text.is_empty() {
             return;
         }
         let mut time = edit.time;
-        let typed = edit.time_input.read(cx).text().trim().to_owned();
+        let typed = edit.time_input.read(cx).text().trim();
         if edit.time_open && !typed.is_empty() {
-            let Some(parsed) = due_picker::parse_time(&typed) else {
+            let Some(parsed) = due_picker::parse_time(typed) else {
                 return;
             };
             time = parsed;
         }
-        let Some(created_at) = local_datetime_to_millis(edit.date, time) else {
+        // Preserve the exact instant in a repeated local hour on a text-only edit.
+        let created_at = if Local.timestamp_millis_opt(edit.original.created_at).single()
+            .is_some_and(|dt| dt.date_naive() == edit.date && dt.time() == time)
+        {
+            edit.original.created_at
+        } else if let Some(value) = local_datetime_to_millis(edit.date, time) {
+            value
+        } else {
             return;
         };
-        match self.session.store.update_comment(id, &text, created_at) {
-            Ok(()) => {
+        // Keep Mine approves only the conflict the user saw. Preserve
+        // disjoint edits and check again for a newer version.
+        let expected = match &edit.issue {
+            Some(CommentIssue::Conflict(saved)) if keep_mine => saved,
+            _ => &edit.original,
+        };
+        let text = if text == edit.original.text.trim() { &expected.text } else { text };
+        let created_at = if created_at == edit.original.created_at { expected.created_at } else { created_at };
+        match self.session.store.update_comment_checked(expected, text, created_at) {
+            Ok(TextCommit::Saved(_) | TextCommit::Unchanged(_)) => {
                 self.editing_comment = None;
                 self.sync_comments();
                 cx.emit(TaskUpdated);
                 window.focus(&self.focus, cx);
-                cx.notify();
+            }
+            Ok(TextCommit::Conflict(saved)) => {
+                edit.issue = Some(CommentIssue::Conflict(saved));
+                self.sync_comments();
             }
             Err(err) => {
                 desktop_common::logging::log_error("task_detail", format!("failed to update comment: {err:#}"));
+                edit.issue = Some(CommentIssue::Failed);
             }
         }
+        cx.notify();
     }
 
     fn render_comment_editor(&self, strings: &'static Strings, cx: &mut Context<Self>) -> AnyElement {
@@ -157,7 +192,8 @@ impl TaskDetail {
         let text_non_empty = !edit.input.read(cx).text().trim().is_empty();
         let typed_time = edit.time_input.read(cx).text().trim().to_owned();
         let typed_invalid = edit.time_open && !typed_time.is_empty() && due_picker::parse_time(&typed_time).is_none();
-        let can_save = text_non_empty && !typed_invalid;
+        let missing = !self.session.comments.iter().any(|comment| comment.id == edit.original.id);
+        let can_save = text_non_empty && !typed_invalid && !missing && !self.is_read_only();
         let formatted_when = format!(
             "{} {}",
             calendar::format_date(edit.date, strings, cx),
@@ -360,7 +396,7 @@ impl TaskDetail {
         });
 
         v_flex()
-            .id(SharedString::from(format!("comment-edit-{}", edit.id)))
+            .id(SharedString::from(format!("comment-edit-{}", edit.original.id)))
             .debug_selector(|| "task-comment-editor".to_owned())
             .gap_2()
             .p_2()
@@ -369,6 +405,31 @@ impl TaskDetail {
             .border_color(accent)
             .bg(surface_bg)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(missing || edit.issue.is_some(), |el| {
+                let message = match &edit.issue {
+                    _ if missing => strings.window_item_unavailable.to_owned(),
+                    Some(CommentIssue::Conflict(saved)) => {
+                        let when = Local.timestamp_millis_opt(saved.created_at).single()
+                            .map(|t| format!("{} {}", calendar::format_date(t.date_naive(), strings, cx),
+                                calendar::format_time(t.time(), strings, cx))).unwrap_or_default();
+                        format!("{} · {when}\n{}", strings.conflict_saved, saved.text)
+                    }
+                    _ => strings.task_save_failed.to_owned(),
+                };
+                el.child(div().text_size(px(13.)).line_clamp(3).text_color(theme.status().error).child(message))
+                    .child(h_flex().flex_wrap().gap_1()
+                        .child(Button::new("copy-comment-draft", strings.copy_draft)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(edit) = &this.editing_comment {
+                                    let text = edit.input.read(cx).text().to_owned();
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                                }
+                            })))
+                        .when(can_save && matches!(edit.issue, Some(CommentIssue::Conflict(_))), |row| {
+                            row.child(Button::new("keep-comment", strings.keep_mine)
+                                .on_click(cx.listener(|this, _, window, cx| this.commit_comment(true, window, cx))))
+                        }))
+            })
             .child(
                 div()
                     .w_full()
@@ -465,7 +526,7 @@ impl TaskDetail {
         let theme = cx.theme().clone();
         let sticky = self.sticky_tokens();
         let read_only = self.is_read_only();
-        let editing_id = self.editing_comment.as_ref().map(|e| e.id);
+        let editing_id = self.editing_comment.as_ref().map(|e| e.original.id);
         v_flex()
             .pt_3()
             .gap_2()
@@ -474,6 +535,9 @@ impl TaskDetail {
                     .size(LabelSize::Small)
                     .color(sticky.map_or(Color::Muted, |t| Color::Custom(t.muted))),
             )
+            .when(editing_id.is_some_and(|id| !self.session.comments.iter().any(|c| c.id == id)), |el| {
+                el.child(self.render_comment_editor(strings, cx))
+            })
             .children(self.session.comments.iter().map(|comment| {
                 let id = comment.id;
                 if editing_id == Some(id) {
@@ -494,9 +558,7 @@ impl TaskDetail {
                 } else {
                     div()
                         .id(SharedString::from(format!("comment-time-{id}")))
-                        .when(cfg!(test), |el| {
-                            el.debug_selector(|| "task-comment-time".to_owned())
-                        })
+                        .debug_selector(|| "task-comment-time".to_owned())
                         .cursor_pointer()
                         .rounded(px(4.))
                         .hover(|s| s.bg(theme.colors().element_hover))

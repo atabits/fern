@@ -1,7 +1,7 @@
 //! "Undo" after completing or deleting a task: what to revert and how.
 
 use anyhow::Result;
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::NaiveDate;
 use fern_core::{Horizon, Id, List, Store, Task};
 
 /// A project's parent and neighboring active siblings, used to restore exact sibling order on Undo/Redo.
@@ -58,14 +58,7 @@ pub enum UndoAction {
     ReopenRepeat {
         id: Id,
         copy: Id,
-        due: Option<NaiveDate>,
-        end: Option<NaiveDate>,
-        start: Option<NaiveDate>,
-        horizon: Option<Horizon>,
-        deadline: Option<NaiveDate>,
-        repeat: Option<fern_core::Recurrence>,
-        in_progress: bool,
-        snoozed_until: Option<NaiveDateTime>,
+        completion: Box<fern_core::store::RepeatCompletion>,
     },
     /// A task's horizon assignment changed (e.g., rollover or drag-and-drop).
     RestoreHorizon {
@@ -109,23 +102,7 @@ impl UndoAction {
                 store.reopen_tasks(&ids)
             }
             Self::Restore(id) => store.restore_task(*id),
-            Self::ReopenRepeat { id, copy, due, end, start: _, horizon, deadline, repeat, in_progress, snoozed_until } => {
-                // Never delete the completed copy if the repeating parent was purged or deleted.
-                let Some(parent) = store.task(*id)? else {
-                    return Ok(());
-                };
-                if parent.is_deleted() {
-                    return Ok(());
-                }
-                store.undo_repeat_full(*id, *copy, *due, *end, *horizon, *deadline, repeat.as_ref())?;
-                if *in_progress {
-                    store.set_in_progress(*id, true)?;
-                }
-                if let Some(at) = *snoozed_until {
-                    store.snooze_task(*id, at)?;
-                }
-                Ok(())
-            }
+            Self::ReopenRepeat { completion, .. } => completion.undo(store),
             Self::RestoreHorizon { id, before, .. } => {
                 let Some(task) = store.task(*id)? else {
                     return Ok(());
@@ -188,7 +165,8 @@ impl UndoAction {
                 }
                 Ok(Some(complete(store, &task)?))
             }
-            Self::ReopenRepeat { id, copy, due, end, start, horizon, deadline, .. } => {
+            Self::ReopenRepeat { id, copy, completion } => {
+                let before = completion.before();
                 let Some(task) = store.task(*id)? else { return Ok(None) };
                 if task.is_deleted() || task.is_completed() {
                     return Ok(None);
@@ -196,11 +174,11 @@ impl UndoAction {
                 // Guard against double-advancing when the repeating task was never undone
                 // or has already moved past its pre-completion dates/horizon/deadline.
                 if store.task(*copy)?.is_some()
-                    || task.due_date != *due
-                    || task.end_date != *end
-                    || task.start_date != *start
-                    || task.horizon != *horizon
-                    || task.deadline != *deadline
+                    || task.due_date != before.due_date
+                    || task.end_date != before.end_date
+                    || task.start_date != before.start_date
+                    || task.horizon != before.horizon
+                    || task.deadline != before.deadline
                 {
                     return Ok(None);
                 }
@@ -299,20 +277,9 @@ impl UndoAction {
 
 /// Completes a task and returns how to undo it; `task` is its state before.
 pub fn complete(store: &Store, task: &Task) -> Result<UndoAction> {
-    let (copy, cascaded) = store.complete_with_cascaded(task.id, true)?;
-    Ok(match copy {
-        Some(copy) => UndoAction::ReopenRepeat {
-            id: task.id,
-            copy,
-            due: task.due_date,
-            end: task.end_date,
-            start: task.start_date,
-            horizon: task.horizon,
-            deadline: task.deadline,
-            repeat: task.repeat.clone(),
-            in_progress: task.in_progress_at.is_some(),
-            snoozed_until: task.snoozed_until,
-        },
+    let (completion, cascaded) = store.complete_for_undo(task.id)?;
+    Ok(match completion {
+        Some(completion) => UndoAction::ReopenRepeat { id: task.id, copy: completion.copy_id(), completion },
         None => UndoAction::Reopen { id: task.id, cascaded },
     })
 }
@@ -367,6 +334,24 @@ mod tests {
         assert!(!store.task(parent.id).unwrap().unwrap().is_completed());
         assert!(!store.task(open_child.id).unwrap().unwrap().is_completed());
         assert!(store.task(done_child.id).unwrap().unwrap().is_completed());
+    }
+
+    #[test]
+    fn stale_repeat_undo_preserves_peer_edits_without_logging_a_delete() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store.add_task("Review").unwrap().id;
+        let day = NaiveDate::from_ymd_opt(2026, 10, 18).unwrap();
+        store.set_due(id, Some(day), None).unwrap();
+        store.set_repeat(id, Some(fern_core::Recurrence::new(fern_core::Frequency::Daily, 1)), day).unwrap();
+        let undo = complete(&store, &store.task(id).unwrap().unwrap()).unwrap();
+        let UndoAction::ReopenRepeat { copy, .. } = undo else { panic!("missing repeat copy") };
+        store.set_notes(copy, "Peer edit").unwrap();
+        let cursor = store.changes_since(0).unwrap().1;
+        undo.apply(&store).unwrap();
+        assert_eq!(store.task(copy).unwrap().unwrap().notes, "Peer edit");
+        assert_eq!(store.task(id).unwrap().unwrap().due_date, day.succ_opt());
+        assert!(store.changes_since(cursor).unwrap().0.is_empty());
+        assert!(undo.redo(&store).unwrap().is_none());
     }
 
     #[test]
@@ -490,7 +475,7 @@ mod tests {
             )
             .unwrap();
         let undo = complete(&store, &task).unwrap();
-        assert!(matches!(undo, UndoAction::ReopenRepeat { horizon: Some(h), .. } if h == w48));
+        assert!(matches!(undo, UndoAction::ReopenRepeat { ref completion, .. } if completion.before().horizon == Some(w48)));
         assert_eq!(store.task(task.id).unwrap().unwrap().horizon, Some(w49));
 
         // Double redo before undo must be a no-op.

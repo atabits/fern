@@ -6,10 +6,10 @@ use dispatch2::DispatchQueue;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use gpui::Window;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2::{AnyThread as _, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDidBecomeActiveNotification,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDidBecomeActiveNotification, NSApplicationTerminateReply,
     NSControlStateValueOff, NSControlStateValueOn,
     NSImage, NSMenu, NSMenuItem, NSStatusBar,
     NSStatusItem, NSVariableStatusItemLength, NSWindow, NSWindowButton,
@@ -226,6 +226,46 @@ fn sync_status_title(state: &State, mtm: MainThreadMarker) {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static SENDER: RefCell<Option<UnboundedSender<TrayAction>>> = const { RefCell::new(None) };
+}
+
+/// GPUI registers its delegate class at process startup, but only observes
+/// applicationWillTerminate:, when cancellation is already too late. Add the
+/// optional decision method before AppKit installs and queries that delegate.
+pub(crate) fn install_quit_guard() -> anyhow::Result<()> {
+    type Decision = extern "C-unwind" fn(&AnyObject, Sel, &NSApplication) -> NSApplicationTerminateReply;
+    extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: &NSApplication) -> NSApplicationTerminateReply {
+        SENDER.with(|slot| {
+            if slot.try_borrow().is_ok_and(|sender| super::native_quit_allowed(sender.as_ref())) {
+                NSApplicationTerminateReply::TerminateNow
+            } else {
+                NSApplicationTerminateReply::TerminateCancel
+            }
+        })
+    }
+
+    let delegate = AnyClass::get(c"GPUIApplicationDelegate")
+        .ok_or_else(|| anyhow::anyhow!("GPUI application delegate is unavailable"))?;
+    // SAFETY: applicationShouldTerminate: returns NSUInteger (Q on 64-bit
+    // macOS) and receives self, _cmd and NSApplication. class_addMethod
+    // takes an erased IMP and never replaces an existing implementation.
+    let installed = unsafe {
+        objc2::ffi::class_addMethod(
+            std::ptr::from_ref(delegate).cast_mut(),
+            sel!(applicationShouldTerminate:),
+            std::mem::transmute::<Decision, Imp>(should_terminate),
+            c"Q@:@".as_ptr(),
+        )
+    };
+    anyhow::ensure!(installed.as_bool(), "could not register the native quit guard");
+    Ok(())
+}
+
+#[test]
+fn gpui_delegate_accepts_appkit_termination_requests() {
+    install_quit_guard().unwrap();
+    AnyClass::get(c"GPUIApplicationDelegate").unwrap()
+        .verify_sel::<(&NSApplication,), NSApplicationTerminateReply>(sel!(applicationShouldTerminate:))
+        .unwrap();
 }
 
 fn sync_minimize_button(state: &State) {

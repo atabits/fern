@@ -20,6 +20,7 @@ use crate::sidebar::Section;
 use crate::window_registry::WindowRegistry;
 
 const FILE: &str = "window-session.json";
+const RESTORING: &str = ".window-session-restoring";
 const VERSION: u32 = 1;
 // Bound startup work even if the file was truncated, edited or replaced.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -128,6 +129,22 @@ pub(crate) fn load(profile: &Path, first_start: bool, store: &Store) -> Vec<Save
     })
 }
 
+/// The profile lock serializes startups. Leave the marker in place through
+/// window creation and initial rendering, until the first successful save.
+/// A crash or an unwritable profile must fall back to a regular workspace.
+pub(crate) fn begin_restore(profile: &Path, skip: bool, store: &Store) -> Vec<SavedWindow> {
+    if skip || desktop_common::is_dev_state() || !profile.join(FILE).is_file() {
+        return Vec::new();
+    }
+    match File::create_new(profile.join(RESTORING)) {
+        Ok(_) => load(profile, false, store),
+        Err(err) => {
+            desktop_common::logging::log_warn("session", format!("skipping window restore: {err}"));
+            Vec::new()
+        }
+    }
+}
+
 fn write_atomic(path: &Path, manifest: &Manifest) -> Result<()> {
     let bytes = serde_json::to_vec(manifest)?;
     ensure!(bytes.len() <= MAX_BYTES, "oversized window session");
@@ -165,6 +182,12 @@ impl Writer {
         self.revision = revision;
         if self.saved.as_ref() != Some(&manifest) {
             write_atomic(path, &manifest)?;
+            if self.saved.is_none()
+                && let Err(err) = fs::remove_file(path.with_file_name(RESTORING))
+                && err.kind() != io::ErrorKind::NotFound
+            {
+                desktop_common::logging::log_warn("session", format!("could not clear restore marker: {err}"));
+            }
             self.saved = Some(manifest);
         }
         Ok(())
@@ -299,6 +322,31 @@ mod tests {
             use std::os::unix::fs::PermissionsExt as _;
             assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn interrupted_restore_is_skipped_until_a_healthy_snapshot_and_safe_mode_leaves_it_alone() {
+        let store = Store::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let path = profile.join(FILE);
+        let marker = profile.join(RESTORING);
+        let session = |target| Manifest { version: VERSION, windows: vec![focused(target, false)] };
+        let old = session(FocusedTarget::Calendar);
+        write_atomic(&path, &old).unwrap();
+        assert!(begin_restore(profile, true, &store).is_empty());
+        assert!(!marker.exists());
+        assert_eq!(begin_restore(profile, false, &store), old.windows);
+        assert!(marker.exists());
+        // Simulate a crash before the first window has rendered.
+        assert!(begin_restore(profile, false, &store).is_empty());
+        let mut writer = Writer::default();
+        assert!(writer.commit(&path.join("missing"), 1, session(FocusedTarget::Today)).is_err());
+        assert!(begin_restore(profile, false, &store).is_empty());
+        assert_eq!(Manifest::read(&path, &store).unwrap(), old.windows);
+        writer.commit(&path, 2, session(FocusedTarget::Today)).unwrap();
+        assert!(!marker.exists());
+        assert_eq!(begin_restore(profile, false, &store), session(FocusedTarget::Today).windows);
     }
 
     #[test]

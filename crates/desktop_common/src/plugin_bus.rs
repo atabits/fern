@@ -23,6 +23,7 @@ pub enum ToastLevel {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PluginToast {
     pub id: u64,
+    pub origin: Option<WindowId>,
     pub plugin_id: String,
     pub message: String,
     pub level: ToastLevel,
@@ -45,6 +46,12 @@ pub struct PluginModalSpec {
     pub view_id: String,
     pub title: String,
     pub kind: PluginModalKind,
+}
+
+pub struct PluginModal {
+    pub id: u64,
+    pub origin: Option<WindowId>,
+    pub spec: PluginModalSpec,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,8 +138,8 @@ pub struct PluginBus {
     pub revision: u64,
     next_toast_id: u64,
     pub toasts: Vec<PluginToast>,
-    pub active_modal: Option<PluginModalSpec>,
-    pub modal_origin: Option<WindowId>,
+    next_modal_id: u64,
+    pub modals: Vec<PluginModal>,
     pub commands: Vec<PluginCommandSpec>,
     pub sidebar_views: Vec<PluginSidebarViewSpec>,
     pending_nav: VecDeque<PluginNavigation>,
@@ -162,10 +169,22 @@ impl PluginBus {
         level: ToastLevel,
         created_at_ms: i64,
     ) -> u64 {
+        self.push_toast_for(None, plugin_id, message, level, created_at_ms)
+    }
+
+    pub fn push_toast_for(
+        &mut self,
+        origin: Option<WindowId>,
+        plugin_id: impl Into<String>,
+        message: impl Into<String>,
+        level: ToastLevel,
+        created_at_ms: i64,
+    ) -> u64 {
         self.next_toast_id += 1;
         let id = self.next_toast_id;
         self.toasts.push(PluginToast {
             id,
+            origin,
             plugin_id: plugin_id.into(),
             message: message.into(),
             level,
@@ -182,18 +201,21 @@ impl PluginBus {
         self.open_modal_for(None, modal);
     }
 
-    pub fn open_modal_for(&mut self, origin: Option<WindowId>, modal: PluginModalSpec) {
-        self.modal_origin = origin;
-        self.active_modal = Some(modal);
+    pub fn modal_for(&self, window: Option<WindowId>) -> Option<&PluginModal> {
+        self.modals.iter().find(|m| m.origin == window)
+            .or_else(|| self.modals.iter().find(|m| m.origin.is_none()))
     }
 
-    pub fn close_modal(&mut self) {
-        self.take_modal();
+    pub fn open_modal_for(&mut self, origin: Option<WindowId>, spec: PluginModalSpec) -> Option<PluginModalSpec> {
+        let previous = self.modal_for(origin).map(|m| m.id).and_then(|id| self.take_modal(id));
+        self.next_modal_id += 1;
+        self.modals.push(PluginModal { id: self.next_modal_id, origin, spec });
+        previous
     }
 
-    pub fn take_modal(&mut self) -> Option<PluginModalSpec> {
-        self.modal_origin = None;
-        self.active_modal.take()
+    pub fn take_modal(&mut self, id: u64) -> Option<PluginModalSpec> {
+        let index = self.modals.iter().position(|m| m.id == id)?;
+        Some(self.modals.swap_remove(index).spec)
     }
 
     pub fn has_navigation(&self) -> bool {

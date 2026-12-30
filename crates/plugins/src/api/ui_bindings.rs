@@ -420,6 +420,7 @@ pub(super) fn install_ui<'js>(
                 move |ctx: Ctx<'js>, message: String, level: Opt<Option<String>>| -> rquickjs::Result<()> {
                     let level_owned = level.0.flatten();
                     st.push_ui_effect(PluginUiEffect::Toast {
+                        origin: st.window_origin(),
                         plugin_id: st.plugin_id.clone(),
                         message,
                         level: ToastLevel::parse(level_owned.as_deref()),
@@ -595,7 +596,9 @@ pub(super) fn install_ui<'js>(
                 if !st.owns_modal() {
                     return Ok(());
                 }
-                st.modal_origin.set(None);
+                // A headless close must dismiss the view whose handlers
+                // are about to be unmounted, even after focus has moved.
+                let origin = st.modal_origin.take().or_else(|| st.window_origin());
                 if let Some((_, prev_view)) = st.modal_view.borrow_mut().take()
                     && let Some(unmount_pers) = prev_view.unmount
                     && let Ok(unmount_fn) = unmount_pers.restore(&ctx)
@@ -604,7 +607,7 @@ pub(super) fn install_ui<'js>(
                 }
                 st.clear_scope_handlers("__modal__");
                 st.push_ui_effect(PluginUiEffect::CloseModal {
-                    origin: st.window_origin(),
+                    origin,
                     plugin_id: st.plugin_id.clone(),
                 })
                 .map_err(|e| throw_scrubbed(&ctx, &st, e))

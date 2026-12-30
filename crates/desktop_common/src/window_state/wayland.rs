@@ -87,11 +87,17 @@ pub(super) fn query() -> Option<LogicalSizes> {
     let sizes = state
         .logical
         .into_iter()
-        .filter_map(|output| {
-            // Same stable UUID as gpui_linux's WaylandDisplay::uuid.
-            let id = fern_core::Id::new_v5(&fern_core::Id::NAMESPACE_DNS, output.name?.as_bytes());
-            Some((id.to_string(), output.size?))
-        })
+        .filter_map(|output| Some((display_id(&output.name?), output.size?)))
         .collect::<LogicalSizes>();
     (!sizes.is_empty()).then_some(sizes)
+}
+
+// Same stable UUID as gpui_linux's WaylandDisplay::uuid.
+fn display_id(name: &str) -> String {
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_DNS, name.as_bytes()).to_string()
+}
+
+#[test]
+fn connector_id_matches_gpui_wayland_display() {
+    assert_eq!(display_id("DP-1"), "09e7b298-aad0-546d-a4de-adcb9106fd7d");
 }

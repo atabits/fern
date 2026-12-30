@@ -905,18 +905,20 @@ impl TaskDetail {
                                         })),
                                 )
                                 .child(
-                                    IconButton::new("comments", IconName::MessageSquareText)
-                                        .toggle_state(self.comment_open)
-                                        .when(!self.comment_open, |b| b.tip(strings.comment_tip, TipSide::Above))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.comment_open = !this.comment_open;
-                                            if this.comment_open {
-                                                window.focus(&this.comment_input.focus_handle(cx), cx);
-                                            } else {
-                                                this.comment_emoji = false;
-                                            }
-                                            cx.notify();
-                                        })),
+                                    div().debug_selector(|| "task-detail-comments".to_owned()).child(
+                                        IconButton::new("comments", IconName::MessageSquareText)
+                                            .toggle_state(self.comment_open)
+                                            .when(!self.comment_open, |b| b.tip(strings.comment_tip, TipSide::Above))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.comment_open = !this.comment_open;
+                                                if this.comment_open {
+                                                    window.focus(&this.comment_input.focus_handle(cx), cx);
+                                                } else {
+                                                    this.comment_emoji = false;
+                                                }
+                                                cx.notify();
+                                            })),
+                                    ),
                                 ),
                         )
                     })

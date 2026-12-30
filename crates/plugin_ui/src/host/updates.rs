@@ -281,7 +281,7 @@ pub(super) fn sync_bus_contributions(plugins: &[PluginInfo], cx: &mut App) {
 /// and cleans up `"__modal__"` scope handlers for displaced `View` modals.
 pub(crate) fn resolve_displaced_modal(
     prev: PluginModalSpec,
-    replaced_by: Option<(&str, &str, bool)>,
+    unmount_view: bool,
     cx: &mut App,
 ) {
     match prev.kind {
@@ -293,82 +293,78 @@ pub(crate) fn resolve_displaced_modal(
         }
         PluginModalKind::View { .. } => {
             PluginHost::clear_view_error(&prev.plugin_id, &prev.view_id, cx);
-            let same_view_replacement = replaced_by.is_some_and(|(pid, vid, is_view)| {
-                is_view && pid == prev.plugin_id && vid == prev.view_id
-            });
-            if !same_view_replacement {
+            if unmount_view {
                 PluginHost::unmount_view_async(prev.plugin_id, prev.view_id, cx);
             }
         }
     }
 }
 
-pub(super) fn dismiss_active_modal_on_shutdown(cx: &mut App) {
-    let has_modal = PluginBus::global(cx).is_some_and(|bus| bus.active_modal.is_some());
-    if !has_modal {
-        return;
-    }
-    let prev = PluginBus::update(cx, PluginBus::take_modal);
-    PluginHost::bump_modal_generation(cx);
-    if let Some(modal) = prev {
-        match modal.kind {
-            PluginModalKind::Confirm { request_id, .. } => {
-                PluginHost::resolve_prompt_async(request_id, PromptReplyValue::Confirm(false), cx);
-            }
-            PluginModalKind::Prompt { request_id, .. } => {
-                PluginHost::resolve_prompt_async(request_id, PromptReplyValue::Prompt(None), cx);
-            }
-            PluginModalKind::View { .. } => {
-                PluginHost::clear_view_error(&modal.plugin_id, &modal.view_id, cx);
-            }
+pub(super) fn dismiss_modals_on_shutdown(cx: &mut App) {
+    if PluginBus::global(cx).is_some_and(|bus| !bus.modals.is_empty()) {
+        let modals = PluginBus::update(cx, |bus| std::mem::take(&mut bus.modals));
+        for modal in modals {
+            resolve_displaced_modal(modal.spec, false, cx);
         }
     }
 }
 
 pub(super) fn push_toast_capped(
+    origin: Option<gpui::WindowId>,
     plugin_id: String,
     message: String,
     level: BusToastLevel,
     created_at_ms: i64,
     cx: &mut App,
-) -> u64 {
+) {
+    if origin.is_some_and(|id| !cx.windows().iter().any(|w| w.window_id() == id)) {
+        return;
+    }
     let toast_id = PluginBus::update(cx, |bus| {
-        while bus.toasts.len() >= MAX_PENDING_TOASTS {
-            bus.toasts.remove(0);
+        if bus.toasts.iter().filter(|t| t.origin == origin).count() >= MAX_PENDING_TOASTS
+            && let Some(oldest) = bus.toasts.iter().position(|t| t.origin == origin)
+        {
+            bus.toasts.remove(oldest);
         }
-        bus.push_toast(plugin_id, message, level, created_at_ms)
+        bus.push_toast_for(origin, plugin_id, message, level, created_at_ms)
     });
     schedule_toast_expiry(toast_id, cx);
-    toast_id
 }
 
 fn present_modal(origin: Option<u64>, modal: PluginModalSpec, cx: &mut App) {
-    let origin = origin.map(gpui::WindowId::from);
+    // Even a prompt from a headless hook must keep the editor in the first
+    // window where it appears, otherwise a focus change resets its input.
+    let origin = match (origin, &modal.kind) {
+        (None, PluginModalKind::Prompt { .. }) => crate::modal::fallback_overlay_window(cx).map(|w| w.window_id()),
+        _ => origin.map(gpui::WindowId::from),
+    };
     if let Some(id) = origin
         && !cx.windows().iter().any(|window| window.window_id() == id)
     {
         // The window can close between the worker emitting a prompt and
         // the foreground draining it. Never leave a JS promise suspended.
-        resolve_displaced_modal(modal, None, cx);
+        resolve_displaced_modal(modal, true, cx);
         return;
     }
-    let is_view = matches!(modal.kind, PluginModalKind::View { .. });
-    let plugin_id = modal.plugin_id.clone();
-    let view_id = modal.view_id.clone();
     let previous = PluginBus::update(cx, |bus| {
-        let previous = bus.take_modal();
-        bus.open_modal_for(origin, modal);
-        previous
+        if matches!(modal.kind, PluginModalKind::View { .. }) {
+            // QuickJS has one "__modal__" handler scope per plugin. A new
+            // render replaces that view without unmounting its new handlers.
+            bus.modals.retain(|m| !(m.spec.plugin_id == modal.plugin_id
+                && m.spec.view_id == modal.view_id
+                && matches!(m.spec.kind, PluginModalKind::View { .. })));
+        }
+        bus.open_modal_for(origin, modal)
     });
-    PluginHost::bump_modal_generation(cx);
     if let Some(previous) = previous {
-        resolve_displaced_modal(previous, Some((&plugin_id, &view_id, is_view)), cx);
+        resolve_displaced_modal(previous, true, cx);
     }
 }
 
 pub(crate) fn apply_ui_effect(effect: PluginUiEffect, cx: &mut App) {
     match effect {
         PluginUiEffect::Toast {
+            origin,
             plugin_id,
             message,
             level,
@@ -380,7 +376,7 @@ pub(crate) fn apply_ui_effect(effect: PluginUiEffect, cx: &mut App) {
                 PluginToastLevel::Warning => BusToastLevel::Warning,
                 PluginToastLevel::Error => BusToastLevel::Error,
             };
-            push_toast_capped(plugin_id, message, bus_level, created_at_ms, cx);
+            push_toast_capped(origin.map(gpui::WindowId::from), plugin_id, message, bus_level, created_at_ms, cx);
         }
         PluginUiEffect::Confirm { origin, request_id, plugin_id, title, body } => {
             present_modal(origin, PluginModalSpec {
@@ -410,34 +406,15 @@ pub(crate) fn apply_ui_effect(effect: PluginUiEffect, cx: &mut App) {
             }
         }
         PluginUiEffect::CloseModal { origin, plugin_id } => {
-            let matches_modal = PluginBus::global(cx)
-                .filter(|bus| bus.modal_origin.is_none() || origin.is_none() || bus.modal_origin == origin.map(gpui::WindowId::from))
-                .and_then(|bus| bus.active_modal.as_ref())
-                .is_some_and(|modal| modal.plugin_id == plugin_id);
-            if matches_modal {
-                let prev = PluginBus::update(cx, PluginBus::take_modal);
-                PluginHost::bump_modal_generation(cx);
-                if let Some(old) = prev {
-                    match old.kind {
-                        PluginModalKind::Confirm { request_id, .. } => {
-                            PluginHost::resolve_prompt_async(
-                                request_id,
-                                PromptReplyValue::Confirm(false),
-                                cx,
-                            );
-                        }
-                        PluginModalKind::Prompt { request_id, .. } => {
-                            PluginHost::resolve_prompt_async(
-                                request_id,
-                                PromptReplyValue::Prompt(None),
-                                cx,
-                            );
-                        }
-                        PluginModalKind::View { .. } => {
-                            PluginHost::clear_view_error(&old.plugin_id, &old.view_id, cx);
-                        }
-                    }
-                }
+            let id = PluginBus::global(cx)
+                .and_then(|bus| bus.modal_for(origin.map(gpui::WindowId::from)))
+                .filter(|m| m.spec.plugin_id == plugin_id)
+                .map(|m| m.id);
+            if let Some(id) = id
+                && let Some(old) = PluginBus::update(cx, |bus| bus.take_modal(id))
+            {
+                // closeModal already unmounted the JS handlers.
+                resolve_displaced_modal(old, false, cx);
             }
         }
         PluginUiEffect::OpenTask { origin, task_id } => {

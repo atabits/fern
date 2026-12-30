@@ -47,8 +47,7 @@ use crate::window_router::WindowRouter;
 
 /// Handles Escape for an active plugin modal: closes any open `Select` popover inside a `View`
 /// modal first, otherwise dismisses the modal via `plugin_ui::dismiss_active_plugin_modal`
-/// (resolving pending `Confirm`/`Prompt` promises, unmounting `"__modal__"` handlers, and
-/// bumping `modal_generation`).
+/// (resolving pending `Confirm`/`Prompt` promises and unmounting `"__modal__"` handlers).
 pub(crate) fn dismiss_plugin_modal(cx: &mut App) -> bool {
     plugin_ui::handle_plugin_modal_escape(cx)
 }

@@ -835,7 +835,7 @@ fn open_plugin_view_validates_target_and_escape_dismisses_plugin_modal_first(
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     cx.update(|_, cx| {
-        assert!(cx.global::<PluginBus>().active_modal.is_none());
+        assert!(cx.global::<PluginBus>().modals.is_empty());
         assert!(app.read(cx).notices_open, "notices must remain open after Escape closes modal");
     });
 }
@@ -1714,6 +1714,31 @@ fn workspace_search_and_context_menus_open_independent_destinations(cx: &mut gpu
 }
 
 #[gpui::test]
+fn native_quit_waits_for_drafts_before_permitting_termination(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    let doc = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    let mut surface = windows::visual(doc, cx);
+    let (sender, receiver) = futures::channel::mpsc::unbounded();
+    cx.update(|cx| crate::tray::connect(receiver, store.clone(), cx));
+    surface.simulate_keystrokes("secondary-n");
+    surface.simulate_input("Still editing");
+    assert!(!crate::tray::native_quit_allowed(Some(&sender)));
+    surface.run_until_parked();
+    assert!(surface.debug_bounds("draft-exit-body").is_some());
+    surface.simulate_keystrokes("escape");
+    doc.update(cx, |view, _, cx| {
+        assert_eq!(view.todo.read(cx).unavailable_task_text(cx), "Still editing");
+        assert!(!cx.has_global::<crate::shutdown::AppShutdown>());
+    }).unwrap();
+    assert!(!crate::tray::native_quit_allowed(Some(&sender)));
+    surface.run_until_parked();
+    windows::click(&mut surface, "draft-leave");
+    assert!(cx.read(|cx| cx.has_global::<crate::shutdown::AppShutdown>()));
+    assert!(crate::tray::native_quit_allowed(None));
+    assert!(store.tasks().unwrap().is_empty());
+}
+
+#[gpui::test]
 fn workspace_quit_rechecks_each_approval_and_cancel_preserves_every_draft(cx: &mut gpui::TestAppContext) {
     let store = workspace_setup(cx);
     let a = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
@@ -1895,6 +1920,41 @@ fn workspace_quit_waits_for_both_drafts_before_stopping_services(cx: &mut gpui::
         assert!(runtime.focus.read(cx).running_clock().is_none());
     });
     assert!(store.tasks().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn quick_add_survives_blur_and_stops_quit_and_restart_until_submitted(cx: &mut gpui::TestAppContext) {
+    let store = workspace_setup(cx);
+    let workspace = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    for (text, count) in [("One", 1), ("Two\nThree", 3)] {
+        cx.update(crate::quick_add_window::open);
+        let launcher = cx.read(|cx| WindowRegistry::quick_add(cx).unwrap());
+        let mut capture = gpui::VisualTestContext::from_window(launcher.into(), cx);
+        if text.contains('\n') {
+            cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.into())));
+            capture.simulate_keystrokes("secondary-v");
+        } else {
+            capture.simulate_input(text);
+        }
+        workspace.update(cx, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(WindowRegistry::quick_add), Some(launcher));
+        assert!(!cx.update(crate::shutdown::ExitCoordinator::quit));
+        assert_eq!(cx.read(|cx| cx.active_window()), Some(launcher.into()));
+        workspace.update(cx, |_, window, _| window.activate_window()).unwrap();
+        cx.update(crate::shutdown::ExitCoordinator::restart);
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| cx.active_window()), Some(launcher.into()));
+        assert!(!cx.read(|cx| cx.has_global::<crate::shutdown::AppShutdown>()));
+        capture.simulate_keystrokes("enter");
+        capture.run_until_parked();
+        assert_eq!(store.tasks().unwrap().len(), count);
+        assert!(cx.read(WindowRegistry::quick_add).is_none());
+    }
+    cx.update(crate::quick_add_window::open);
+    workspace.update(cx, |_, window, _| window.activate_window()).unwrap();
+    cx.run_until_parked();
+    assert!(cx.read(WindowRegistry::quick_add).is_none());
 }
 
 #[gpui::test]

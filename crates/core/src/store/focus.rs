@@ -1,11 +1,11 @@
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use rusqlite::{OptionalExtension as _, params};
 use uuid::Uuid;
 
 use crate::focus::FocusSession;
 use crate::model::Id;
 
-use super::{Store, now_ms, parse_uuid};
+use super::{Store, TextCommit, now_ms, parse_uuid};
 
 fn focus_session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FocusSession> {
     Ok(FocusSession {
@@ -76,8 +76,24 @@ impl Store {
 
     /// The note of a focus record ("What do you have in mind?").
     pub fn set_focus_note(&self, id: Id, note: &str) -> Result<()> {
-        self.conn.execute("UPDATE focus_sessions SET note = ?2 WHERE id = ?1", params![id.to_string(), note.trim()])?;
+        let changed = self.conn.execute("UPDATE focus_sessions SET note = ?2 WHERE id = ?1", params![id.to_string(), note.trim()])?;
+        anyhow::ensure!(changed > 0, "focus record no longer exists");
         Ok(())
+    }
+
+    pub fn set_focus_note_checked(&self, id: Id, expected: &str, note: &str) -> Result<TextCommit<String>> {
+        self.in_tx(|| {
+            let current = self.focus_session(id)?.context("focus record no longer exists")?.note;
+            let note = note.trim();
+            if note == current {
+                return Ok(TextCommit::Unchanged(current));
+            }
+            if expected != current {
+                return Ok(TextCommit::Conflict(current));
+            }
+            self.set_focus_note(id, note)?;
+            Ok(TextCommit::Saved(note.to_owned()))
+        })
     }
 
     pub fn delete_focus_session(&self, id: Id) -> Result<()> {

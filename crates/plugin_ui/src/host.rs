@@ -43,7 +43,7 @@ use themes::ThemeSourceSignature;
 use updates::apply_host_update;
 #[cfg(not(test))]
 use updates::spawn_update_consumer;
-use updates::{dismiss_active_modal_on_shutdown, sync_bus_contributions};
+use updates::{dismiss_modals_on_shutdown, sync_bus_contributions};
 
 const HOT_RELOAD_POLL_INTERVAL: Duration = Duration::from_millis(1200);
 
@@ -269,7 +269,6 @@ pub struct PluginHost {
     requested_settings_open: Option<String>,
     external_data_seq: AtomicU64,
     notified_outbox_seq: AtomicU64,
-    modal_generation: AtomicU64,
     hooks_active: Arc<AtomicBool>,
     _marker: Entity<HostDataMarker>,
     marker_id: EntityId,
@@ -423,7 +422,6 @@ impl PluginHost {
             requested_settings_open: None,
             external_data_seq: AtomicU64::new(0),
             notified_outbox_seq: AtomicU64::new(0),
-            modal_generation: AtomicU64::new(0),
             hooks_active,
             _marker: marker,
             marker_id,
@@ -440,7 +438,7 @@ impl PluginHost {
         let mut prev_theme_ids = HashSet::new();
         let mut prev_theme_errors = Vec::new();
         if cx.try_global::<Self>().is_some() {
-            dismiss_active_modal_on_shutdown(cx);
+            dismiss_modals_on_shutdown(cx);
             let mut old = cx.remove_global::<Self>();
             prev_theme_ids = std::mem::take(&mut old.loaded_plugin_theme_ids);
             prev_theme_errors = std::mem::take(&mut old.plugin_theme_errors);
@@ -606,7 +604,7 @@ impl PluginHost {
 
     /// Shuts down the active [`PluginManager`] and stops async host update tasks.
     pub fn shutdown(cx: &mut App) {
-        dismiss_active_modal_on_shutdown(cx);
+        dismiss_modals_on_shutdown(cx);
         PluginHooksGlobal::clear_global(cx);
         desktop_common::plugin_bus::set_plugin_search_dispatcher(None, cx);
         if cx.has_global::<Self>() {
@@ -696,16 +694,6 @@ impl PluginHost {
             .mounting_views
             .get(plugin_id)
             .is_some_and(|views| views.contains(view_id))
-    }
-
-    pub(crate) fn modal_generation(&self) -> u64 {
-        self.modal_generation.load(Ordering::Acquire)
-    }
-
-    pub(crate) fn bump_modal_generation(cx: &App) {
-        if let Some(host) = cx.try_global::<Self>() {
-            host.modal_generation.fetch_add(1, Ordering::AcqRel);
-        }
     }
 
     pub(crate) fn apply_local_settings(

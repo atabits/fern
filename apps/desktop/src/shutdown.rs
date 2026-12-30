@@ -85,13 +85,24 @@ impl ExitCoordinator {
     }
 
     fn ready(intent: ExitIntent, cx: &mut App) -> bool {
+        if let Some(launcher) = WindowRegistry::quick_add(cx)
+            && !matches!(launcher.update(cx, |qa, window, cx| qa.prepare_exit(window, cx)), Ok(true))
+        {
+            Self::cancel(cx);
+            return false;
+        }
         if !cx.try_global::<Self>().is_some_and(|state| state.intent == Some(intent)) {
             cx.set_global(Self { intent: Some(intent), ..Self::default() });
         }
         // Include sticky notes and inactive editors. A conflict or a failed
         // write always leaves its owning window open with the draft intact.
         for owner in cx.windows() {
-            if !task_ui::task_detail::flush_window_text_edits(owner, cx) {
+            let ready = if let Some(note) = owner.downcast::<crate::sticky_note::StickyNote>() {
+                matches!(note.update(cx, |note, window, cx| note.prepare_exit(window, cx)), Ok(true))
+            } else {
+                task_ui::task_detail::flush_window_text_edits(owner, cx)
+            };
+            if !ready {
                 Self::cancel(cx);
                 let _ = owner.update(cx, |_, window, _| {
                     crate::tray::restore_window(window);

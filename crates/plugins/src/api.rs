@@ -93,6 +93,7 @@ impl ToastLevel {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PluginUiEffect {
     Toast {
+        origin: Option<u64>,
         plugin_id: String,
         message: String,
         level: ToastLevel,

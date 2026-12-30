@@ -1,6 +1,6 @@
 //! The original's system-wide Quick Add: a floating launcher over every window that adds a task
 //! without bringing the app forward, with live date recognition, quick date chips, priority,
-//! and list selection. Enter adds the task, Escape or a click elsewhere closes it.
+//! and list selection. Enter adds the task, Escape dismisses it. A blur closes an empty launcher.
 
 use chrono::{Duration, Local, NaiveDate, NaiveTime};
 use fern_core::{Id, List, Preferences, Priority};
@@ -130,14 +130,19 @@ impl QuickAddWindow {
             cx.notify();
         })
         .detach();
-        cx.subscribe_in(&input, window, |_, _, _: &Cancelled, window, cx| close(window, cx)).detach();
-        // A click in another window puts it away, as the original's does.
-        cx.observe_window_activation(window, |_, window, cx| {
-            if !window.is_window_active() {
+        cx.subscribe_in(&input, window, |this, _, _: &Cancelled, window, cx| this.dismiss(window, cx)).detach();
+        // A blur is only a dismissal while the launcher is empty. Keep
+        // failed batch lines and in-flight submissions in their own window.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() && !this.has_draft(cx) {
                 close(window, cx);
             }
         })
         .detach();
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            weak.upgrade().is_none_or(|qa| !qa.read(cx).submitting)
+        });
         window.focus(&input.focus_handle(cx), cx);
         Self {
             focus,
@@ -163,6 +168,25 @@ impl QuickAddWindow {
 
     fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.input.focus_handle(cx), cx);
+    }
+
+    fn has_draft(&self, cx: &App) -> bool {
+        self.submitting || !self.batch_lines.is_empty() || !self.input.read(cx).text().trim().is_empty()
+    }
+
+    pub(crate) fn dismiss(&self, window: &mut Window, cx: &mut App) {
+        if !self.submitting {
+            window.defer(cx, close);
+        }
+    }
+
+    pub(crate) fn prepare_exit(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.has_draft(cx) {
+            return true;
+        }
+        window.activate_window();
+        self.focus_input(window, cx);
+        false
     }
 
     fn update_parsed_due(&mut self, cx: &mut Context<Self>) {
@@ -401,12 +425,8 @@ impl Render for QuickAddWindow {
             .size_full()
             .opacity(0.5 + 0.5 * entrance)
             .track_focus(&self.focus)
-            .on_action(|_: &CloseWindow, window, cx| {
-                window.defer(cx, close);
-            })
-            .on_action(|_: &DismissTransient, window, cx| {
-                window.defer(cx, close);
-            })
+            .on_action(cx.listener(|this, _: &CloseWindow, window, cx| this.dismiss(window, cx)))
+            .on_action(cx.listener(|this, _: &DismissTransient, window, cx| this.dismiss(window, cx)))
             .p_4()
             .pt_2()
             .gap_1()
@@ -714,6 +734,9 @@ mod tests {
         cx.update(|window, cx| qa.update(cx, |qa, cx| {
             qa.batch_lines = vec!["Keep".into(), "Retry".into()];
             qa.submit(window, cx);
+            assert!(qa.submitting);
+            assert!(!qa.prepare_exit(window, cx));
+            qa.dismiss(window, cx);
             qa.submit(window, cx);
         }));
         cx.run_until_parked();

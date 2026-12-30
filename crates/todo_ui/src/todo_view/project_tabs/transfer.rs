@@ -301,6 +301,82 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tab_transfer_keeps_removed_column_and_live_column_drafts(cx: &mut TestAppContext) {
+        let (store, project) = setup(cx);
+        let removed = store.add_list_section(Some(project), "Removed").unwrap().id;
+        let live = store.add_list_section(Some(project), "Live").unwrap().id;
+        let source = cx.add_window(|win, cx| TodoView::for_workspace(store.clone(), win, false, cx));
+        let peer = cx.add_window(|win, cx| TodoView::for_workspace(store.clone(), win, false, cx));
+        let route = View::List(project);
+        let transfer = source.update(cx, |v, win, cx| {
+            v.select_view(route.clone(), win, cx);
+            v.set_layout(true, false, cx);
+            for (section, text) in [(removed, "Parked"), (live, "Current")] {
+                let target = DropTarget::Section { list: Some(project), section: Some(section) };
+                v.start_column_add(format!("sec:{section}"), target, win, cx);
+                let input = &v.kanban.column_add.as_ref().unwrap().2;
+                input.update(cx, |input, cx| input.set_text(text, cx));
+                if section == removed {
+                    store.delete_list_section(section).unwrap();
+                    v.reload(cx);
+                    assert!(v.kanban.column_add.is_none());
+                    assert_eq!(v.unavailable_task_text(cx), "Parked");
+                }
+            }
+            v.prepare_tab_move(&route, cx).unwrap()
+        }).unwrap();
+        peer.update(cx, |v, win, cx| {
+            assert!(v.stage_tab_move(&transfer, true, win, cx));
+            assert!(source.update(cx, |v, win, cx| v.detach_tab(&transfer, win, cx)).unwrap());
+            v.receive_tab(transfer, win, cx);
+            let (key, _, input) = v.kanban.column_add.as_ref().unwrap();
+            assert_eq!(key, &format!("sec:{live}"));
+            assert_eq!(input.read(cx).text(), "Current");
+            let snapshot = v.draft_snapshot(cx);
+            input.update(cx, |input, cx| input.set_text("", cx));
+            assert!(snapshot != v.draft_snapshot(cx));
+            assert!(v.begin_draft_exit(cx));
+            assert!(!v.resume_task_draft(win, cx));
+            assert_eq!(v.unavailable_task_text(cx), "Parked");
+            assert!(store.tasks().unwrap().is_empty());
+        }).unwrap();
+        source.update(cx, |v, _, cx| assert!(!v.begin_draft_exit(cx))).unwrap();
+    }
+
+    #[gpui::test]
+    fn parked_column_events_cannot_submit_or_dismiss_the_current_draft(cx: &mut TestAppContext) {
+        let (store, project) = setup(cx);
+        let [a, b] = ["A", "B"].map(|name| store.add_list_section(Some(project), name).unwrap().id);
+        let view = cx.add_window(|win, cx| TodoView::for_workspace(store.clone(), win, false, cx));
+        let first = view.update(cx, |v, win, cx| {
+            v.select_view(View::List(project), win, cx);
+            v.set_layout(true, false, cx);
+            let [first, _] = [a, b].map(|section| {
+                let target = DropTarget::Section { list: Some(project), section: Some(section) };
+                v.start_column_add(format!("sec:{section}"), target, win, cx);
+                let input = v.kanban.column_add.as_ref().unwrap().2.clone();
+                input.update(cx, |input, cx| input.set_text("Draft", cx));
+                input
+            });
+            first.update(cx, |_, cx| {
+                cx.emit(Submitted("Draft".into()));
+                cx.emit(Cancelled);
+            });
+            first
+        }).unwrap();
+        cx.run_until_parked();
+        view.update(cx, |v, win, cx| {
+            assert!(store.tasks().unwrap().is_empty());
+            let (key, _, current) = v.kanban.column_add.as_ref().unwrap();
+            assert_eq!(key, &format!("sec:{b}"));
+            current.update(cx, |input, cx| input.set_text("", cx));
+            assert!(v.resume_task_draft(win, cx));
+            assert_eq!(v.kanban.column_add.as_ref().unwrap().2, first);
+            assert!(first.focus_handle(cx).is_focused(win));
+        }).unwrap();
+    }
+
+    #[gpui::test]
     fn tab_transfer_can_resume_a_column_draft_in_a_workspace_with_another_layout(cx: &mut TestAppContext) {
         let (store, project) = setup(cx);
         let source = cx.add_window(|win, cx| TodoView::for_workspace(store.clone(), win, false, cx));

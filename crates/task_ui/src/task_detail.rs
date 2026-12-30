@@ -1280,15 +1280,13 @@ pub(super) fn sticky_checkbox(
     priority_color: Option<Hsla>,
     tokens: StickyPaletteTokens,
 ) -> gpui::Stateful<gpui::Div> {
-    let border = if dismissed {
+    let border = priority_color.unwrap_or(if dismissed {
         tokens.muted
-    } else if checked {
-        tokens.checkbox_border
-    } else if in_progress {
-        priority_color.unwrap_or(tokens.accent)
+    } else if !checked && in_progress {
+        tokens.accent
     } else {
-        priority_color.unwrap_or(tokens.checkbox_border)
-    };
+        tokens.checkbox_border
+    });
     div()
         .id(id)
         .size(px(14.))
@@ -1308,7 +1306,7 @@ pub(super) fn sticky_checkbox(
             )
         })
         .when(!dismissed && checked, |el| {
-            el.bg(tokens.checkbox_border).child(
+            el.bg(border).child(
                 Icon::new(IconName::Check)
                     .size(IconSize::Custom(px(12.)))
                     .color(tokens.bg),

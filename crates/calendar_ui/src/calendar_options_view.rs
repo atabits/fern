@@ -296,11 +296,16 @@ impl CalendarOptionsDialog {
         let o = &self.options;
         let swatch = |color: Hsla| div().size(px(14.)).rounded_full().bg(color);
         let row = |icon: IconName, label: SharedString, color: Hsla| {
+            let tint = if o.color_by == ColorBy::Priority && icon != IconName::PriorityNone {
+                Color::Custom(color)
+            } else {
+                Color::Muted
+            };
             h_flex()
                 .h(px(40.))
                 .px_4()
                 .gap_2()
-                .child(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
+                .child(Icon::new(icon).size(IconSize::Small).color(tint))
                 .child(div().flex_1().child(Label::new(label).truncate()))
                 .child(swatch(color))
         };

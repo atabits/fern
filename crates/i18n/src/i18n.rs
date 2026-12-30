@@ -580,6 +580,7 @@ pub struct Strings {
     pub quick_add_help: [(&'static str, &'static str); 4],
     pub undo: &'static str,
     /// "{title}" is replaced: "Completed “{title}”".
+    pub undo_changed: &'static str,
     pub undo_completed: &'static str,
     pub undo_deleted: &'static str,
     pub filters: &'static str,

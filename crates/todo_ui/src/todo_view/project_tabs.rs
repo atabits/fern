@@ -85,6 +85,9 @@ struct Position {
 
 type RevealKey = (Route, usize, usize, i32, usize, bool);
 
+// Relative columns such as "today" reuse their key for a different date.
+type BoardDrafts = HashMap<(String, DropTarget), String>;
+
 pub(super) struct ProjectNav {
     saved: ProjectTabs,
     pins: Vec<Id>,
@@ -121,7 +124,7 @@ pub(super) struct ProjectNav {
     positions: Vec<Position>,
     pending: drafts::Drafts,
     // The bounded scroll history must not evict text a user is still composing.
-    drafts: HashMap<View, HashMap<String, (DropTarget, String)>>,
+    drafts: HashMap<View, BoardDrafts>,
     list_top: Option<gpui::ListOffset>,
 }
 
@@ -223,25 +226,8 @@ impl TodoView {
     }
 
     pub(super) fn stash_project_drafts(&mut self, cx: &App) {
-        if self.is_current_view_archived_list() {
-            return;
-        }
         self.stash_column_input(cx);
-        if self.kanban.quick_adds.is_empty() {
-            return;
-        }
-        let drafts = self.projects.drafts.entry(self.view.clone()).or_default();
-        for (key, (target, input)) in &self.kanban.quick_adds {
-            let text = input.read(cx).text();
-            if text.is_empty() {
-                drafts.remove(key);
-            } else {
-                drafts.insert(key.clone(), (target.clone(), text.to_owned()));
-            }
-        }
-        if drafts.is_empty() {
-            self.projects.drafts.remove(&self.view);
-        }
+        self.retain_board_inputs(&HashMap::new(), cx);
     }
 
     pub(super) fn restore_project_drafts(&mut self, cx: &mut Context<Self>) {
@@ -251,9 +237,8 @@ impl TodoView {
         self.restore_column_input(cx);
         let Some(drafts) = self.projects.drafts.get_mut(&self.view) else { return };
         for (key, (current, input)) in &self.kanban.quick_adds {
-            if drafts.get(key).is_some_and(|(target, _)| target == current)
-                && input.read(cx).text().is_empty()
-                && let Some((_, text)) = drafts.remove(key)
+            if input.read(cx).text().is_empty()
+                && let Some(text) = drafts.remove(&(key.clone(), current.clone()))
             {
                 input.update(cx, |input, cx| input.set_text(text, cx));
             }
@@ -264,10 +249,13 @@ impl TodoView {
     }
 
     pub(super) fn remember_project_position(&mut self, cx: &App) {
-        if self.loaded_view.as_ref() != Some(&self.view) || self.is_current_view_archived_list() {
+        if self.loaded_view.as_ref() != Some(&self.view) {
             return;
         }
         self.stash_project_drafts(cx);
+        if self.is_current_view_archived_list() {
+            return;
+        }
         self.projects.pending.inline = self.active_inline_project;
         if !Self::resumable(&self.view) {
             return;

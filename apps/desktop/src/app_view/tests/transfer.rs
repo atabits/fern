@@ -31,6 +31,36 @@ fn assert_draft(handle: Workspace, expected: &str, cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn recovery_copies_all_deleted_project_drafts_without_discarding_them(cx: &mut TestAppContext) {
+    let (store, source, project, task) = setup(cx);
+    let other = store.create_list("Other").unwrap().id;
+    let mut surface = visual(source, cx);
+    click(&mut surface, "task-detail-comments");
+    surface.simulate_input("Parked comment");
+    source.update(cx, |view, win, cx| view.show_view(View::List(other), win, cx)).unwrap();
+    draft(&mut surface, "Unsent task");
+    source.update(cx, |view, win, cx| view.show_view(View::Inbox, win, cx)).unwrap();
+    store.delete_list(project).unwrap();
+    store.delete_list(other).unwrap();
+    cx.update(desktop_common::data_version::data_reloaded);
+    surface.run_until_parked();
+    let cursor = store.changes_since(0).unwrap().1;
+    for _ in 0..2 {
+        assert!(!cx.update(crate::shutdown::ExitCoordinator::quit));
+        surface.run_until_parked();
+        click(&mut surface, "draft-return");
+        click(&mut surface, "draft-return");
+        let copied = cx.read_from_clipboard().unwrap().text().unwrap();
+        let mut lines: Vec<_> = copied.lines().collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["Parked comment", "Unsent task"]);
+        assert!(surface.debug_bounds("draft-exit-body").is_none());
+    }
+    assert!(store.comments(task).unwrap().is_empty());
+    assert!(store.changes_since(cursor).unwrap().0.is_empty());
+}
+
+#[gpui::test]
 fn inactive_section_comment_stays_with_its_window_when_a_tab_moves(cx: &mut TestAppContext) {
     let (store, source, project, task) = setup(cx);
     let mut first = visual(source, cx);
@@ -188,11 +218,11 @@ fn tab_transfer_submenu_excludes_focused_windows_and_preserves_other_tabs(cx: &m
     assert!(first.debug_bounds(tab).is_none());
     assert!(second.debug_bounds(tab).is_some());
     assert_draft(source, "Keep in Today", cx);
-    assert_draft(destination, "Parked draft", cx);
+    assert_draft(destination, "Parked draft\nKeep in Inbox", cx);
     click(&mut second, "tab-inbox");
-    assert_draft(destination, "Keep in Inbox", cx);
+    assert_draft(destination, "Keep in Inbox\nParked draft", cx);
     click(&mut second, tab);
-    assert_draft(destination, "Parked draft", cx);
+    assert_draft(destination, "Parked draft\nKeep in Inbox", cx);
 }
 
 #[gpui::test]

@@ -104,6 +104,10 @@ impl TaskDetail {
     }
 
     pub(super) fn dismiss_comment_edit_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A task popup can open without taking focus from the comment.
+        if self.dismiss_popup(window, cx) {
+            return;
+        }
         if let Some(edit) = self.editing_comment.as_mut()
             && edit.picker_open
         {

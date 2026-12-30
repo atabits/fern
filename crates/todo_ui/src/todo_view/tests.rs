@@ -303,6 +303,36 @@ fn a_second_click_reverts_a_repeating_completion_during_the_animation(cx: &mut T
 }
 
 #[gpui::test]
+fn stale_repeat_undo_warns_in_its_window_without_offering_redo(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let id = store.add_task("Daily task").unwrap().id;
+    store.set_repeat(id, Some(fern_core::Recurrence::new(fern_core::Frequency::Daily, 1)), TodoView::today()).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.update(|window, cx| view.update(cx, |v, cx| {
+        v.toggle(id, true, cx);
+        let Some((crate::undo::UndoAction::ReopenRepeat { copy, .. }, _, _)) = &v.undo else {
+            panic!("expected repeating completion");
+        };
+        let copy = *copy;
+        store.add_comment(copy, "Peer edit").unwrap();
+        let cursor = store.sync_position().unwrap();
+        v.apply_undo(cx);
+        assert!(v.redo.is_none());
+        assert!(v.completing.is_empty());
+        assert!(store.task(copy).unwrap().is_some());
+        assert_eq!(store.sync_position().unwrap(), cursor);
+        let toast = desktop_common::plugin_bus::PluginBus::global(cx).unwrap().toasts.last().unwrap();
+        assert_eq!(toast.origin, Some(window.window_handle().window_id()));
+        assert_eq!(toast.level, desktop_common::plugin_bus::ToastLevel::Warning);
+        assert_eq!(toast.message, i18n::t(cx).undo_changed);
+    }));
+}
+
+#[gpui::test]
 fn completion_respects_navigation_and_reduced_motion(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     let task = store.add_task("Complete immediately").unwrap();
@@ -5945,7 +5975,12 @@ fn plugin_controls_creation_and_every_explicit_completion_path(cx: &mut TestAppC
                     Ok(Decision::Cancel("Leave open".into()))
                 }
             }),
-            Arc::new(|_| Ok(Decision::Allow)),
+            Arc::new(|text| {
+                if text == "Pending" {
+                    return Err(std::sync::mpsc::RecvTimeoutError::Timeout.into());
+                }
+                Ok(Decision::Allow)
+            }),
         ), cx);
     });
     let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
@@ -5967,7 +6002,18 @@ fn plugin_controls_creation_and_every_explicit_completion_path(cx: &mut TestAppC
         cx.update(|_, cx| assert!(view.read(cx).pending_complete.is_empty()));
     }
 
-    cx.update(|window, cx| view.update(cx, |v, cx| v.submit_new_task("Initial every day", window, cx)));
+    cx.update(|window, cx| view.update(cx, |v, cx| {
+        v.quick_add.input.update(cx, |input, cx| input.set_text("Pending", cx));
+        v.submit_new_task("Pending", window, cx);
+    }));
+    cx.run_until_parked();
+    assert_eq!(store.tasks().unwrap().len(), 2);
+    cx.update(|window, cx| view.update(cx, |v, cx| {
+        assert_eq!(v.quick_add.input.read(cx).text(), "Pending");
+        assert!(!v.quick_add.submitting_task);
+        v.quick_add.input.update(cx, |input, cx| input.set_text("Initial every day", cx));
+        v.submit_new_task("Initial every day", window, cx);
+    }));
     cx.run_until_parked();
     let child = store.tasks().unwrap().into_iter().find(|t| t.title == "Hooked").unwrap();
     assert_eq!(child.parent_id, Some(parent.id));

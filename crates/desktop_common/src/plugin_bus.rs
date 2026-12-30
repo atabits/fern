@@ -162,6 +162,12 @@ impl PluginBus {
         f(bus)
     }
 
+    pub fn warn_window(window: WindowId, message: &str, cx: &mut App) {
+        Self::update(cx, |bus| {
+            bus.push_toast_for(Some(window), "", message, ToastLevel::Warning, chrono::Utc::now().timestamp_millis());
+        });
+    }
+
     pub fn push_toast(
         &mut self,
         plugin_id: impl Into<String>,
@@ -599,7 +605,8 @@ pub fn run_quick_add_hooks_with_parent(
     };
     let horizons_on = crate::active_preferences::ActivePreferences::get(cx).horizons_enabled;
     cx.spawn(async move |cx| {
-        for original in lines {
+        let mut lines = lines.into_iter();
+        for original in lines.by_ref() {
             let line = original.clone();
             let hooks_t = hooks.clone();
             let raw_line = line.clone();
@@ -622,7 +629,8 @@ pub fn run_quick_add_hooks_with_parent(
                 Ok(PluginHookDecision::Allow) => line,
                 Err(err) => {
                     crate::logging::log_error("plugin_bus", format!("plugin quickAddTransform hook failed: {err:#}"));
-                    line
+                    failed.push(original);
+                    break;
                 }
             };
 
@@ -656,7 +664,8 @@ pub fn run_quick_add_hooks_with_parent(
                 Ok(PluginHookDecision::Allow) => None,
                 Err(err) => {
                     crate::logging::log_error("plugin_bus", format!("plugin beforeTaskCreate hook failed: {err:#}"));
-                    None
+                    failed.push(original);
+                    break;
                 }
             };
             let (item, parent) = match modified {
@@ -669,6 +678,9 @@ pub fn run_quick_add_hooks_with_parent(
                 failed.push(original);
             }
         }
+        // A missing worker reply stops the batch at the first unanswered
+        // hook. Keep its original line and the unprocessed tail for retry.
+        failed.extend(lines);
         cx.update(|cx| on_finished(created_any, failed, cx));
     })
     .detach();

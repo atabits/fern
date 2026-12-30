@@ -249,6 +249,8 @@ impl QuickAddWindow {
             let handle = window.window_handle().downcast::<QuickAddWindow>();
             let original_text = self.input.read(cx).text().to_owned();
             let original_batch = self.batch_lines.clone();
+            // Keep the source lines stable until we know which ones committed.
+            self.input.update(cx, |input, cx| input.set_read_only(true, cx));
             self.submitting = true;
             cx.notify();
             run_quick_add_plugins(
@@ -257,6 +259,7 @@ impl QuickAddWindow {
                     let has_failure = !failed.is_empty();
                     let delivered = handle.is_some_and(|handle| handle.update(cx, |qa, window, cx| {
                         qa.submitting = false;
+                        qa.input.update(cx, |input, cx| input.set_read_only(false, cx));
                         if qa.input.read(cx).text() == original_text && qa.batch_lines == original_batch {
                             qa.finish_submit(failed, window, cx);
                         } else {
@@ -552,6 +555,7 @@ impl Render for QuickAddWindow {
                                     )
                                     .child(
                                         IconButton::new("qa-batch-clear", IconName::X)
+                                            .disabled(self.submitting)
                                             .size(px(16.))
                                             .icon_size(IconSize::XSmall)
                                             .icon_color(Color::Accent)
@@ -707,6 +711,69 @@ pub(crate) fn notify_save_failure(cx: &mut App) {
 mod tests {
     use super::*;
     use std::rc::Rc;
+
+    #[gpui::test]
+    fn quick_add_transform_timeout_allows_retry(cx: &mut gpui::TestAppContext) {
+        check_hook_timeout(cx, true);
+    }
+
+    #[gpui::test]
+    fn quick_add_creation_timeout_allows_dismissal(cx: &mut gpui::TestAppContext) {
+        check_hook_timeout(cx, false);
+    }
+
+    fn check_hook_timeout(cx: &mut gpui::TestAppContext, transform: bool) {
+        use desktop_common::plugin_bus::{PluginHookDecision as Decision, PluginHooksGlobal};
+        use std::sync::Arc;
+
+        cx.update(theme::init);
+        let store = Rc::new(fern_core::Store::open_in_memory().unwrap());
+        let main = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+        let launcher = cx.add_window(|window, cx| QuickAddWindow::new(main, window, cx));
+        cx.update(|cx| {
+            WindowRegistry::set_quick_add(Some(launcher), cx);
+            PluginHooksGlobal::set_global(PluginHooksGlobal::new(
+                Arc::new(move |draft| {
+                    if !transform && draft["title"] == "Pending" {
+                        return Err(std::sync::mpsc::RecvTimeoutError::Timeout.into());
+                    }
+                    Ok(Decision::Allow)
+                }),
+                Arc::new(|_| Ok(Decision::Allow)),
+                Arc::new(move |line| {
+                    if transform && line == "Pending" {
+                        return Err(std::sync::mpsc::RecvTimeoutError::Timeout.into());
+                    }
+                    Ok(Decision::Allow)
+                }),
+            ), cx);
+        });
+        launcher.update(cx, |qa, window, cx| {
+            qa.batch_lines = vec!["Saved".into(), "Pending".into(), "Unprocessed".into()];
+            qa.submit(window, cx);
+            assert!(qa.input.read(cx).is_read_only());
+        }).unwrap();
+        cx.run_until_parked();
+        assert_eq!(store.tasks().unwrap().len(), 1);
+        assert!(!cx.update(crate::shutdown::ExitCoordinator::quit));
+        launcher.update(cx, |qa, window, cx| {
+            assert!(qa.save_failed && !qa.submitting);
+            assert_eq!(qa.batch_lines, ["Pending", "Unprocessed"]);
+            assert!(!qa.input.read(cx).is_read_only());
+            PluginHooksGlobal::clear_global(cx);
+            if transform {
+                qa.submit(window, cx);
+            } else {
+                qa.dismiss(window, cx);
+            }
+        }).unwrap();
+        cx.run_until_parked();
+        assert!(cx.read(WindowRegistry::quick_add).is_none());
+        let tasks = store.tasks().unwrap();
+        assert_eq!(tasks.len(), if transform { 3 } else { 1 });
+        assert_eq!(tasks.iter().filter(|task| task.title == "Saved").count(), 1);
+        assert!(cx.update(crate::shutdown::ExitCoordinator::quit));
+    }
 
     #[gpui::test]
     fn quick_add_keeps_only_failed_lines_for_retry_after_plugin_changes(cx: &mut gpui::TestAppContext) {

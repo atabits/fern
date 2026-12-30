@@ -212,6 +212,48 @@ fn js_crud_canonical_recurrence_batch_rollback_and_outbox_echo_depth_guard() -> 
 }
 
 #[test]
+fn pending_quick_add_hook_times_out_and_late_resolution_cannot_answer_a_retry() -> Result<()> {
+    let env = TestEnv::new()?;
+    let id = "com.test.pending";
+    env.write_plugin(
+        id,
+        r#"{
+            "api_version": 1, "id": "com.test.pending", "name": "Pending",
+            "version": "1.0.0", "entry": "index.js", "permissions": ["hooks:intercept"],
+            "activation_events": ["onHook:quickAddTransform"]
+        }"#,
+        &[("index.js", r#"
+            import { hooks } from "fern";
+            export function activate() {
+                let resolveFirst;
+                hooks.quickAddTransform(text => {
+                    if (text === "pending") return new Promise(resolve => { resolveFirst = resolve; });
+                    resolveFirst("late");
+                    return "retry";
+                });
+            }
+        "#)],
+    )?;
+    let (manager, _rx) = PluginManager::spawn(env.engine_config())?;
+    manager.approve_permissions(id)?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let caller = manager.clone();
+    let thread = std::thread::spawn(move || {
+        let _ = tx.send(caller.run_quick_add_transform("pending".into()));
+    });
+    let reply = rx.recv_timeout(super::DEFAULT_COMMAND_TIMEOUT + Duration::from_secs(3));
+    if reply.is_err() {
+        manager.shutdown();
+    }
+    let error = reply?.unwrap_err();
+    thread.join().unwrap();
+    assert_eq!(error.downcast_ref(), Some(&std::sync::mpsc::RecvTimeoutError::Timeout));
+    assert_eq!(manager.run_quick_add_transform("again".into())?, HookDecision::Modify(json!("retry")));
+    manager.shutdown();
+    Ok(())
+}
+
+#[test]
 fn interrupt_timeout_circuit_breaker_and_recovery() -> Result<()> {
     let env = TestEnv::new()?;
     env.write_plugin(

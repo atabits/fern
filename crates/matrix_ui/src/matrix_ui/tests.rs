@@ -46,6 +46,9 @@ fn plugin_can_set_matrix_parent_without_clearing_later_input(cx: &mut gpui::Test
         keymap::load_default(&assets::Assets, cx).unwrap();
         PluginHooksGlobal::set_global(PluginHooksGlobal::new(
             Arc::new(move |mut draft| {
+                if draft["title"] == "Pending" {
+                    return Err(std::sync::mpsc::RecvTimeoutError::Timeout.into());
+                }
                 draft["parentId"] = parent.to_string().into();
                 Ok(Decision::Modify(draft))
             }),
@@ -58,8 +61,14 @@ fn plugin_can_set_matrix_parent_without_clearing_later_input(cx: &mut gpui::Test
         view.start_add(0, window, cx);
         view
     });
+    cx.simulate_input("Pending");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(store.tasks().unwrap().len(), 1);
     cx.update(|_, cx| {
         let input = view.read(cx).adding.as_ref().unwrap().1.clone();
+        assert_eq!(input.read(cx).text(), "Pending");
+        assert!(!view.read(cx).submitting_quadrant_task);
         input.update(cx, |input, cx| {
             cx.emit(Submitted("Child".into()));
             input.set_text("Next task", cx);

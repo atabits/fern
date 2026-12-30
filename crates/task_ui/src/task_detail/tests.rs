@@ -1374,6 +1374,42 @@ fn read_only_and_reopened_tasks_guard_completion_time_popup(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn dismissing_task_popups_keeps_the_comment_editor(cx: &mut gpui::TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Review").unwrap();
+    let comment = store.add_comment(task.id, "Original").unwrap();
+    cx.update(theme::init);
+    let editor = cx.add_window(|window, cx| TaskDetail::new(store.clone(), window, cx));
+    editor.update(cx, |detail, window, cx| {
+        detail.show(Some(task.clone()), cx);
+        detail.start_edit_comment(&comment, false, window, cx);
+        let input = detail.editing_comment.as_ref().unwrap().input.clone();
+        input.update(cx, |input, cx| input.set_text("Unsent edit", cx));
+        detail.open_popup_from_ui(Popup::Due, window, cx);
+        assert!(detail.dismiss_popup(window, cx));
+        assert!(!detail.has_popup());
+        // Moving a sticky note also dismisses transients with no popup open.
+        assert!(!detail.dismiss_popup(window, cx));
+        detail.open_popup_from_ui(Popup::Due, window, cx);
+        detail.dismiss_comment_edit_escape(window, cx);
+        assert!(!detail.has_popup());
+        let edit = detail.editing_comment.as_mut().unwrap();
+        assert_eq!(edit.input, input);
+        edit.picker_open = true;
+        edit.time_open = true;
+        edit.time_input.update(cx, |input, cx| input.set_text("12:42", cx));
+        let before = detail.comment_drafts(cx);
+        detail.open_tags(Popup::Tags, window, cx);
+        assert!(detail.dismiss_popup(window, cx));
+        assert!(!detail.has_popup());
+        assert!(detail.comment_drafts(cx) == before);
+        assert!(input.focus_handle(cx).is_focused(window));
+        assert_eq!(input.read(cx).text(), "Unsent edit");
+        assert_eq!(store.comments(task.id).unwrap()[0], comment);
+    }).unwrap();
+}
+
+#[gpui::test]
 fn parked_comment_edit_keeps_its_original_version_and_timestamp_input(cx: &mut gpui::TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     let task = store.add_task("Review").unwrap();
@@ -1510,13 +1546,13 @@ fn edit_comment_updates_text_and_timestamp_and_reorders(cx: &mut TestAppContext)
     assert_eq!(comments[0].created_at, expected_ts);
     assert_eq!(comments[1].id, first.id);
 
-    // Pressing dismiss_popup closes the time picker first, then cancels editing without saving.
+    // Escape closes the time picker first, then cancels editing without saving.
     cx.update(|window, cx| {
         view.update(cx, |detail, cx| {
             detail.start_edit_comment(&first, true, window, cx);
-            assert!(detail.dismiss_popup(window, cx));
+            detail.dismiss_comment_edit_escape(window, cx);
             assert!(detail.editing_comment.as_ref().is_some_and(|e| !e.picker_open));
-            assert!(detail.dismiss_popup(window, cx));
+            detail.dismiss_comment_edit_escape(window, cx);
             assert!(detail.editing_comment.is_none());
         });
     });

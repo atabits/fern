@@ -2372,7 +2372,7 @@ fn checked_repeat_undo_preserves_dependents_and_newer_schedules() -> Result<()> 
             _ => { peer.add_task("Other")?; }
         }
         let cursor = peer.sync_position()?;
-        undo.undo(&first)?;
+        assert_eq!(undo.undo(&first)?, edit == "unrelated", "{edit}");
         if edit == "unrelated" {
             assert!(peer.task(copy)?.is_none());
             assert_eq!(peer.task(id)?.unwrap().due_date, Some(day));

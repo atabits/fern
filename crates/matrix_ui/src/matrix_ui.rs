@@ -429,6 +429,11 @@ impl MatrixView {
                 let input_entity = input.clone();
                 let window_handle = window.window_handle();
                 cx.spawn(async move |this, cx| {
+                    let failed = |this: &mut Self, cx: &mut Context<Self>| {
+                        this.submitting_quadrant_task = false;
+                        this.notice = Some(MatrixNotice::Failed);
+                        cx.notify();
+                    };
                     let hooks_t = hooks.clone();
                     let raw_for_t = raw_title.clone();
                     let transform = cx
@@ -453,7 +458,8 @@ impl MatrixView {
                         Ok(desktop_common::plugin_bus::PluginHookDecision::Allow) => raw_title,
                         Err(err) => {
                             desktop_common::logging::log_error("matrix_ui", format!("plugin quickAddTransform hook failed: {err:#}"));
-                            raw_title
+                            let _ = this.update(cx, failed);
+                            return;
                         }
                     };
 
@@ -462,11 +468,7 @@ impl MatrixView {
                         Ok(pair) => pair,
                         Err(err) => {
                             desktop_common::logging::log_error("matrix_ui", format!("failed to prepare matrix task: {err:#}"));
-                            let _ = this.update(cx, |this, cx| {
-                                this.submitting_quadrant_task = false;
-                                this.notice = Some(MatrixNotice::Failed);
-                                cx.notify();
-                            });
+                            let _ = this.update(cx, failed);
                             return;
                         }
                     };
@@ -506,7 +508,8 @@ impl MatrixView {
                         }
                         Err(err) => {
                             desktop_common::logging::log_error("matrix_ui", format!("plugin beforeTaskCreate hook failed: {err:#}"));
-                            (base_draft, default_top, None)
+                            let _ = this.update(cx, failed);
+                            return;
                         }
                     };
 

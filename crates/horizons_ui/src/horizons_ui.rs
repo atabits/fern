@@ -1208,8 +1208,8 @@ impl Render for HorizonsView {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, _: &Undo, _, cx| {
-                this.perform_undo(cx);
+            .on_action(cx.listener(|this, _: &Undo, window, cx| {
+                this.perform_undo(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Redo, _, cx| {
                 this.perform_redo(cx);
@@ -1250,7 +1250,7 @@ impl Render for HorizonsView {
                 {
                     let key = event.keystroke.key.as_str();
                     if key.eq_ignore_ascii_case("z") && !event.keystroke.modifiers.shift {
-                        this.perform_undo(cx);
+                        this.perform_undo(window, cx);
                         cx.stop_propagation();
                     } else if (key.eq_ignore_ascii_case("z") && event.keystroke.modifiers.shift)
                         || key.eq_ignore_ascii_case("y")

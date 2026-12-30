@@ -188,12 +188,15 @@ pub(super) fn handle_worker_cmd(env: &Rc<WorkerEnv>, cmd: WorkerCmd) {
         WorkerCmd::RunHook {
             hook,
             payload,
+            abort,
             reply,
         } => {
             let env_c = Rc::clone(env);
             env.spawn_task(async move {
-                let res = run_hooks(&env_c, hook, payload).await;
-                let _ = reply.send(res);
+                let hooks = run_hooks(&env_c, hook, payload);
+                if let Ok(res) = futures::future::Abortable::new(hooks, abort).await {
+                    let _ = reply.send(res);
+                }
             });
         }
         WorkerCmd::TestRunScript { script, arg, reply } => {

@@ -201,6 +201,7 @@ pub(super) enum WorkerCmd {
     RunHook {
         hook: HookKind,
         payload: JsonValue,
+        abort: futures::future::AbortRegistration,
         reply: ReplyTx<HookDecision>,
     },
     TestRunScript {
@@ -381,7 +382,7 @@ impl PluginManager {
         ))
     }
 
-    fn call<T>(&self, build: impl FnOnce(ReplyTx<T>) -> WorkerCmd) -> Result<T> {
+    fn request<T>(&self, build: impl FnOnce(ReplyTx<T>) -> WorkerCmd) -> Result<mpsc::Receiver<Result<T>>> {
         ensure!(
             !self.inner.stopped.load(Ordering::Acquire),
             "plugin manager is shut down"
@@ -391,7 +392,11 @@ impl PluginManager {
             self.inner.queue.push(build(tx)),
             "plugin manager is shut down"
         );
-        rx.recv()
+        Ok(rx)
+    }
+
+    fn call<T>(&self, build: impl FnOnce(ReplyTx<T>) -> WorkerCmd) -> Result<T> {
+        self.request(build)?.recv()
             .map_err(|_| anyhow!("plugin worker exited before replying"))?
     }
 
@@ -566,36 +571,34 @@ impl PluginManager {
         self.call(WorkerCmd::EmitAppReady)
     }
 
+    fn run_hook(&self, hook: HookKind, payload: JsonValue) -> Result<HookDecision> {
+        let (handle, abort) = futures::future::AbortHandle::new_pair();
+        let request = |reply| WorkerCmd::RunHook { hook, payload, abort, reply };
+        if !matches!(hook, HookKind::QuickAddTransform | HookKind::BeforeTaskCreate) {
+            return self.call(request);
+        }
+        // The JS execution budget does not advance while awaiting a promise.
+        // Bound the wall-clock wait too, including activation and queueing.
+        let rx = self.request(request)?;
+        rx.recv_timeout(super::DEFAULT_COMMAND_TIMEOUT)
+            .inspect_err(|_| handle.abort())
+            .context("plugin worker did not answer the creation hook")?
+    }
+
     pub fn run_before_task_create(&self, draft_json: JsonValue) -> Result<HookDecision> {
-        self.call(|reply| WorkerCmd::RunHook {
-            hook: HookKind::BeforeTaskCreate,
-            payload: draft_json,
-            reply,
-        })
+        self.run_hook(HookKind::BeforeTaskCreate, draft_json)
     }
 
     pub fn run_before_task_complete(&self, task_json: JsonValue) -> Result<HookDecision> {
-        self.call(|reply| WorkerCmd::RunHook {
-            hook: HookKind::BeforeTaskComplete,
-            payload: task_json,
-            reply,
-        })
+        self.run_hook(HookKind::BeforeTaskComplete, task_json)
     }
 
     pub fn run_quick_add_transform(&self, raw_text: String) -> Result<HookDecision> {
-        self.call(|reply| WorkerCmd::RunHook {
-            hook: HookKind::QuickAddTransform,
-            payload: JsonValue::String(raw_text),
-            reply,
-        })
+        self.run_hook(HookKind::QuickAddTransform, JsonValue::String(raw_text))
     }
 
     pub fn run_on_reminder(&self, reminder_json: JsonValue) -> Result<()> {
-        let _ = self.call(|reply| WorkerCmd::RunHook {
-            hook: HookKind::OnReminder,
-            payload: reminder_json,
-            reply,
-        })?;
+        self.run_hook(HookKind::OnReminder, reminder_json)?;
         Ok(())
     }
 

@@ -38,7 +38,7 @@ pub struct TaskDraftSnapshot {
     comments: HashMap<View, TabComments>,
     other_comments: Vec<(gpui::EntityId, CommentDrafts)>,
     columns: HashMap<View, Vec<(String, DropTarget, String)>>,
-    boards: HashMap<View, HashMap<String, (DropTarget, String)>>,
+    boards: HashMap<View, BoardDrafts>,
 }
 
 /// The transferable part of one tab. A temporary column gets a fresh input
@@ -48,7 +48,18 @@ pub(super) struct TabDraft {
     list: Option<PendingAdd>,
     comments: TabComments,
     columns: Vec<(String, DropTarget, String)>,
-    boards: HashMap<String, (DropTarget, String)>,
+    boards: BoardDrafts,
+}
+
+impl TaskDraftSnapshot {
+    fn take_tab(&mut self, view: &View) -> TabDraft {
+        TabDraft {
+            list: self.lists.remove(view),
+            comments: self.comments.remove(view).unwrap_or_default(),
+            columns: self.columns.remove(view).unwrap_or_default(),
+            boards: self.boards.remove(view).unwrap_or_default(),
+        }
+    }
 }
 
 impl TodoView {
@@ -105,11 +116,14 @@ impl TodoView {
         });
         let mut boards = self.projects.drafts.clone();
         for (key, (target, field)) in &self.kanban.quick_adds {
-            boards.entry(self.view.clone()).or_default()
-                .insert(key.clone(), (target.clone(), field.read(cx).text().to_owned()));
+            let text = field.read(cx).text();
+            if !text.trim().is_empty() {
+                boards.entry(self.view.clone()).or_default()
+                    .insert((key.clone(), target.clone()), text.to_owned());
+            }
         }
         boards.retain(|_, entries| {
-            entries.retain(|_, (_, text)| !text.trim().is_empty());
+            entries.retain(|_, text| !text.trim().is_empty());
             !entries.is_empty()
         });
         let other_comments = self.other_comment_drafts(cx).into_iter()
@@ -118,13 +132,7 @@ impl TodoView {
     }
 
     pub(super) fn tab_draft(&self, view: &View, cx: &App) -> TabDraft {
-        let mut snapshot = self.draft_snapshot(cx);
-        TabDraft {
-            list: snapshot.lists.remove(view),
-            comments: snapshot.comments.remove(view).unwrap_or_default(),
-            columns: snapshot.columns.remove(view).unwrap_or_default(),
-            boards: snapshot.boards.remove(view).unwrap_or_default(),
-        }
+        self.draft_snapshot(cx).take_tab(view)
     }
 
     pub(super) fn remove_parked_draft(&mut self, view: &View) {
@@ -229,53 +237,40 @@ impl TodoView {
         live || pending.comments.contains_key(view)
             || pending.lists.get(view).is_some_and(|p| !p.text.trim().is_empty() || p.draft != AddDraft::default())
             || pending.columns.get(view).is_some_and(|columns| columns.iter().any(|column| typed(&column.input)))
-            || self.projects.drafts.get(view).is_some_and(|items| items.values().any(|(_, text)| !text.trim().is_empty()))
+            || self.projects.drafts.get(view).is_some_and(|items| items.values().any(|text| !text.trim().is_empty()))
     }
 
-    /// Only unfinished task inputs count. Pinned tabs, restored scroll positions
-    /// and already submitted tasks must never delay a normal exit.
-    fn unsent_task_target(&self, cx: &App) -> Option<View> {
+    fn draft_views(&self) -> impl Iterator<Item = &View> {
         let pending = &self.projects.pending;
         // Prefer what's on screen, then the last visited tab. Closed tabs and
         // drafts beyond the bounded scroll history still need protection.
         std::iter::once(&self.view)
             .chain(self.projects.positions.iter().map(|p| &p.view))
             .chain(pending.lists.keys()).chain(pending.comments.keys()).chain(pending.columns.keys()).chain(self.projects.drafts.keys())
-            .find(|v| self.has_tab_draft(v, cx)).cloned()
     }
 
-    /// A deleted filter or a removed column can no longer own an editor.
-    /// Offer its text for explicit copying, never auto-save it into Inbox.
+    fn unsent_task_target(&self, cx: &App) -> Option<View> {
+        self.draft_views().find(|v| self.has_tab_draft(v, cx)).cloned()
+    }
+
+    /// When a draft cannot be reopened, offer all draft text in this window.
+    /// Consume each tab once from the snapshot, leaving the editors untouched.
     pub fn unavailable_task_text(&self, cx: &App) -> String {
-        let Some(view) = self.unsent_task_target(cx) else {
-            return self.other_comment_drafts(cx).into_iter()
-                .flat_map(|(_, drafts)| drafts.into_values().map(|d| d.recovery_text()))
-                .collect::<Vec<_>>().join("\n");
-        };
-        let pending = &self.projects.pending;
+        let mut snapshot = self.draft_snapshot(cx);
         let mut lines = Vec::new();
-        let comments = if self.view == view {
-            self.tab_comments(cx)
-        } else {
-            pending.comments.get(&view).cloned().unwrap_or_default()
-        };
-        let recovery: Vec<_> = comments.iter().flat_map(|drafts| drafts.values().map(|d| d.recovery_text())).collect();
-        lines.extend(recovery.iter().map(String::as_str));
-        if self.view == view {
-            lines.push(self.quick_add.input.read(cx).text());
-            if let Some((_, _, field)) = &self.kanban.column_add {
-                lines.push(field.read(cx).text());
+        for view in self.draft_views() {
+            let tab = snapshot.take_tab(view);
+            for comments in tab.comments {
+                lines.extend(comments.values().map(|draft| draft.recovery_text()));
             }
-            lines.extend(self.kanban.quick_adds.values().map(|(_, field)| field.read(cx).text()));
+            if let Some(list) = tab.list {
+                lines.push(list.text);
+            }
+            lines.extend(tab.columns.into_iter().map(|(_, _, text)| text));
+            lines.extend(tab.boards.into_values());
         }
-        if let Some(draft) = pending.lists.get(&view) {
-            lines.push(&draft.text);
-        }
-        if let Some(columns) = pending.columns.get(&view) {
-            lines.extend(columns.iter().map(|column| column.input.read(cx).text()));
-        }
-        if let Some(drafts) = self.projects.drafts.get(&view) {
-            lines.extend(drafts.values().map(|(_, text)| text.as_str()));
+        for (_, comments) in snapshot.other_comments {
+            lines.extend(comments.values().map(|draft| draft.recovery_text()));
         }
         lines.retain(|s| !s.trim().is_empty());
         lines.join("\n")
@@ -391,19 +386,19 @@ impl TodoView {
         false
     }
 
-    pub(in crate::todo_view) fn retain_board_inputs(&mut self, active_keys: &HashSet<String>, cx: &App) {
+    pub(in crate::todo_view) fn retain_board_inputs(&mut self, active: &HashMap<&str, &DropTarget>, cx: &App) {
         self.kanban.quick_adds.retain(|key, (target, input)| {
-            if active_keys.contains(key) {
+            if active.get(key.as_str()).copied() == Some(target) {
                 return true;
             }
             let text = input.read(cx).text();
             if !text.is_empty() {
                 self.projects.drafts.entry(self.view.clone()).or_default()
-                    .insert(key.clone(), (target.clone(), text.to_owned()));
+                    .insert((key.clone(), target.clone()), text.to_owned());
             }
             false
         });
-        self.kanban.quick_add_subs.retain(|key, _| active_keys.contains(key));
+        self.kanban.quick_add_subs.retain(|key, _| self.kanban.quick_adds.contains_key(key));
     }
 
     pub(in crate::todo_view) fn stash_column_input(&mut self, cx: &App) {

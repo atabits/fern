@@ -58,25 +58,16 @@ fn unregister_overlay_window(handle: AnyWindowHandle, cx: &mut App) {
     }
 }
 
-pub(crate) fn fallback_overlay_window(cx: &App) -> Option<AnyWindowHandle> {
+pub(crate) fn fallback_overlay_window(
+    cx: &App,
+    available: impl Fn(gpui::WindowId) -> bool,
+) -> Option<AnyWindowHandle> {
     let open = cx.windows();
-    let mounted: Vec<AnyWindowHandle> = cx
-        .try_global::<OverlayWindows>()
-        .map(|m| {
-            m.0.iter()
-                .map(|(h, _)| *h)
-                .filter(|h| open.contains(h))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    if let Some(active) = cx.active_window()
-        && (mounted.is_empty() || mounted.contains(&active))
-    {
-        return Some(active);
-    }
-
-    mounted.first().or_else(|| open.first()).copied()
+    let active = cx.active_window();
+    cx.try_global::<OverlayWindows>()?.0.iter()
+        .map(|(handle, _)| *handle)
+        .filter(|handle| open.contains(handle) && available(handle.window_id()))
+        .min_by_key(|handle| Some(*handle) != active)
 }
 
 struct ActivePromptState {
@@ -418,7 +409,7 @@ impl PluginOverlayView {
 
 impl Render for PluginOverlayView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = fallback_overlay_window(cx).is_none_or(|handle| handle == window.window_handle());
+        let active = fallback_overlay_window(cx, |_| true).is_none_or(|handle| handle == window.window_handle());
         let id = window.window_handle().window_id();
         let visible = |origin: Option<gpui::WindowId>| origin.map_or(active, |owner| owner == id);
         let (active_modal, modal_id, toasts) = PluginBus::global(cx)
@@ -714,6 +705,48 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext, size};
     use plugins::PluginUiEffect;
+
+    #[gpui::test]
+    fn headless_prompts_require_a_mounted_overlay(cx: &mut TestAppContext) {
+        cx.update(theme::init);
+        let prompt = |request_id| PluginUiEffect::Prompt {
+            origin: None,
+            request_id,
+            plugin_id: "one".into(),
+            title: "Name".into(),
+            placeholder: String::new(),
+            default_value: String::new(),
+        };
+        let auxiliary = cx.add_window(|_, cx| TextInput::new(Mode::SingleLine, "", cx));
+        auxiliary.update(cx, |_, window, cx| {
+            window.activate_window();
+            crate::host::apply_ui_effect(prompt(2), cx);
+            assert!(PluginBus::global(cx).is_none_or(|bus| bus.modals.is_empty()));
+        }).unwrap();
+        let owner = cx.add_window(PluginOverlayView::new_in_window);
+        auxiliary.update(cx, |_, window, cx| {
+            window.activate_window();
+            crate::host::apply_ui_effect(prompt(3), cx);
+            assert_eq!(PluginBus::global(cx).unwrap().modals[0].origin, Some(owner.window_id()));
+        }).unwrap();
+        cx.run_until_parked();
+        owner.update(cx, |overlay, _, cx| {
+            overlay.prompt.as_ref().unwrap().input.update(cx, |input, cx| input.set_text("Draft", cx));
+            // The only available overlay is busy. A new headless prompt
+            // must not replace the input the user is still editing.
+            crate::host::apply_ui_effect(prompt(4), cx);
+        }).unwrap();
+        let other = cx.add_window(PluginOverlayView::new_in_window);
+        other.update(cx, |_, window, cx| {
+            window.activate_window();
+            crate::host::apply_ui_effect(prompt(5), cx);
+            assert_eq!(PluginBus::global(cx).unwrap().modals.len(), 2);
+        }).unwrap();
+        cx.run_until_parked();
+        owner.update(cx, |overlay, _, cx| {
+            assert_eq!(overlay.prompt.as_ref().unwrap().input.read(cx).text(), "Draft");
+        }).unwrap();
+    }
 
     #[gpui::test]
     fn pending_prompts_keep_their_input_and_dismiss_independently(cx: &mut TestAppContext) {

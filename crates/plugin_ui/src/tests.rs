@@ -920,6 +920,41 @@ fn plugin_view_reopen_remounts_and_handles_first_click(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn headless_prompt_without_a_window_resolves_as_cancelled(cx: &mut TestAppContext) {
+    let _tmp = setup_host(cx);
+    let manager = cx.read(|cx| PluginHost::global(cx).unwrap().manager().unwrap().clone());
+    let script = UserScript {
+        id: "prompt".into(),
+        name: "Prompt".into(),
+        trigger_kind: "manual".into(),
+        trigger_arg: String::new(),
+        permissions: "[]".into(),
+        code: r#"return (await fern.ui.prompt("Name")) == null;"#.into(),
+        enabled: true,
+        updated_at: 0,
+    };
+    // The test scheduler drains effects on the foreground thread while
+    // the real plugin worker is waiting for the prompt reply.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        tx.send(manager.test_run_script(script, None)).unwrap();
+    });
+    let start = std::time::Instant::now();
+    let result = loop {
+        cx.update(PluginHost::drain_updates_for_test);
+        cx.run_until_parked();
+        if let Ok(result) = rx.recv_timeout(std::time::Duration::from_millis(10)) {
+            break result.unwrap();
+        }
+        assert!(start.elapsed().as_secs() < 5, "headless prompt never resolved");
+    };
+    worker.join().unwrap();
+    assert!(result.ok, "{:?}", result.error);
+    assert_eq!(result.return_value, Some(serde_json::Value::Bool(true)));
+    cx.update(PluginHost::shutdown);
+}
+
+#[gpui::test]
 fn displaced_confirm_resolves_and_escape_dismisses_modal_and_surfaces_view_error(
     cx: &mut TestAppContext,
 ) {

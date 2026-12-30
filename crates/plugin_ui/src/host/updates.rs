@@ -335,7 +335,15 @@ fn present_modal(origin: Option<u64>, modal: PluginModalSpec, cx: &mut App) {
     // Even a prompt from a headless hook must keep the editor in the first
     // window where it appears, otherwise a focus change resets its input.
     let origin = match (origin, &modal.kind) {
-        (None, PluginModalKind::Prompt { .. }) => crate::modal::fallback_overlay_window(cx).map(|w| w.window_id()),
+        (None, PluginModalKind::Prompt { .. }) => {
+            let available = |id| PluginBus::global(cx).and_then(|bus| bus.modal_for(Some(id))).is_none();
+            let Some(owner) = crate::modal::fallback_overlay_window(cx, available) else {
+                // No mounted editor is free. Never displace an unsent prompt.
+                resolve_displaced_modal(modal, false, cx);
+                return;
+            };
+            Some(owner.window_id())
+        }
         _ => origin.map(gpui::WindowId::from),
     };
     if let Some(id) = origin

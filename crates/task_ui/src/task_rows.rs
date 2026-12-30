@@ -227,7 +227,7 @@ fn build_rows_with_placement(
 }
 
 /// What dropping a task onto a group (a kanban column) changes.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DropTarget {
     /// A list section (and its owning list, `None` for Inbox), or unsectioned (`section: None`).
     Section { list: Option<Id>, section: Option<Id> },

@@ -93,7 +93,8 @@ pub enum UndoAction {
 }
 
 impl UndoAction {
-    pub fn apply(&self, store: &Store) -> Result<()> {
+    /// False means the action was stale and must not enter the redo history.
+    pub fn apply(&self, store: &Store) -> Result<bool> {
         match self {
             Self::Reopen { id, cascaded } => {
                 let mut ids = Vec::with_capacity(1 + cascaded.len());
@@ -102,57 +103,66 @@ impl UndoAction {
                 store.reopen_tasks(&ids)
             }
             Self::Restore(id) => store.restore_task(*id),
-            Self::ReopenRepeat { completion, .. } => completion.undo(store),
+            Self::ReopenRepeat { completion, .. } => return completion.undo(store),
             Self::RestoreHorizon { id, before, .. } => {
                 let Some(task) = store.task(*id)? else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 if task.is_deleted() {
-                    return Ok(());
+                    return Ok(false);
                 }
                 store.set_horizon(*id, *before)
             }
             Self::RestoreDeadline { id, before, .. } => {
                 let Some(task) = store.task(*id)? else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 if task.is_deleted() {
-                    return Ok(());
+                    return Ok(false);
                 }
                 store.set_deadline(*id, *before)
             }
             Self::RestoreCompletedAt { id, before, .. } => {
                 let Some(task) = store.task(*id)? else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 if task.is_deleted() || !task.is_completed() {
-                    return Ok(());
+                    return Ok(false);
                 }
                 store.set_completed_at(*id, *before)
             }
             Self::RestoreProjectParent { id, before, .. } => {
                 let lists = store.lists()?;
                 if !lists.iter().any(|l| l.id == *id) {
-                    return Ok(());
+                    return Ok(false);
                 }
                 if let Some(pid) = before.parent
                     && !lists.iter().any(|l| l.id == pid)
                 {
-                    return Ok(());
+                    return Ok(false);
                 }
                 if fern_core::ListTree::build(&lists).would_cycle(*id, before.parent) {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let anchor = before.resolve_anchor(&lists, *id);
                 store.move_list_in_tree(*id, before.parent, anchor)
             }
             Self::RestoreProjectNotes { id, before, .. } => {
                 if !store.lists()?.iter().any(|l| l.id == *id) {
-                    return Ok(());
+                    return Ok(false);
                 }
                 store.set_list_notes(*id, before)
             }
+        }?;
+        Ok(true)
+    }
+
+    pub fn apply_with_feedback(&self, store: &Store, window: gpui::WindowId, cx: &mut gpui::App) -> Result<bool> {
+        let applied = self.apply(store)?;
+        if !applied {
+            crate::plugin_bus::PluginBus::warn_window(window, fern_i18n::t(cx).undo_changed, cx);
         }
+        Ok(applied)
     }
 
     /// Re-applies the original completion or deletion after an undo, returning a fresh `UndoAction`.
@@ -347,7 +357,7 @@ mod tests {
         let UndoAction::ReopenRepeat { copy, .. } = undo else { panic!("missing repeat copy") };
         store.set_notes(copy, "Peer edit").unwrap();
         let cursor = store.changes_since(0).unwrap().1;
-        undo.apply(&store).unwrap();
+        assert!(!undo.apply(&store).unwrap());
         assert_eq!(store.task(copy).unwrap().unwrap().notes, "Peer edit");
         assert_eq!(store.task(id).unwrap().unwrap().due_date, day.succ_opt());
         assert!(store.changes_since(cursor).unwrap().0.is_empty());
@@ -377,7 +387,7 @@ mod tests {
         assert_eq!(after_complete.snoozed_until, None);
 
         // Undo restores due date, in_progress_at, and snoozed_until.
-        undo.apply(&store).unwrap();
+        assert!(undo.apply(&store).unwrap());
         let restored = store.task(task.id).unwrap().unwrap();
         assert_eq!(restored.due_date, Some(day));
         assert!(restored.is_in_progress());
@@ -392,7 +402,7 @@ mod tests {
         store.delete_task(task.id).unwrap();
         store.purge_task(task.id).unwrap();
         assert!(store.task(task.id).unwrap().is_none());
-        undo2.apply(&store).unwrap();
+        assert!(!undo2.apply(&store).unwrap());
         assert!(
             store.task(copy_id).unwrap().is_some(),
             "completed copy must not be deleted when parent was purged"

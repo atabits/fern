@@ -594,7 +594,7 @@ impl TodoView {
             || self.timeline.enabled
             || matches!(self.view, View::Trash | View::Completed | View::WontDo | View::Search(_))
         {
-            self.clear_kanban_quick_adds();
+            self.stash_project_drafts(cx);
             self.kanban.col_scrolls.clear();
             return;
         }
@@ -606,6 +606,11 @@ impl TodoView {
             self.kanban.col_scrolls.entry(col.key.clone()).or_default();
         }
         self.kanban.col_scrolls.retain(|k, _| active_col_keys.contains(k));
+        // A remote archive hides the editors even if the workflow columns remain.
+        if self.is_current_view_archived_list() {
+            self.stash_project_drafts(cx);
+            return;
+        }
         // A section can disappear in another window. Keep the unsent text
         // attached to its original target until it returns or is copied.
         if let Some((key, target, _)) = &self.kanban.column_add
@@ -619,24 +624,22 @@ impl TodoView {
 
     pub(super) fn sync_kanban_quick_adds(&mut self, columns: &[BoardCol], strings: &'static Strings, cx: &mut Context<Self>) {
         if !self.kanban.quick_add {
-            if !self.kanban.quick_adds.is_empty() {
-                self.clear_kanban_quick_adds();
-            }
+            self.retain_board_inputs(&HashMap::new(), cx);
             return;
         }
-        let mut active_keys = HashSet::new();
+        let active = columns.iter().filter_map(|col| {
+            let target = col.drop.as_ref().filter(|t| !matches!(t, DropTarget::Complete))?;
+            Some((col.key.as_str(), target))
+        }).collect();
+        self.retain_board_inputs(&active, cx);
         let window_handle = self.window_handle;
         let view = cx.weak_entity();
-        for col in columns {
-            let Some(target) = col.drop.as_ref().filter(|t| !matches!(t, DropTarget::Complete)) else { continue };
-            let key = col.key.clone();
-            active_keys.insert(key.clone());
-            if let Some(entry) = self.kanban.quick_adds.get_mut(&key) {
-                entry.0 = target.clone();
+        for (key, target) in active {
+            if self.kanban.quick_adds.contains_key(key) {
                 continue;
             }
             let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.add_task, cx));
-            let key_for_sub = key.clone();
+            let key_for_sub = key.to_owned();
             cx.subscribe(&input, |this, input, _: &Changed, cx| {
                 this.track_tab_input(cx);
                 let text = input.read(cx).text().to_owned();
@@ -649,8 +652,10 @@ impl TodoView {
             })
             .detach();
             cx.subscribe(&input, move |this, input, Submitted(text), cx| {
-                if let Some((target, _)) = this.kanban.quick_adds.get(&key_for_sub).cloned() {
-                    this.submit_column_task(text, input, target, false, cx);
+                if let Some((target, active)) = this.kanban.quick_adds.get(&key_for_sub)
+                    && active == &input
+                {
+                    this.submit_column_task(text, input, target.clone(), false, cx);
                 }
             })
             .detach();
@@ -662,10 +667,9 @@ impl TodoView {
                     });
                 });
             });
-            self.kanban.quick_adds.insert(key.clone(), (target.clone(), input));
-            self.kanban.quick_add_subs.insert(key, cancel_sub);
+            self.kanban.quick_adds.insert(key.to_owned(), (target.clone(), input));
+            self.kanban.quick_add_subs.insert(key.to_owned(), cancel_sub);
         }
-        self.retain_board_inputs(&active_keys, cx);
     }
 
     /// A kanban column's "+": a field at the column's top; the task it adds takes the column's

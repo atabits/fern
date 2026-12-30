@@ -63,7 +63,8 @@ impl RepeatCompletion {
         self.copy.id
     }
 
-    pub fn undo(&self, store: &Store) -> Result<()> {
+    /// Returns false without writing if the completion is no longer safe to undo.
+    pub fn undo(&self, store: &Store) -> Result<bool> {
         store.in_tx(|| {
             let task = &self.before;
             let copy = self.copy.id;
@@ -72,7 +73,7 @@ impl RepeatCompletion {
                 || store.is_task_read_only(task.id)?
                 || store.checklists_for_tasks(&[task.id, copy])? != self.checklist
             {
-                return Ok(());
+                return Ok(false);
             }
             // None of these associations exist on a fresh occurrence. A
             // cascading delete would remove them or detach a focus record.
@@ -86,7 +87,7 @@ impl RepeatCompletion {
                 params![copy.to_string(), self.copy_order], |row| row.get(0),
             )?;
             if changed {
-                return Ok(());
+                return Ok(false);
             }
             store.undo_repeat_full(task.id, copy, task.due_date, task.end_date, task.horizon, task.deadline, task.repeat.as_ref())?;
             if task.in_progress_at.is_some() {
@@ -95,7 +96,7 @@ impl RepeatCompletion {
             if let Some(at) = task.snoozed_until {
                 store.snooze_task(task.id, at)?;
             }
-            Ok(())
+            Ok(true)
         })
     }
 }

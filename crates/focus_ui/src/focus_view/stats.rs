@@ -585,6 +585,8 @@ impl FocusView {
                 .min_h_0(),
             )
             .children(self.render_record_dialog(cx))
+            .children(self.render_modal(cx))
+            .when(self.confirm_batch_delete, |el| el.child(self.render_confirm_batch_delete(cx)))
             .when(self.confirm_delete_all, |el| el.child(self.render_confirm_delete_all(cx)))
             .when_some(self.confirm_delete_record.clone(), |el, (id, desc)| {
                 el.child(self.render_confirm_delete_record(id, desc, cx))

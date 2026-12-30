@@ -641,6 +641,9 @@ impl FocusView {
                     .child(
                         div()
                             .id("batch-select-all")
+                            .when(cfg!(test), |el| {
+                                el.debug_selector(|| "batch-select-all".to_owned())
+                            })
                             .cursor_pointer()
                             .child(Label::new(strings.select_all).size(LabelSize::Small).color(Color::Accent))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -653,6 +656,9 @@ impl FocusView {
                         el.child(
                             div()
                                 .id("batch-delete")
+                                .when(cfg!(test), |el| {
+                                    el.debug_selector(|| "batch-delete".to_owned())
+                                })
                                 .cursor_pointer()
                                 .child(Label::new(strings.delete).size(LabelSize::Small).color(Color::Error))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -1172,7 +1178,13 @@ impl FocusView {
                     ListItem::new("focus-batch")
                         .height(px(34.))
                         .start_slot(Icon::new(IconName::ListChecks).color(Color::Muted))
-                        .child(Label::new(strings.batch_management))
+                        .child(
+                            div()
+                                .when(cfg!(test), |el| {
+                                    el.debug_selector(|| "focus-batch-item".to_owned())
+                                })
+                                .child(Label::new(strings.batch_management)),
+                        )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.batch.clear();
                             this.batch_filter = Default::default();

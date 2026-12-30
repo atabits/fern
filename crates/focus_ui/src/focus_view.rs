@@ -1104,6 +1104,41 @@ impl FocusView {
             .into_any_element()
     }
 
+    fn render_confirm_batch_delete(&self, cx: &mut Context<Self>) -> AnyElement {
+        let strings = i18n::t(cx);
+        ConfirmDialog::new(
+            "focus-batch-delete",
+            strings.focus_batch_delete_title,
+            strings.cancel,
+            strings.delete,
+        )
+        .width(px(360.))
+        .description(strings.focus_batch_delete_message)
+        .destructive(true)
+        .on_cancel(cx.listener(|this, _, _, cx| {
+            this.confirm_batch_delete = false;
+            cx.notify();
+        }))
+        .on_confirm(cx.listener(|this, _, _, cx| {
+            this.confirm_batch_delete = false;
+            let ids: Vec<Id> = this.batch.drain().collect();
+            if let Err(err) = this.store.delete_focus_sessions(&ids) {
+                desktop_common::logging::log_error(
+                    "focus_ui",
+                    format!("failed to delete the records: {err:#}"),
+                );
+            }
+            this.set_record_menu(None, cx);
+            this.reload(cx);
+            desktop_common::data_version::data_changed_scoped(
+                cx.entity_id(),
+                desktop_common::data_version::DataScope::FOCUS,
+                cx,
+            );
+        }))
+        .into_any_element()
+    }
+
     pub(super) fn render_confirm_delete_all(&self, cx: &mut Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
         div()
@@ -1466,38 +1501,7 @@ impl Render for FocusView {
             .child(right)
             .children(self.render_record_dialog(cx))
             .children(self.render_modal(cx))
-            .when(self.confirm_batch_delete, |el| {
-                let strings = i18n::t(cx);
-                el.child(
-                    ConfirmDialog::new(
-                        "focus-batch-delete",
-                        strings.focus_batch_delete_title,
-                        strings.cancel,
-                        strings.delete,
-                    )
-                        .width(px(360.))
-                        .description(strings.focus_batch_delete_message)
-                        .destructive(true)
-                        .on_cancel(cx.listener(|this, _, _, cx| {
-                            this.confirm_batch_delete = false;
-                            cx.notify();
-                        }))
-                        .on_confirm(cx.listener(|this, _, _, cx| {
-                            this.confirm_batch_delete = false;
-                            let ids: Vec<Id> = this.batch.drain().collect();
-                            if let Err(err) = this.store.delete_focus_sessions(&ids) {
-                                desktop_common::logging::log_error("focus_ui", format!("failed to delete the records: {err:#}"));
-                            }
-                            this.set_record_menu(None, cx);
-                            this.reload(cx);
-                            desktop_common::data_version::data_changed_scoped(
-                            cx.entity_id(),
-                            desktop_common::data_version::DataScope::FOCUS,
-                            cx,
-                        );
-                        })),
-                )
-            })
+            .when(self.confirm_batch_delete, |el| el.child(self.render_confirm_batch_delete(cx)))
             .when(self.confirm_delete_all, |el| el.child(self.render_confirm_delete_all(cx)))
             .when_some(self.confirm_delete_timer.clone(), |el, (id, name)| {
                 let strings = i18n::t(cx);

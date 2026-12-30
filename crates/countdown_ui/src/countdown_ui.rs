@@ -320,9 +320,17 @@ impl CountdownView {
             .child(
                 h_flex()
                     .gap_1p5()
-                    .child(badge(countdown, color, cx))
+                    .min_w_0()
+                    .max_w_full()
+                    .px_3()
+                    .child(badge(countdown, color, cx).flex_none())
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
+                            .when(cfg!(test), |el| {
+                                el.debug_selector(move || format!("countdown-title-{id}"))
+                            })
                             .text_size(px(16.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .when(has_picture, |el| el.text_color(gpui::white()))
@@ -496,6 +504,7 @@ impl Render for CountdownView {
             (Filter::All, strings.countdown_all),
             (Filter::Kind(CountdownKind::Countdown), strings.countdown_kind_countdown),
             (Filter::Kind(CountdownKind::Anniversary), strings.countdown_kind_anniversary),
+            (Filter::Kind(CountdownKind::Birthday), strings.countdown_kind_birthday),
             (Filter::Kind(CountdownKind::Holiday), strings.countdown_kind_holiday),
         ];
         let shown: Vec<Countdown> = self
@@ -696,6 +705,7 @@ impl Render for CountdownView {
                 el.child(
                     h_flex()
                         .flex_none()
+                        .flex_wrap()
                         .px(px(20.))
                         .pt_2()
                         .gap_1()
@@ -705,6 +715,9 @@ impl Render for CountdownView {
                             let selected = self.filter == filter;
                             div()
                                 .id(label)
+                                .when(cfg!(test) && filter == Filter::Kind(CountdownKind::Birthday), |el| {
+                                    el.debug_selector(|| "birthday-filter".to_owned())
+                                })
                                 .h(px(32.))
                                 .px_3()
                                 .flex()

@@ -1137,6 +1137,7 @@ impl CalendarView {
                         h_flex()
                             .relative()
                             .flex_1()
+                            .min_w_0()
                             .items_stretch()
                             .min_h_0()
                             .child(

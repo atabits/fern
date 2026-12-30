@@ -2924,3 +2924,45 @@ fn grid_respects_holidays_even_when_countdown_cards_are_hidden(cx: &mut TestAppC
         assert_eq!(cal.agenda[0].0, day(17));
     });
 }
+
+#[gpui::test]
+fn month_rows_fit_after_importing_long_titles_and_urls(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let long = "Unbroken".repeat(80);
+    store
+        .import_ticktick(&format!(
+            "List Name,Title,Start Date,Due Date,Is All Day,Is Floating\n\
+         Inbox,https://example.com/{long},2026-11-03T12:00:00Z,2026-11-03T12:00:00Z,true,true\n\
+         Inbox,{long},2026-11-11T12:00:00Z,2026-11-13T12:00:00Z,true,true"
+        ))
+        .unwrap();
+    let tasks = store.tasks().unwrap();
+    assert_eq!(tasks.len(), 2);
+    cx.update(theme::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut cal = CalendarView::new(store, window, cx);
+        cal.month = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+        cal.reload(cx);
+        cal
+    });
+    let weeks = cx.update(|_, cx| view.read(cx).month_grid_weeks(cx));
+    for width in [1200., 820., 600.] {
+        cx.update(|_, cx| {
+            desktop_common::ActivePreferences::update(cx, |p| p.week_numbers = width == 820.)
+        });
+        cx.simulate_resize(size(px(width), px(920.)));
+        cx.run_until_parked();
+        for task in &tasks {
+            assert!(
+                cx.debug_bounds(format!("calendar-task-{}", task.id).leak())
+                    .is_some()
+            );
+        }
+        for week in &weeks {
+            let last = cx
+                .debug_bounds(format!("calendar-day-{}", week[6]).leak())
+                .unwrap();
+            assert!(last.right() <= px(width + 1.), "{width}: {last:?}");
+        }
+    }
+}

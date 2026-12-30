@@ -404,7 +404,14 @@ impl TodoView {
                             action_chip("batch-merge", IconName::ListChecks, strings.batch_merge, false, None)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let ids = this.selected_task_ids();
-                                    let merged = this.check(this.store.batch_merge_tasks(&ids)).flatten();
+                                    let result = this.store.batch_merge_tasks(&ids).map_err(|err| {
+                                        if err.is::<fern_core::store::MergeIntoDescendant>() {
+                                            anyhow::Error::msg(strings.batch_merge_into_subtask)
+                                        } else {
+                                            err
+                                        }
+                                    });
+                                    let merged = this.check(result).flatten();
                                     if let Some(target_id) = merged {
                                         this.multi_selected.clear();
                                         this.batch_menu = None;
@@ -412,6 +419,8 @@ impl TodoView {
                                         this.reload(cx);
                                         this.select(target_id, cx);
                                         crate::data_version::data_changed(cx.entity_id(), cx);
+                                    } else {
+                                        cx.notify();
                                     }
                                 })),
                         )

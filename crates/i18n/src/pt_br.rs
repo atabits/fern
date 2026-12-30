@@ -1128,6 +1128,7 @@ pub const PT_BR: Strings = Strings {
     batch_complete: "Concluir",
     batch_reopen: "Reabrir",
     batch_merge: "Mesclar tarefas",
+    batch_merge_into_subtask: "Não é possível mesclar uma tarefa em uma de suas subtarefas.",
     in_progress: "Em Andamento",
     mark_in_progress: "Marcar como Em Andamento",
     clear_in_progress: "Remover Em Andamento",

@@ -385,7 +385,8 @@ impl Store {
             let new_parent = if target.parent.is_none() { Some(into) } else { None };
             self.conn.execute("INSERT OR IGNORE INTO task_tags (task_id, tag) SELECT task_id, ?2 FROM task_tags WHERE tag = ?1", params![from, into])?;
             self.conn.execute("DELETE FROM task_tags WHERE tag = ?1", [from])?;
-            self.conn.execute("UPDATE tags SET parent = ?2 WHERE parent = ?1 AND name != ?3", params![from, new_parent, into])?;
+            // A child receiving its parent is promoted along with its siblings.
+            self.conn.execute("UPDATE tags SET parent = ?2 WHERE parent = ?1", params![from, new_parent])?;
             self.conn.execute("DELETE FROM tags WHERE name = ?1", [from])?;
             self.prune_tag_order(from)?;
             self.update_matrix_rules_for_tag_rename(from, into)?;

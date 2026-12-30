@@ -1302,6 +1302,7 @@ pub struct Strings {
     pub batch_complete: &'static str,
     pub batch_reopen: &'static str,
     pub batch_merge: &'static str,
+    pub batch_merge_into_subtask: &'static str,
     pub in_progress: &'static str,
     pub mark_in_progress: &'static str,
     pub clear_in_progress: &'static str,

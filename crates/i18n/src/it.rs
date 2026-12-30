@@ -1128,6 +1128,7 @@ pub const IT: Strings = Strings {
     batch_complete: "Completa",
     batch_reopen: "Riapri",
     batch_merge: "Unisci attività",
+    batch_merge_into_subtask: "Non puoi unire un’attività a una delle sue sottoattività usando quest’ultima come destinazione.",
     in_progress: "In corso",
     mark_in_progress: "Segna come In corso",
     clear_in_progress: "Rimuovi In corso",

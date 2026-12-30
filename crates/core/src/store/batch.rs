@@ -5,6 +5,18 @@ use crate::model::{Id, Kind, Priority, Task};
 
 use super::Store;
 
+/// The selected destination would be trashed with one of its ancestors.
+#[derive(Debug)]
+pub struct MergeIntoDescendant;
+
+impl std::fmt::Display for MergeIntoDescendant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cannot merge a task into its own descendant")
+    }
+}
+
+impl std::error::Error for MergeIntoDescendant {}
+
 impl Store {
     /// Completes or reopens all given tasks inside one transaction.
     pub fn batch_complete(&self, ids: &[Id], completed: bool) -> Result<()> {
@@ -177,7 +189,8 @@ impl Store {
 
     /// Merges multiple selected tasks into the first task: subsequent tasks (and their checklist
     /// items) become checklist items on the first task, their tags and notes are merged in, and
-    /// the absorbed tasks are moved to the Trash.
+    /// the absorbed tasks are moved to the Trash. Reject the whole merge if trashing an
+    /// ancestor would also trash the target.
     pub fn batch_merge_tasks(&self, ids: &[Id]) -> Result<Option<Id>> {
         if ids.len() < 2 {
             return Ok(None);
@@ -198,6 +211,12 @@ impl Store {
                 let Some(other) = self.task(other_id)? else {
                     continue;
                 };
+                if target.parent_id.is_some() {
+                    anyhow::ensure!(
+                        !self.descendants(other.id)?.contains(&target.id),
+                        MergeIntoDescendant
+                    );
+                }
                 if !other.title.trim().is_empty() {
                     let added = self.add_checklist_item(target.id, other.title.trim(), None)?;
                     if other.is_completed() {

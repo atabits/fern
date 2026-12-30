@@ -1128,6 +1128,7 @@ pub const PL: Strings = Strings {
     batch_complete: "Ukończ",
     batch_reopen: "Otwórz ponownie",
     batch_merge: "Scal zadania",
+    batch_merge_into_subtask: "Nie można scalić zadania z jego podzadaniem, jeśli celem jest podzadanie.",
     in_progress: "W trakcie",
     mark_in_progress: "Oznacz jako w trakcie",
     clear_in_progress: "Usuń status „W trakcie”",

@@ -1135,6 +1135,7 @@ pub static RU: Strings = Strings {
     batch_complete: "Выполнить",
     batch_reopen: "Открыть снова",
     batch_merge: "Объединить задачи",
+    batch_merge_into_subtask: "Нельзя объединить задачу с подзадачей, выбрав подзадачу основной.",
     in_progress: "В работе",
     mark_in_progress: "Отметить «В работе»",
     clear_in_progress: "Снять «В работе»",

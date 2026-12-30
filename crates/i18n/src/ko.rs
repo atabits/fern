@@ -1128,6 +1128,7 @@ pub const KO: Strings = Strings {
     batch_complete: "완료",
     batch_reopen: "다시 열기",
     batch_merge: "할 일 병합",
+    batch_merge_into_subtask: "할 일을 자신의 하위 할 일로 병합할 수 없습니다.",
     in_progress: "진행 중",
     mark_in_progress: "진행 중으로 표시",
     clear_in_progress: "진행 중 해제",

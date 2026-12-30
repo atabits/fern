@@ -1124,6 +1124,7 @@ pub static ZH_CN: Strings = Strings {
     batch_complete: "完成",
     batch_reopen: "重新打开",
     batch_merge: "合并任务",
+    batch_merge_into_subtask: "不能将任务合并到它的子任务中。",
     in_progress: "进行中",
     mark_in_progress: "标记为进行中",
     clear_in_progress: "取消进行中",

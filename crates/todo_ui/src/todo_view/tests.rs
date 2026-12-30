@@ -6593,3 +6593,43 @@ fn workspace_disk_reload_tracks_project_moves_deletions_and_late_selection(cx: &
         assert_eq!(view.unavailable_task_text(cx), "Unsent in Client");
     }).unwrap();
 }
+
+#[gpui::test]
+fn batch_merge_cannot_trash_the_selected_target(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let parent = store.add_task("Parent").unwrap().id;
+    let child = store.add_subtask(parent, "Child").unwrap().id;
+    cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::Ru));
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    cx.simulate_resize(gpui::size(px(1300.), px(800.)));
+    view.update(cx, |v, cx| v.set_view(View::All, cx));
+    cx.run_until_parked();
+    for (id, shift) in [(parent, false), (child, true)] {
+        let row = cx.debug_bounds(format!("task-row-{id}").leak()).unwrap();
+        cx.simulate_click(
+            point(row.right() - px(60.), row.center().y),
+            Modifiers {
+                shift,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+    }
+    cx.update(|_, cx| assert_eq!(view.read(cx).selected_task_ids(), [child, parent]));
+    let merge = cx.debug_bounds("batch-merge").unwrap().center();
+    cx.simulate_click(merge, Modifiers::default());
+    cx.run_until_parked();
+    assert!(!store.task(child).unwrap().unwrap().is_deleted());
+    assert!(!store.task(parent).unwrap().unwrap().is_deleted());
+    cx.update(|_, cx| {
+        let view = view.read(cx);
+        assert_eq!(
+            view.error.as_deref(),
+            Some(i18n::t(cx).batch_merge_into_subtask)
+        );
+        assert_eq!(view.selected_task_ids(), [child, parent]);
+    });
+}

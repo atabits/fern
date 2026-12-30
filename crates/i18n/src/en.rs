@@ -1128,6 +1128,7 @@ pub static EN: Strings = Strings {
     batch_complete: "Complete",
     batch_reopen: "Reopen",
     batch_merge: "Merge tasks",
+    batch_merge_into_subtask: "You can’t merge a task into one of its subtasks.",
     in_progress: "In Progress",
     mark_in_progress: "Mark as In Progress",
     clear_in_progress: "Clear In Progress",

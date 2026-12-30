@@ -213,7 +213,13 @@ impl PluginBus {
     }
 
     pub fn open_modal_for(&mut self, origin: Option<WindowId>, spec: PluginModalSpec) -> Option<PluginModalSpec> {
-        let previous = self.modal_for(origin).map(|m| m.id).and_then(|id| self.take_modal(id));
+        // A window can replace its own overlay or the same plugin's global
+        // dialog. Preserve other plugins' global dialogs shown as a fallback.
+        let previous = self
+            .modal_for(origin)
+            .filter(|m| m.origin == origin || m.spec.plugin_id == spec.plugin_id)
+            .map(|m| m.id)
+            .and_then(|id| self.take_modal(id));
         self.next_modal_id += 1;
         self.modals.push(PluginModal { id: self.next_modal_id, origin, spec });
         previous

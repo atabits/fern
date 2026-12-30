@@ -6641,3 +6641,91 @@ fn batch_merge_cannot_trash_the_selected_target(cx: &mut TestAppContext) {
         assert_eq!(view.selected_task_ids(), [child, parent]);
     });
 }
+
+#[gpui::test]
+fn slow_hook_only_consumes_the_original_board_draft(cx: &mut TestAppContext) {
+    use desktop_common::plugin_bus::{PluginHookDecision as Decision, PluginHooksGlobal};
+    use std::sync::Arc;
+
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let list = store.create_list("Board").unwrap().id;
+    let section = store.add_list_section(Some(list), "Doing").unwrap().id;
+    let key = format!("sec:{section}");
+    store
+        .set_setting(&format!("kanban:list:{list}"), "1")
+        .unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        PluginHooksGlobal::set_global(
+            PluginHooksGlobal::new(
+                Arc::new(|_| Ok(Decision::Allow)),
+                Arc::new(|_| Ok(Decision::Allow)),
+                Arc::new(|_| Ok(Decision::Allow)),
+            ),
+            cx,
+        );
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    for (come_back, replacement) in [(false, ""), (true, ""), (true, "Next"), (false, "Next")] {
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.select_view(View::List(list), window, cx);
+                if !v.kanban.quick_add {
+                    v.toggle_kanban_quick_add(cx);
+                }
+                let (target, input) = v.kanban.quick_adds[&key].clone();
+                input.update(cx, |input, cx| input.set_text("Sent", cx));
+                v.submit_column_task("Sent", input, target, false, cx);
+                assert!(v.quick_add.submitting_task);
+                v.select_view(View::Inbox, window, cx);
+                v.quick_add
+                    .input
+                    .update(cx, |input, cx| input.set_text("Sent", cx));
+                if come_back || !replacement.is_empty() {
+                    v.select_view(View::List(list), window, cx);
+                    if !replacement.is_empty() {
+                        v.kanban.quick_adds[&key]
+                            .1
+                            .update(cx, |input, cx| input.set_text(replacement, cx));
+                    }
+                    if !come_back {
+                        v.select_view(View::Inbox, window, cx);
+                    }
+                }
+            })
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                assert!(!v.quick_add.submitting_task);
+                v.select_view(View::Inbox, window, cx);
+                assert_eq!(v.quick_add.input.read(cx).text(), "Sent");
+                v.select_view(View::List(list), window, cx);
+                assert_eq!(v.kanban.quick_adds[&key].1.read(cx).text(), replacement);
+            })
+        });
+    }
+
+    // Temporary inputs are parked as entities. A successful submit should
+    // close the original editor, without reviving it when returning to the tab.
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let target = v.kanban.quick_adds[&key].0.clone();
+            v.toggle_kanban_quick_add(cx);
+            v.start_column_add(key, target, window, cx);
+            let input = &v.kanban.column_add.as_ref().unwrap().2;
+            input.update(cx, |field, cx| field.set_text("Temporary", cx));
+            v.commit_column_add(cx);
+            assert!(v.quick_add.submitting_task);
+            v.select_view(View::Inbox, window, cx);
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.select_view(View::List(list), window, cx);
+            assert!(v.kanban.column_add.is_none());
+        })
+    });
+    assert_eq!(store.tasks().unwrap().len(), 5);
+}

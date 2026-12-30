@@ -225,6 +225,49 @@ impl TodoView {
         true
     }
 
+    /// Temporary column editors keep their identity when parked.
+    pub(in crate::todo_view) fn close_submitted_column(&mut self, input: &Entity<TextInput>) {
+        if self
+            .kanban
+            .column_add
+            .as_ref()
+            .is_some_and(|(_, _, field)| field == input)
+        {
+            self.kanban.column_add = None;
+        } else {
+            self.projects.pending.columns.retain(|_, columns| {
+                columns.retain(|saved| &saved.input != input);
+                !columns.is_empty()
+            });
+        }
+    }
+
+    /// A permanent column is either a parked text snapshot or a live field.
+    /// The same column key can be reused by a different project or drop target.
+    pub(in crate::todo_view) fn finish_board_add(
+        &mut self,
+        view: &View,
+        key: String,
+        target: &DropTarget,
+        text: &str,
+    ) -> Option<Entity<TextInput>> {
+        if view == &self.view
+            && let Some((current, input)) = self.kanban.quick_adds.get(&key)
+            && current == target
+        {
+            return Some(input.clone());
+        }
+        let drafts = self.projects.drafts.get_mut(view)?;
+        let slot = (key, target.clone());
+        if drafts.get(&slot).is_some_and(|saved| saved == text) {
+            drafts.remove(&slot);
+            if drafts.is_empty() {
+                self.projects.drafts.remove(view);
+            }
+        }
+        None
+    }
+
     pub(super) fn has_tab_draft(&self, view: &View, cx: &App) -> bool {
         let pending = &self.projects.pending;
         let typed = |input: &Entity<TextInput>| !input.read(cx).text().trim().is_empty();

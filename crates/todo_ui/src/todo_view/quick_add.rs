@@ -338,10 +338,8 @@ impl TodoView {
 
     fn finish_input(&mut self, column: Option<&ColumnInput>) {
         if let Some(column) = column {
-            if column.close_after_save && self.kanban.column_add.as_ref()
-                .is_some_and(|(_, _, input)| input == &column.input)
-            {
-                self.kanban.column_add = None;
+            if column.close_after_save {
+                self.close_submitted_column(&column.input);
             }
         } else {
             self.quick_add.due = None;
@@ -373,6 +371,13 @@ impl TodoView {
             }
             self.quick_add.submitting_task = true;
             let original_input = input.read(cx).text().to_owned();
+            // Permanent board inputs can be recreated when switching tabs.
+            let board_key = column.as_ref().and_then(|_| {
+                self.kanban
+                    .quick_adds
+                    .iter()
+                    .find_map(|(key, (_, field))| (field == &input).then(|| key.clone()))
+            });
             let raw_text = text.to_owned();
             let view = self.view.clone();
             let active_inline_project = self.active_inline_project;
@@ -470,13 +475,22 @@ impl TodoView {
                         return;
                     };
                     // A slow plugin may finish after the user has begun the next draft.
-                    let background = column.is_none()
-                        && this.finish_background_add(&view, &original_input, &draft_snapshot);
-                    if !background && input.read(cx).text() == original_input
-                        && (column.is_some() || this.quick_add.draft == draft_snapshot)
+                    let submitted = match (&column, board_key) {
+                        (Some(column), Some(key)) => {
+                            this.finish_board_add(&view, key, &column.target, &original_input)
+                        }
+                        (Some(_), None) => Some(input),
+                        (None, _) => {
+                            let parked =
+                                this.finish_background_add(&view, &original_input, &draft_snapshot);
+                            (!parked && this.quick_add.draft == draft_snapshot).then_some(input)
+                        }
+                    };
+                    if let Some(field) =
+                        submitted.filter(|field| field.read(cx).text() == original_input)
                     {
                         this.finish_input(column.as_ref());
-                        input_to_clear = Some(input);
+                        input_to_clear = Some(field);
                     }
                     if column.is_none() {
                         this.attach_draft_files(task.id, draft_snapshot.files, cx);

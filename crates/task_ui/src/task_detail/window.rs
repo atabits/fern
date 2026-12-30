@@ -79,8 +79,9 @@ impl EditorWindow {
                 if this.is_read_only() {
                     return;
                 }
-                if !text.trim().is_empty() {
-                    this.save(cx, |store, id| store.add_subtask(id, text).map(|_| ()));
+                if !text.trim().is_empty()
+                    && this.save(cx, |store, id| store.add_subtask(id, text).map(|_| ()))
+                {
                     input.update(cx, |input, cx| input.clear(window, cx));
                     this.sync_subtasks();
                 }

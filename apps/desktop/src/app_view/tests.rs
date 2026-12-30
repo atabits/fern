@@ -1310,6 +1310,44 @@ fn toggle_fullscreen_updates_window_state_without_overwriting_saved_bounds(cx: &
 }
 
 #[gpui::test]
+fn search_task_timeout_keeps_the_original_query_for_retry(cx: &mut gpui::TestAppContext) {
+    use desktop_common::plugin_bus::{PluginHookDecision as Decision, PluginHooksGlobal};
+    use std::sync::Arc;
+
+    cx.update(|cx| {
+        theme::init(cx);
+        crate::keymap::load_default(&assets::Assets, cx).unwrap();
+        PluginHooksGlobal::set_global(PluginHooksGlobal::new(
+            Arc::new(|draft| {
+                assert_eq!(draft["title"], "Transformed");
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout.into())
+            }),
+            Arc::new(|_| Ok(Decision::Allow)),
+            Arc::new(|_| Ok(Decision::Modify("Transformed".into()))),
+        ), cx);
+    });
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let (app, cx) = cx.add_window_view(|window, cx| AppView::new(store.clone(), false, window, cx));
+    cx.update(|window, cx| app.update(cx, |view, cx| view.open_search(window, cx)));
+    cx.simulate_input("Original query");
+    // Reopen Search before the background hook replies.
+    cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx));
+    cx.update(|window, cx| app.update(cx, |view, cx| view.open_search(window, cx)));
+    cx.simulate_input("Newer query");
+    assert!(store.tasks().unwrap().is_empty());
+    cx.update(|_, cx| PluginHooksGlobal::clear_global(cx));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(store.tasks().unwrap()[0].title, "Newer query");
+
+    cx.update(|window, cx| app.update(cx, |view, cx| view.open_search(window, cx)));
+    cx.simulate_keystrokes("enter");
+    let tasks = store.tasks().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks.iter().filter(|task| task.title == "Original query").count(), 1);
+    cx.update(|_, cx| assert!(app.read(cx).search.is_none()));
+}
+
+#[gpui::test]
 fn search_modal_backdrop_blocks_background_clicks_and_dismisses_on_outside_click(
     cx: &mut gpui::TestAppContext,
 ) {

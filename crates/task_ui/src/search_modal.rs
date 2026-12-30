@@ -282,7 +282,6 @@ impl SearchModal {
         cx.emit(event);
     }
 
-    #[cfg(debug_assertions)]
     pub fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
         let query = query.to_owned();
         self.input.update(cx, |input, cx| input.set_text(query, cx));

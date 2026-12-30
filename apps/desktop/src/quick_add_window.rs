@@ -776,6 +776,63 @@ mod tests {
     }
 
     #[gpui::test]
+    fn quick_add_keeps_cancelled_prompt_lines_for_retry(cx: &mut gpui::TestAppContext) {
+        use desktop_common::plugin_bus::{PluginHookDecision as Decision, PluginHooksGlobal};
+        use std::sync::Arc;
+
+        cx.update(theme::init);
+        let store = Rc::new(fern_core::Store::open_in_memory().unwrap());
+        let main = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+        let launcher = cx.add_window(|window, cx| QuickAddWindow::new(main, window, cx));
+        cx.update(|cx| {
+            WindowRegistry::set_quick_add(Some(launcher), cx);
+            PluginHooksGlobal::set_global(PluginHooksGlobal::new(
+                Arc::new(|draft| Ok(if draft["title"] == "Changed" {
+                    Decision::Cancel(String::new())
+                } else {
+                    Decision::Allow
+                })),
+                Arc::new(|_| Ok(Decision::Allow)),
+                Arc::new(|line| Ok(match line.as_str() {
+                    Some("Prompt") => Decision::Cancel(String::new()),
+                    Some("Original") => Decision::Modify("Changed".into()),
+                    _ => Decision::Allow,
+                })),
+            ), cx);
+        });
+        launcher.update(cx, |qa, window, cx| {
+            qa.input.update(cx, |input, cx| input.set_text("Prompt", cx));
+            qa.submit(window, cx);
+        }).unwrap();
+        cx.run_until_parked();
+        assert!(store.tasks().unwrap().is_empty());
+        assert_eq!(cx.read(WindowRegistry::quick_add), Some(launcher));
+        launcher.update(cx, |qa, window, cx| {
+            assert!(!qa.submitting && !qa.input.read(cx).is_read_only());
+            assert_eq!(qa.input.read(cx).text(), "Prompt");
+            qa.input.update(cx, |input, cx| input.clear(window, cx));
+            qa.batch_lines = vec!["Prompt".into(), "Saved".into(), "Original".into()];
+            qa.submit(window, cx);
+        }).unwrap();
+        cx.run_until_parked();
+        assert_eq!(store.tasks().unwrap().len(), 1);
+        assert_eq!(cx.read(WindowRegistry::quick_add), Some(launcher));
+        launcher.update(cx, |qa, window, cx| {
+            assert!(!qa.submitting && !qa.input.read(cx).is_read_only());
+            assert_eq!(qa.batch_lines, ["Prompt", "Original"]);
+            PluginHooksGlobal::clear_global(cx);
+            qa.submit(window, cx);
+        }).unwrap();
+        cx.run_until_parked();
+        let tasks = store.tasks().unwrap();
+        assert_eq!(tasks.len(), 3);
+        for title in ["Prompt", "Saved", "Original"] {
+            assert_eq!(tasks.iter().filter(|task| task.title == title).count(), 1);
+        }
+        assert!(cx.read(WindowRegistry::quick_add).is_none());
+    }
+
+    #[gpui::test]
     fn quick_add_keeps_only_failed_lines_for_retry_after_plugin_changes(cx: &mut gpui::TestAppContext) {
         use desktop_common::plugin_bus::{PluginHookDecision as Decision, PluginHooksGlobal};
         use std::sync::Arc;

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use desktop_common::plugin_bus::PluginBus;
@@ -112,6 +112,7 @@ pub struct AppView {
     title_bar: gpui::Entity<TitleBar>,
     pub(crate) search: Option<gpui::Entity<SearchModal>>,
     search_return_focus: Option<gpui::FocusHandle>,
+    failed_search_tasks: VecDeque<String>,
     draft_exit: Option<draft_exit::DraftExit>,
     pub(crate) account_menu_open: bool,
     window_switcher: Option<chrome::WindowSwitcher>,
@@ -414,6 +415,7 @@ impl AppView {
             window_drag: Default::default(),
             search: None,
             search_return_focus: None,
+            failed_search_tasks: VecDeque::new(),
             draft_exit: None,
             account_menu_open: false,
             window_switcher: None,
@@ -674,11 +676,18 @@ impl AppView {
     }
 
     pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search.is_none() && self.section == Section::Tasks {
+        if let Some(search) = &self.search {
+            window.focus(&search.focus_handle(cx), cx);
+            return;
+        }
+        if self.section == Section::Tasks {
             self.search_return_focus = window.focused(cx);
         }
         let selection = self.selected_window_target(window, cx);
         let search = cx.new(|cx| SearchModal::new(self.store.clone(), cx).with_window_commands(selection, self.features, window, cx));
+        if let Some(query) = self.failed_search_tasks.pop_front() {
+            search.update(cx, |search, cx| search.set_query(&query, cx));
+        }
         cx.subscribe_in(&search, window, |this, _, event, window, cx| {
             this.close_search(window, cx);
             match event {
@@ -723,11 +732,13 @@ impl AppView {
                             lists,
                             preferences,
                             move |created, failed, cx| {
-                                if created {
-                                    let _ = win.update(cx, |view, window, cx| view.select(target, window, cx));
-                                }
                                 if !failed.is_empty() {
+                                    // A newer search may already be open. Restore each
+                                    // unsaved query on the next open in its own window.
+                                    let _ = win.update(cx, |view, _, _| view.failed_search_tasks.extend(failed));
                                     crate::quick_add_window::notify_save_failure(cx);
+                                } else if created {
+                                    let _ = win.update(cx, |view, window, cx| view.select(target, window, cx));
                                 }
                             },
                             cx,
@@ -735,6 +746,7 @@ impl AppView {
                     } else if this.add_quick_task_with(&query, None, None, None, cx) {
                         this.select(target, window, cx);
                     } else {
+                        this.failed_search_tasks.push_back(query);
                         crate::quick_add_window::notify_save_failure(cx);
                     }
                 }

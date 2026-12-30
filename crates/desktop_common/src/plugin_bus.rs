@@ -576,8 +576,8 @@ pub fn run_quick_add_hooks(
     );
 }
 
-/// The desktop reports whether each write committed. Keep failed source lines
-/// available for retry, excluding successful writes and plugin cancellations.
+/// The desktop reports whether each write committed. Keep the original text
+/// of every unsaved line. A hook can cancel when no prompt editor is free.
 #[allow(clippy::too_many_arguments)]
 pub fn run_quick_add_hooks_with_parent(
     lines: Vec<String>,
@@ -621,6 +621,7 @@ pub fn run_quick_add_hooks_with_parent(
                         let fallback = i18n::t(cx).plugins_task_create_cancelled;
                         push_hook_cancel_toast(&reason, fallback, cx);
                     });
+                    failed.push(original);
                     continue;
                 }
                 Ok(PluginHookDecision::Modify(val)) => {
@@ -653,6 +654,7 @@ pub fn run_quick_add_hooks_with_parent(
                         let fallback = i18n::t(cx).plugins_task_create_cancelled;
                         push_hook_cancel_toast(&reason, fallback, cx);
                     });
+                    failed.push(original);
                     continue;
                 }
                 Ok(PluginHookDecision::Modify(json)) => {

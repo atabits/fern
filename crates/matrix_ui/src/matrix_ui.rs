@@ -76,6 +76,7 @@ pub struct MatrixView {
     pub(crate) name_input: Entity<TextInput>,
     pub(crate) emoji_picker_open: bool,
     adding: Option<(usize, Entity<TextInput>)>,
+    parked_adds: [Option<Entity<TextInput>>; 4],
     notice: Option<MatrixNotice>,
     header_menu: bool,
     show_completed: bool,
@@ -150,6 +151,7 @@ impl MatrixView {
             name_input,
             emoji_picker_open: false,
             adding: None,
+            parked_adds: Default::default(),
             notice: None,
             header_menu: false,
             show_completed: false,
@@ -399,6 +401,22 @@ impl MatrixView {
     }
 
     fn start_add(&mut self, quadrant: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // Keep the actual editor so a pending save can clear its own draft
+        // on success even after the user has switched quadrants.
+        if let Some((previous, input)) = self.adding.take()
+            && !input.read(cx).text().is_empty()
+        {
+            self.parked_adds[previous] = Some(input);
+        }
+        let input = self.parked_adds[quadrant].take()
+            .unwrap_or_else(|| Self::new_add_input(quadrant, window, cx));
+        window.focus(&input.focus_handle(cx), cx);
+        self.adding = Some((quadrant, input));
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn new_add_input(quadrant: usize, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextInput> {
         let strings = i18n::t(cx);
         let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.matrix_add_placeholder, cx).without_cancel());
         cx.subscribe(&input, |this, input, _: &desktop_common::text_input::Changed, cx| {
@@ -411,16 +429,13 @@ impl MatrixView {
         })
         .detach();
         cx.subscribe_in(&input, window, move |this, input, Submitted(title), window, cx| {
-            if title.trim().is_empty() {
+            if this.submitting_quadrant_task || title.trim().is_empty() {
                 return;
             }
             let today = Local::now().date_naive();
             if let Some(hooks) = desktop_common::plugin_bus::PluginHooksGlobal::global(cx)
                 .filter(desktop_common::plugin_bus::PluginHooksGlobal::is_active)
             {
-                if this.submitting_quadrant_task {
-                    return;
-                }
                 this.submitting_quadrant_task = true;
                 let raw_title = title.clone();
                 let submitted = title.clone();
@@ -566,10 +581,7 @@ impl MatrixView {
             this.notice = this.destination_notice(quadrant, &task, today, i18n::t(cx));
         })
         .detach();
-        window.focus(&input.focus_handle(cx), cx);
-        self.adding = Some((quadrant, input));
-        self.notice = None;
-        cx.notify();
+        input
     }
 
     fn destination_notice(&self, quadrant: usize, task: &Task, today: NaiveDate, strings: &Strings) -> Option<MatrixNotice> {
@@ -714,7 +726,7 @@ impl MatrixView {
             return true;
         } else if self.menu.take().is_some()
             || std::mem::take(&mut self.header_menu)
-            || self.adding.take().is_some()
+            || (!self.submitting_quadrant_task && self.adding.take().is_some())
             || self.notice.take().is_some()
         {
             cx.notify();

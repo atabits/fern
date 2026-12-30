@@ -53,14 +53,14 @@ fn visible_timeline_bar(task: &Task, days: &[NaiveDate]) -> Option<(usize, usize
 impl TodoView {
     pub(super) fn toggle_timeline_weekends(&mut self, cx: &mut Context<Self>) {
         let next = !self.timeline.show_weekends;
-        let result = self.store.set_setting("timeline_show_weekends", if next { "1" } else { "0" });
+        let result = self.set_layout_setting("timeline_show_weekends", if next { "1" } else { "0" });
         self.check(result);
         self.timeline.show_weekends = next;
         self.timeline_visibility_changed(cx);
     }
 
     pub(super) fn set_timeline_color_by(&mut self, choice: ColorBy, cx: &mut Context<Self>) {
-        let result = self.store.set_setting("timeline_color_by", choice.code());
+        let result = self.set_layout_setting("timeline_color_by", choice.code());
         self.check(result);
         self.timeline.color_by = choice;
         cx.notify();
@@ -72,7 +72,7 @@ impl TodoView {
             .map(str::trim)
             .filter(|z| !z.is_empty() && crate::calendar::is_valid_timezone(z))
             .map(str::to_owned);
-        let result = self.store.set_setting("timeline_secondary_tz", cleaned.as_deref().unwrap_or(""));
+        let result = self.set_layout_setting("timeline_secondary_tz", cleaned.as_deref().unwrap_or(""));
         self.check(result);
         self.timeline.secondary_tz = cleaned;
         self.timeline.tz_menu = false;
@@ -267,7 +267,7 @@ impl TodoView {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.timeline.scale = i;
                                     this.timeline.scale_menu_open = false;
-                                    let result = this.store.set_setting(&format!("timeline_scale:{}", this.view_key()), &i.to_string());
+                                    let result = this.set_layout_setting(&format!("timeline_scale:{}", this.view_key()), &i.to_string());
                                     this.check(result);
                                     this.timeline_visibility_changed(cx);
                                 }))

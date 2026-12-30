@@ -33,24 +33,28 @@ pub(crate) use fern_i18n as i18n;
 mod profile;
 mod quick_add_window;
 mod reminders;
+mod runtime;
 mod settings_window;
 mod shutdown;
 mod sidebar;
 #[cfg(any(windows, unix))]
 mod single_instance;
+mod sync_loop;
 mod title_bar;
 mod tray;
 mod updater;
+mod window_registry;
+mod window_router;
 mod zoom_platform;
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use anyhow::Result;
 use fern_core::Store;
-use gpui::{App, WindowOptions, prelude::*, px, size};
+use gpui::{App, prelude::*};
 
-use crate::app_view::AppView;
+use crate::window_router::WindowRouter;
+use crate::runtime::AppRuntime;
 use assets::Assets;
 use crate::i18n::{CurrentLocale, Locale};
 
@@ -166,32 +170,6 @@ fn apply_initial_theme(selection: &fern_core::ThemeSelection, system_dark: bool,
     theme::set_arc(resolved, cx);
 }
 
-fn init_plugin_host(safe_mode: bool, db_path: PathBuf, locale: &str, cx: &mut App) {
-    use theme::ActiveTheme as _;
-    user_themes::set_plugin_themes_provider(
-        |cx| {
-            let plugins = plugin_ui::PluginHost::global(cx)?.plugins_arc();
-            Some(Box::new(move || plugin_ui::collect_plugin_themes(&plugins)))
-        },
-        cx,
-    );
-    let appearance = if cx.theme().is_dark() { "dark" } else { "light" };
-    match plugin_ui::PluginHostConfig::from_desktop_paths(
-        Some(db_path),
-        safe_mode,
-        locale,
-        appearance,
-        true,
-    ) {
-        Ok(config) => {
-            if let Err(err) = plugin_ui::PluginHost::init(config, cx) {
-                desktop_common::logging::log_error("plugin", format!("failed to initialize plugin host: {err:#}"));
-            }
-        }
-        Err(err) => desktop_common::logging::log_error("plugin", format!("failed to configure plugin host: {err:#}")),
-    }
-}
-
 fn main() -> Result<()> {
     // `fern fern://task/<id>` or `fern fern://plugin/<id>/<cmd>` handles deep links; `--safe-mode` disables plugins.
     let cli = parse_cli_args(std::env::args().skip(1));
@@ -205,13 +183,10 @@ fn main() -> Result<()> {
     }
     let dir = data_dir()?;
     #[cfg(any(windows, unix))]
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut instance_guard = match single_instance::acquire(&dir, cli.ipc_command())? {
+    let instance = match single_instance::acquire(&dir, cli.ipc_command())? {
         Some(guard) => guard,
         None => return Ok(()),
     };
-    #[cfg(unix)]
-    let ipc_rx = instance_guard.take_receiver();
 
     let (store, first_start, db_path, db_health) = open_store(&dir).inspect_err(profile::report_open_error)?;
     let store = Rc::new(store);
@@ -233,9 +208,7 @@ fn main() -> Result<()> {
     let platform = zoom_platform::wrap(gpui_platform::current_platform(false), zoom.clone());
     let text_system = platform.text_system();
     let app = gpui::Application::with_platform(platform).with_assets(Assets);
-    app.on_reopen(|_cx| {
-        tray::restore_main_window();
-    });
+    app.on_reopen(WindowRouter::activate);
     #[cfg(target_os = "macos")]
     let (open_urls_tx, open_urls_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
     #[cfg(target_os = "macos")]
@@ -252,17 +225,11 @@ fn main() -> Result<()> {
         .detach();
         cx.set_global(DbPath(db_path));
         cx.set_global(db_health);
-        cx.set_global(LiveSyncStatus::default());
         cx.set_global(desktop_common::sync::LiveCloudSnapshot::default());
         ui::init_label_metrics(text_system, cx);
         theme::init(cx);
         user_themes::load(cx);
         let initial_prefs = store.preferences().unwrap_or_default();
-        desktop_common::ActivePreferences::sync_from_preferences(
-            &initial_prefs,
-            desktop_common::sound::enabled(&store),
-            cx,
-        );
         let system_dark = matches!(
             cx.window_appearance(),
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
@@ -274,14 +241,13 @@ fn main() -> Result<()> {
             desktop_common::logging::log_error("app", format!("failed to load the fonts: {err:#}"));
         }
         cx.set_global(CurrentLocale(locale));
-        // Initializes PluginHost and registers desktop_common's PluginHooksGlobal bridge.
-        init_plugin_host(safe_mode, plugin_db_path, locale.code(), cx);
         match keymap::reload(&Assets, cx) {
             Ok(errors) => errors
                 .iter()
                 .for_each(|err| desktop_common::logging::log_warn("keymap", err)),
             Err(err) => desktop_common::logging::log_error("keymap", format!("failed to load the keymap: {err:#}")),
         }
+        AppRuntime::start(store.clone(), initial_prefs, safe_mode, plugin_db_path, cx);
         // Run independently of network update checks and package manager support.
         cx.background_spawn(async {
             let _ = cli_install::run(fern_cli_install::Action::Startup);
@@ -290,52 +256,25 @@ fn main() -> Result<()> {
         updater::init(store.clone(), cx);
         subscriptions::init(store.clone(), cx);
 
-        let window_bounds = desktop_common::window_state::initial_window_bounds(&store, cx);
-        let (titlebar, decorations) = title_bar::window_options();
-        let store_for_hotkeys = store.clone();
-        let store_for_tray = store.clone();
-        let store_for_themes = store.clone();
-        let store_for_maint = store.clone();
-        // Prepare the tray channel before creating the window/icon so early clicks are never dropped.
+        // Prepare the channel before the icon so early tray clicks are queued.
         let tray_rx = tray::prepare_channel();
-        let main_window = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(window_bounds),
-                titlebar: Some(titlebar),
-                window_decorations: Some(decorations),
-                // macOS: the app moves the window from its own title bar.
-                app_owns_titlebar_drag: true,
-                // Overridable so that window-manager rules can target dev builds (used for UI screenshots).
-                app_id: Some(desktop_common::app_id()),
-                window_min_size: Some(size(
-                    px(desktop_common::window_state::MIN_WIDTH),
-                    px(desktop_common::window_state::MIN_HEIGHT),
-                )),
-                ..Default::default()
-            },
-            |window, cx| {
-                touch::init(window, cx);
-                tray::init(window, &store, cx);
-                cx.new(|cx| {
-                    let mut view =
-                        AppView::new_with_preferences(store, initial_prefs, first_start, window, cx);
-                    if let Some(link) = initial_link {
-                        view.open_deep_link(link, window, cx);
-                    }
-                    view
-                })
-            },
-        )
-        .expect("failed to open the main window");
+        let initial_window = match WindowRouter::launch(first_start, initial_link, cx) {
+            Ok(window) => window,
+            Err(err) => {
+                desktop_common::logging::log_error("window", format!("failed to open workspace: {err:#}"));
+                cx.quit();
+                return;
+            }
+        };
         if !cx.global::<desktop_common::diagnostics::DbHealth>().healthy {
-            main_window.update(cx, |_, window, cx| profile::show_warning(window, cx))
+            initial_window.update(cx, |_, window, cx| profile::show_warning(window, cx))
                 .unwrap_or_else(|err| desktop_common::logging::log_error("db", format!("cannot display database warning: {err:#}")));
         }
         // Fern keeps the data on this device only, so it saves a copy of it once a day (but not
         // the throwaway data of the debug build's screenshots). Run off the UI thread after the
         // main window is open so cold startup stays instant even with a large tasks.db.
         if !desktop_common::is_dev_state() {
-            let maint_task = desktop_common::DbRunner::run_global(&store_for_maint, cx, |maint_store| {
+            let maint_task = desktop_common::DbRunner::run_global(&store, cx, |maint_store| {
                 // The sync log keeps one entry per row; without a server it would grow with every edit.
                 if let Err(err) = maint_store.compact_sync_log() {
                     desktop_common::logging::log_error("db", format!("failed to compact the sync log: {err:#}"));
@@ -370,115 +309,54 @@ fn main() -> Result<()> {
                 if links.is_empty() {
                     continue;
                 }
-                let _ = main_window.update(cx, |view, window, cx| {
-                    tray::restore_main_window();
-                    window.activate_window();
-                    for link in links {
-                        view.open_deep_link(link, window, cx);
-                    }
-                });
+                cx.update(|cx| WindowRouter::open_links(links, cx));
             }
         })
         .detach();
-        #[cfg(unix)]
-        if let Some(mut ipc_rx) = ipc_rx {
-            cx.spawn(async move |cx| {
-                use futures::StreamExt as _;
-                while let Some(cmd) = ipc_rx.next().await {
-                    handle_ipc_command(cmd, main_window, cx);
-                }
-            })
-            .detach();
-        }
-        tray::connect(tray_rx, main_window, store_for_tray, cx);
-        AppView::register_window_actions(main_window, cx);
-        updater::set_before_restart_hook(
-            move |cx| {
-                let _ = main_window.update(cx, |view, window, cx| {
-                    view.prepare_for_restart(window, cx);
-                });
-            },
-            move |cx| main_window.update(cx, |view, window, cx| view.prepare_update_exit(window, cx)).unwrap_or(false),
-            cx,
-        );
-        user_themes::watch(store_for_themes, main_window.into(), cx);
+        #[cfg(any(windows, unix))]
+        instance.connect(dir, cx);
+        tray::connect(tray_rx, store.clone(), cx);
+        user_themes::watch(store.clone(), cx);
         cx.set_global(desktop_common::StickyOpener(Rc::new(sticky_note::open)));
-        sticky_note::restore(store_for_hotkeys.clone(), cx);
-        let store_for_cli = store_for_hotkeys.clone();
-        hotkeys::init(main_window, store_for_hotkeys, cx);
+        sticky_note::restore(store.clone(), cx);
+        hotkeys::init(store.clone(), cx);
         if cli.quick_add {
-            quick_add_window::open(main_window, cx);
+            quick_add_window::open(cx);
         }
         if cli.focus_mini {
-            let _ = main_window.update(cx, |view, _, cx| view.toggle_focus_mini(cx));
+            AppRuntime::toggle_focus_mini(cx);
         }
         if cli.new_note {
-            sticky_note::open_blank_note(store_for_cli, cx);
+            sticky_note::open_blank_note(store, cx);
         } else if cli.quick_note {
-            sticky_note::open_quick_note(store_for_cli, cx);
+            sticky_note::open_quick_note(store, cx);
         }
         cx.activate(true);
     });
-    // Keep the single-instance lock for the event loop, not just its startup closure.
-    #[cfg(any(windows, unix))]
-    drop(instance_guard);
     Ok(())
 }
 
 #[cfg(any(windows, unix))]
-pub(crate) fn handle_ipc_command(
-    cmd: single_instance::IpcCommand,
-    main_window: gpui::WindowHandle<AppView>,
-    cx: &mut gpui::AsyncApp,
-) {
+pub(crate) fn handle_ipc_command(cmd: single_instance::IpcCommand, cx: &mut App) {
+    use single_instance::IpcCommand;
     match cmd {
-        single_instance::IpcCommand::Activate => {
-            let _ = main_window.update(cx, |_, window, _| {
-                tray::restore_main_window();
-                window.activate_window();
-            });
-        }
-        single_instance::IpcCommand::QuickAdd => {
-            cx.update(|cx| quick_add_window::open(main_window, cx));
-        }
-        single_instance::IpcCommand::Toggle => {
-            let _ = main_window.update(cx, |_, window, _| {
-                if window.is_window_active() {
-                    if !tray::hide_to_tray() {
-                        window.minimize_window();
-                    }
-                } else {
-                    tray::restore_main_window();
-                    window.activate_window();
-                }
-            });
-        }
-        single_instance::IpcCommand::FocusMini => {
-            let _ = main_window.update(cx, |view, _, cx| view.toggle_focus_mini(cx));
-        }
-        single_instance::IpcCommand::NewNote | single_instance::IpcCommand::QuickNote => {
-            if let Ok(store) = main_window.read_with(cx, |view, _| view.store.clone()) {
-                cx.update(|cx| {
-                    if cmd == single_instance::IpcCommand::NewNote {
-                        sticky_note::open_blank_note(store, cx);
-                    } else {
-                        sticky_note::open_quick_note(store, cx);
-                    }
-                });
+        IpcCommand::Activate => WindowRouter::activate(cx),
+        IpcCommand::QuickAdd => quick_add_window::open(cx),
+        IpcCommand::Toggle => WindowRouter::toggle(cx),
+        IpcCommand::FocusMini => AppRuntime::toggle_focus_mini(cx),
+        IpcCommand::NewNote | IpcCommand::QuickNote => {
+            let store = cx.global::<AppRuntime>().store.clone();
+            if cmd == IpcCommand::NewNote {
+                sticky_note::open_blank_note(store, cx);
+            } else {
+                sticky_note::open_quick_note(store, cx);
             }
         }
-        single_instance::IpcCommand::Reload => {
-            let _ = main_window.update(cx, |view, _, cx| {
-                view.reload_from_external(cx);
-            });
-        }
-        single_instance::IpcCommand::DeepLink(raw) => {
+        // CLI reloads are silent, including when no workspace is open.
+        IpcCommand::Reload => AppRuntime::publish_external_change(cx),
+        IpcCommand::DeepLink(raw) => {
             if let Some(link) = fern_core::link::parse_deep_link(&raw) {
-                let _ = main_window.update(cx, |view, window, cx| {
-                    tray::restore_main_window();
-                    window.activate_window();
-                    view.open_deep_link(link, window, cx);
-                });
+                WindowRouter::open_links([link], cx);
             }
         }
     }

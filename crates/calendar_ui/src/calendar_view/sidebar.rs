@@ -167,6 +167,7 @@ impl CalendarView {
             );
             return;
         }
+        self.filter_source = encoded;
         self.close_card(cx);
         self.reload(cx);
     }

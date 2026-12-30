@@ -28,8 +28,21 @@ pub fn run_sync_exchange(
     store: &Store,
     peer: SyncPeer,
     key: Option<&E2eeKey>,
+    post: impl FnMut(&Value) -> Result<Value>,
+    still_valid: impl Fn(&Store) -> bool,
+) -> Result<Option<SyncOutcome>> {
+    run_sync_exchange_with_commits(store, peer, key, post, still_valid, || {})
+}
+
+/// Report each durable change to the workspace, even if a subsequent request
+/// fails. Partial pages and acknowledgements alone never invalidate a view.
+pub fn run_sync_exchange_with_commits(
+    store: &Store,
+    peer: SyncPeer,
+    key: Option<&E2eeKey>,
     mut post: impl FnMut(&Value) -> Result<Value>,
     still_valid: impl Fn(&Store) -> bool,
+    mut committed: impl FnMut(),
 ) -> Result<Option<SyncOutcome>> {
     let mut total = SyncOutcome::default();
     let mut rows = PAGE_ROWS;
@@ -79,7 +92,11 @@ pub fn run_sync_exchange(
             // the note replaced by this push. Save that copy before the next
             // network operation. Incoming rows still commit together at the end.
             if more && pushing && !conflicts.is_empty() {
-                total.conflicts_preserved += store.preserve_push_conflicts(&conflicts, key)?;
+                let preserved = store.preserve_push_conflicts(&conflicts, key)?;
+                if preserved > 0 {
+                    committed();
+                }
+                total.conflicts_preserved += preserved;
             } else {
                 buffered += conflicts.iter().map(|c| c.buffered_bytes()).sum::<usize>();
                 superseded.extend(conflicts);
@@ -111,6 +128,9 @@ pub fn run_sync_exchange(
             return Ok(None);
         }
         let outcome = store.finish_paginated_sync_with_key(sent, position, &changes, &superseded, key)?;
+        if outcome.applied > 0 || outcome.conflicts_preserved > 0 {
+            committed();
+        }
         total.applied += outcome.applied;
         total.conflicts_preserved += outcome.conflicts_preserved;
         if !more_outbound {
@@ -188,7 +208,8 @@ mod tests {
         let local = other.add_task("Unacknowledged")?;
         for interrupt in [true, false] {
             let mut pages = 0;
-            let result = run_sync_exchange(
+            let mut commits = 0;
+            let result = run_sync_exchange_with_commits(
                 &other,
                 SyncPeer::SelfHosted,
                 None,
@@ -209,7 +230,9 @@ mod tests {
                     server.sync(&request)
                 },
                 |_| true,
+                || commits += 1,
             );
+            assert_eq!(commits, usize::from(!interrupt));
             if interrupt {
                 assert!(result.is_err());
                 assert_eq!(other.tasks()?.len(), 1);
@@ -300,7 +323,8 @@ mod tests {
 
         for interrupt in [true, false] {
             let mut calls = 0;
-            let result = run_sync_exchange(
+            let mut commits = 0;
+            let result = run_sync_exchange_with_commits(
                 &local,
                 SyncPeer::Cloud,
                 Some(&key),
@@ -320,7 +344,9 @@ mod tests {
                     server.sync(&request)
                 },
                 |_| true,
+                || commits += 1,
             );
+            assert_eq!(commits, 1);
             assert_eq!(calls, 2);
             if interrupt {
                 assert!(result.is_err());

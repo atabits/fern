@@ -817,7 +817,8 @@ fn horizons_drag_preserves_deadline_across_buckets(cx: &mut TestAppContext) {
     setup_app(cx);
     let store = Rc::new(Store::open_in_memory().expect("in-memory store"));
     let today = HorizonsView::today();
-    let dl = today + chrono::Duration::days(3);
+    // Keep the deadline distinct from the drop date and before next year even on December 31.
+    let dl = today - Duration::days(1);
     let week = Horizon::current_week(today);
     let next_year = Horizon::current_year(dl).shift(1);
 

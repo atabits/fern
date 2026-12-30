@@ -36,7 +36,7 @@ fn duration(text: &str, maximum: i64) -> Option<i64> {
     Some(if selected == original { maximum / 1000 * 1000 } else { selected * 60_000 })
 }
 
-impl FocusView {
+impl FocusController {
     pub(super) fn open_stopwatch_review(&mut self, title: String, elapsed: i64, paused: bool, limited: bool, parent: &mut Window, cx: &mut Context<Self>) {
         let focus = cx.entity();
         let strings = i18n::t(cx);
@@ -62,7 +62,7 @@ impl FocusView {
 }
 
 pub(super) struct FocusReview {
-    focus: Entity<FocusView>,
+    focus: Entity<FocusController>,
     title: String,
     hours: Entity<TextInput>,
     minutes: Entity<TextInput>,
@@ -76,7 +76,7 @@ pub(super) struct FocusReview {
 }
 
 impl FocusReview {
-    fn new(focus: Entity<FocusView>, title: String, maximum: i64, paused: bool, limited: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(focus: Entity<FocusController>, title: String, maximum: i64, paused: bool, limited: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let rounded = rounded_minutes(maximum);
         let hours = cx.new(|cx| {
             let mut input = TextInput::new(Mode::SingleLine, "0", cx);
@@ -241,7 +241,7 @@ impl FocusReview {
             focus.finish_prompt = false;
             focus.review_window = None;
             focus.message = None;
-            focus.reload(cx);
+            cx.notify();
             desktop_common::data_version::data_changed_scoped(
                 cx.entity_id(),
                 desktop_common::data_version::DataScope::FOCUS,
@@ -373,7 +373,7 @@ mod tests {
         cx.update(|cx| { theme::init(cx); cx.set_global(i18n::CurrentLocale(i18n::Locale::En)); });
         let store = Rc::new(Store::open_in_memory().unwrap());
         let handle = cx.add_window(|_, cx| FocusView::new(store.clone(), cx));
-        let review = handle.update(cx, |focus, window, cx| {
+        let review = update_timer(handle, cx, |focus, window, cx| {
             focus.start_for(None, "Field corrections".to_owned(), true, cx);
             let now = now_ms();
             focus.running.as_mut().unwrap().timer = FocusTimer::stopwatch(now - 7_506_000);
@@ -450,7 +450,7 @@ mod tests {
         let sessions = store.focus_sessions().unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].ended_at - sessions[0].started_at, MIN_FOCUS_MS);
-        handle.update(cx, |_, window, _| window.remove_window()).unwrap();
+        update_timer(handle, cx, |_, window, _| window.remove_window()).unwrap();
     }
 
     #[gpui::test]
@@ -459,7 +459,7 @@ mod tests {
         let store = Rc::new(Store::open_in_memory().unwrap());
         let task = store.add_task("Prepare project").unwrap();
         let handle = cx.add_window(|_, cx| FocusView::new(store.clone(), cx));
-        let review = handle.update(cx, |focus, window, cx| {
+        let review = update_timer(handle, cx, |focus, window, cx| {
             focus.start_for(Some(task.id), task.title.clone(), true, cx);
             let now = now_ms();
             focus.running.as_mut().unwrap().timer = FocusTimer::stopwatch(now - 7_506_000);
@@ -484,7 +484,7 @@ mod tests {
             review.save(window, cx);
             review.save(window, cx);
         }).unwrap();
-        handle.update(cx, |focus, window, cx| {
+        update_timer(handle, cx, |focus, window, cx| {
             assert!(!focus.finish_prompt);
             assert!(focus.review_window.is_none());
             assert!(focus.running.is_none());
@@ -504,7 +504,7 @@ mod tests {
         cx.update(|cx| { theme::init(cx); cx.set_global(i18n::CurrentLocale(i18n::Locale::En)); });
         let store = Rc::new(Store::open_in_memory().unwrap());
         let handle = cx.add_window(|_, cx| FocusView::new(store.clone(), cx));
-        let review = handle.update(cx, |focus, window, cx| {
+        let review = update_timer(handle, cx, |focus, window, cx| {
             focus.start_for(None, "Rounded session".to_owned(), true, cx);
             let now = now_ms();
             focus.running.as_mut().unwrap().timer = FocusTimer::stopwatch(now - 7_199_000);
@@ -526,7 +526,7 @@ mod tests {
         let sessions = store.focus_sessions().unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].ended_at - sessions[0].started_at, 7_199_000);
-        handle.update(cx, |_, window, _| window.remove_window()).unwrap();
+        update_timer(handle, cx, |_, window, _| window.remove_window()).unwrap();
     }
 
     #[gpui::test]
@@ -535,7 +535,7 @@ mod tests {
         for paused in [false, true] {
             let store = Rc::new(Store::open_in_memory().unwrap());
             let handle = cx.add_window(|_, cx| FocusView::new(store.clone(), cx));
-            let review = handle.update(cx, |focus, window, cx| {
+            let review = update_timer(handle, cx, |focus, window, cx| {
                 focus.start_for(None, "Keep this session".to_owned(), true, cx);
                 let now = now_ms();
                 focus.running.as_mut().unwrap().timer = FocusTimer::stopwatch(now - 7_506_000);
@@ -554,7 +554,7 @@ mod tests {
             // Removing the window also covers release without an explicit button action.
             review.update(cx, |_, window, _| window.remove_window()).unwrap();
             cx.run_until_parked();
-            handle.update(cx, |focus, window, _| {
+            update_timer(handle, cx, |focus, window, _| {
                 assert!(!focus.finish_prompt);
                 assert!(focus.review_window.is_none());
                 let running = focus.running.as_ref().unwrap();
@@ -580,7 +580,7 @@ mod tests {
         cx.update(|cx| { theme::init(cx); cx.set_global(i18n::CurrentLocale(i18n::Locale::En)); });
         let store = Rc::new(Store::open_in_memory().unwrap());
         let handle = cx.add_window(|_, cx| FocusView::new(store.clone(), cx));
-        let review = handle.update(cx, |focus, window, cx| {
+        let review = update_timer(handle, cx, |focus, window, cx| {
             focus.start_for(None, "Debounce test".to_owned(), true, cx);
             let now = now_ms();
             focus.running.as_mut().unwrap().timer = FocusTimer::stopwatch(now - 7_506_000);
@@ -620,7 +620,7 @@ mod tests {
             assert_eq!(review.minutes.read(cx).text(), "5");
             review.discard(window, cx);
         }).unwrap();
-        handle.update(cx, |_, window, _| window.remove_window()).unwrap();
+        update_timer(handle, cx, |_, window, _| window.remove_window()).unwrap();
     }
 
     #[test]

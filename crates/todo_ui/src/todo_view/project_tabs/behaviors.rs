@@ -915,3 +915,65 @@ fn project_tabs_explicit_sections_can_close_on_either_side_and_reopen(cx: &mut T
     assert!(!db.setting("project_tabs:session:v1").unwrap().unwrap().contains("Saved view"));
     assert!(db.changes_since(cursor).unwrap().0.is_empty());
 }
+
+#[gpui::test]
+fn workspaces_share_pins_and_history_but_keep_their_strip_layout_and_drafts(cx: &mut TestAppContext) {
+    init(cx);
+    let db = Rc::new(Store::open_in_memory().unwrap());
+    let [a, b, c] = ["Alpha", "Beta", "Pinned"].map(|name| db.create_list(name).unwrap().id);
+    let left = cx.add_window(|window, cx| TodoView::for_workspace(db.clone(), window, true, cx));
+    left.update(cx, |v, window, cx| v.select_sidebar_project(a, true, window, cx)).unwrap();
+    let right = cx.add_window(|window, cx| TodoView::for_workspace(db.clone(), window, false, cx));
+    right.update(cx, |v, window, cx| {
+        assert!(v.projects.tabs.is_empty());
+        v.select_sidebar_project(b, true, window, cx);
+        v.toggle_project_pin(c, window, cx);
+        v.change_smart_pin(Route::Today, None, cx);
+        v.toggle_lists(cx);
+        v.quick_add.input.update(cx, |input, cx| input.set_text("Local draft", cx));
+        v.save_tab_session();
+    }).unwrap();
+    cx.run_until_parked();
+    left.update(cx, |v, window, cx| {
+        assert_eq!(v.view, View::List(a));
+        assert_eq!(v.projects.tabs, [c, a]);
+        assert_eq!(v.projects.smart, [Route::Today]);
+        assert_eq!(v.projects.saved.visible(&v.lists, &v.archived_list_ids).1, [b, a]);
+        assert!(v.quick_add.input.read(cx).text().is_empty());
+        assert!(v.show_lists);
+        v.save_tab_session();
+        v.select_sidebar_project(b, true, window, cx);
+        v.set_layout(true, false, cx);
+        v.panel_event(lists_panel::PanelEvent::ToggleTags, window, cx);
+        v.reload(cx);
+    }).unwrap();
+    cx.run_until_parked();
+    right.update(cx, |v, window, cx| {
+        assert_eq!(v.view, View::List(b));
+        assert_eq!(v.projects.tabs, [c, b]);
+        assert!(!v.show_lists);
+        assert!(!v.kanban.enabled);
+        assert!(!v.tags_collapsed);
+        assert_eq!(v.quick_add.input.read(cx).text(), "Local draft");
+        v.set_layout(false, true, cx);
+        v.select_sidebar_project(a, true, window, cx);
+        v.close_project_tab(a, window, cx);
+        assert_eq!(v.projects.tabs, [c, b]);
+        assert!(v.timeline.enabled);
+        v.save_tab_session();
+    }).unwrap();
+    cx.run_until_parked();
+    left.update(cx, |v, _, cx| {
+        v.reload_inner(false, false, cx);
+        assert_eq!(v.projects.tabs, [c, a, b]);
+        assert!(v.projects.closed.is_empty());
+        assert!(v.kanban.enabled && !v.timeline.enabled);
+        assert!(v.tags_collapsed);
+        assert_eq!(ProjectTabs::load(&db).unwrap().strip(&v.lists, &v.archived_list_ids).0, [c, a, b]);
+    }).unwrap();
+    let restored = cx.add_window(|window, cx| TodoView::new(db, window, cx));
+    restored.update(cx, |v, _, _| {
+        assert_eq!(v.view, View::List(a));
+        assert!(v.show_lists);
+    }).unwrap();
+}

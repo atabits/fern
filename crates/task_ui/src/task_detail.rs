@@ -35,10 +35,13 @@ mod render_body;
 mod render_chrome;
 mod session;
 mod subtasks_checklist;
+mod text_edits;
 mod window;
 pub use draft::DraftClosed;
 pub use render_body::{render_markdown, render_release_markdown};
 use session::TaskDetailSession;
+use text_edits::PendingTextEdits;
+pub use text_edits::{flush_window_text_edits, render_text_conflict, track_inline_title};
 use window::EditorWindow;
 pub use window::PopupWindow;
 
@@ -182,14 +185,6 @@ pub(super) struct CommentEditState {
     pub(super) picker_open: bool,
     pub(super) time_open: bool,
     pub(super) _subscriptions: Vec<Subscription>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct PendingTextEdits {
-    task_id: Id,
-    title: Option<String>,
-    notes: Option<String>,
-    location: Option<Option<String>>,
 }
 
 #[derive(Clone)]
@@ -343,6 +338,7 @@ impl TaskDetail {
             }),
         ];
 
+        text_edits::watch(cx);
         let mut editor_window = EditorWindow::new(&title, &notes, &new_item, &subtask_input, &comment_input, window, cx);
         editor_window.inline_popup = Some(PopupWindow::new(cx.weak_entity(), &tag_input, &time_input, window, cx));
         Self {
@@ -555,7 +551,9 @@ impl TaskDetail {
 
     /// Shows a task, or the empty panel for `None`.
     pub fn show(&mut self, task: Option<Task>, cx: &mut Context<Self>) {
-        self.flush_pending_text_edits(cx);
+        if !self.finish_text_before_show(task.as_ref(), cx) {
+            return;
+        }
         let task_changed = self.session.task.as_ref().map(|t| t.id) != task.as_ref().map(|t| t.id);
         if task_changed {
             self.image_overlay = None;
@@ -717,7 +715,8 @@ impl TaskDetail {
         if self.edit_draft(cx, |task, _| task.notes = updated.clone()) {
             return;
         }
-        self.save(cx, |store, id| store.set_notes(id, &updated));
+        self.save_text(cx, TaskTextField::Notes(updated));
+        self.flush_pending_text_edits(cx);
     }
 
     pub fn print_current(&mut self, cx: &mut Context<Self>) {
@@ -963,28 +962,20 @@ impl TaskDetail {
         self.session.preferences = self.session.store.preferences().unwrap_or_default();
         match task {
             Some(mut task) if self.task_id() == Some(task.id) => {
-                let pending_title = self
-                    .pending_text_edits
-                    .as_ref()
-                    .is_some_and(|p| p.task_id == task.id && p.title.is_some());
-                let pending_notes = self
-                    .pending_text_edits
-                    .as_ref()
-                    .is_some_and(|p| p.task_id == task.id && p.notes.is_some());
-                let pending_location = self
-                    .pending_text_edits
-                    .as_ref()
-                    .is_some_and(|p| p.task_id == task.id && p.location.is_some());
+                let pending = self.pending_text_edits.as_ref().map(|p| &p.patch);
+                let pending_title = pending.is_some_and(|p| p.title.is_some());
+                let pending_notes = pending.is_some_and(|p| p.notes.is_some());
+                let pending_location = pending.is_some_and(|p| p.location.is_some());
                 if pending_title {
-                    if let Some(current) = &self.session.task {
-                        task.title = current.title.clone();
+                    if let Some(edit) = pending.and_then(|p| p.title.as_ref()) {
+                        task.title.clone_from(&edit.value);
                     }
                 } else if self.task_title() != Some(task.title.as_str()) && self.title.read(cx).text() != task.title {
                     self.title.update(cx, |input, cx| input.set_text(task.title.clone(), cx));
                 }
                 if pending_notes {
-                    if let Some(current) = &self.session.task {
-                        task.notes = current.notes.clone();
+                    if let Some(edit) = pending.and_then(|p| p.notes.as_ref()) {
+                        task.notes.clone_from(&edit.value);
                     }
                 } else {
                     let old_notes = self.session.task.as_ref().map(|t| t.notes.as_str());
@@ -994,8 +985,8 @@ impl TaskDetail {
                     }
                 }
                 if pending_location {
-                    if let Some(current) = &self.session.task {
-                        task.location = current.location.clone();
+                    if let Some(edit) = pending.and_then(|p| p.location.as_ref()) {
+                        task.location.clone_from(&edit.value);
                     }
                 } else {
                     let old_loc = self.session.task.as_ref().and_then(|t| t.location.as_deref());
@@ -1031,95 +1022,15 @@ impl TaskDetail {
     pub(super) fn save(&mut self, cx: &mut Context<Self>, write: impl FnOnce(&Store, Id) -> anyhow::Result<()>) {
         // A new task is written only by finish_draft, with all of its fields together.
         if self.session.draft.is_some() { return; }
-        self.flush_pending_text_edits(cx);
+        if self.pending_text_edits.is_some() && !self.flush_pending_text_edits(cx) {
+            return;
+        }
         let Some(id) = self.task_id() else { return };
         if let Err(err) = write(&self.session.store, id) {
             desktop_common::logging::log_error("task_detail", format!("failed to save the task: {err:#}"));
             return;
         }
         cx.emit(TaskUpdated);
-    }
-
-    fn save_text(&mut self, cx: &mut Context<Self>, field: TaskTextField) {
-        if self.session.draft.is_some() {
-            return;
-        }
-        let Some(id) = self.task_id() else {
-            return;
-        };
-        if let Some(task) = self.session.task.as_mut() {
-            match &field {
-                TaskTextField::Title(text) => task.title = text.clone(),
-                TaskTextField::Notes(text) => task.notes = text.clone(),
-                TaskTextField::Location(value) => task.location = value.clone(),
-            }
-        }
-        if self.pending_text_edits.as_ref().is_some_and(|p| p.task_id != id) {
-            self.flush_pending_text_edits(cx);
-        }
-        self.saved_text_feedback = None;
-        let pending = self.pending_text_edits.get_or_insert_with(|| PendingTextEdits {
-            task_id: id,
-            ..Default::default()
-        });
-        match &field {
-            TaskTextField::Title(text) => pending.title = Some(text.clone()),
-            TaskTextField::Notes(text) => pending.notes = Some(text.clone()),
-            TaskTextField::Location(value) => pending.location = Some(value.clone()),
-        }
-        cx.emit(TaskTextEdited { id, field });
-        self.pending_text_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-            let _ = this.update(cx, |this, cx| {
-                this.flush_pending_text_edits(cx);
-            });
-        }));
-        cx.notify();
-    }
-
-    fn flush_pending_edits_to_store(store: &Store, pending: &PendingTextEdits) -> bool {
-        let mut ok = true;
-        if let Some(title) = &pending.title
-            && let Err(err) = store.set_title(pending.task_id, title)
-        {
-            desktop_common::logging::log_error("task_detail", format!("failed to save the task title: {err:#}"));
-            ok = false;
-        }
-        if let Some(notes) = &pending.notes
-            && let Err(err) = store.set_notes(pending.task_id, notes)
-        {
-            desktop_common::logging::log_error("task_detail", format!("failed to save the task notes: {err:#}"));
-            ok = false;
-        }
-        if let Some(location) = &pending.location
-            && let Err(err) = store.set_location(pending.task_id, location.as_deref())
-        {
-            desktop_common::logging::log_error("task_detail", format!("failed to save the task location: {err:#}"));
-            ok = false;
-        }
-        ok
-    }
-
-    /// Writes any debounced title/notes/location edits to SQLite immediately.
-    pub fn flush_pending_text_edits(&mut self, cx: &mut Context<Self>) -> bool {
-        self.pending_text_timer = None;
-        let Some(pending) = self.pending_text_edits.take() else {
-            return false;
-        };
-        let ok = Self::flush_pending_edits_to_store(&self.session.store, &pending);
-        if ok {
-            desktop_common::data_version::data_changed(cx.entity_id(), cx);
-            cx.emit(TaskTextFlushed(pending.task_id));
-            self.saved_text_feedback = Some(cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_millis(1400)).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.saved_text_feedback = None;
-                    cx.notify();
-                });
-            }));
-            cx.notify();
-        }
-        ok
     }
 
     pub(super) fn restore(&mut self, cx: &mut Context<Self>) {
@@ -1190,7 +1101,9 @@ impl TaskDetail {
         if self.is_read_only() {
             return;
         }
-        self.flush_pending_text_edits(cx);
+        if self.pending_text_edits.is_some() && !self.flush_pending_text_edits(cx) {
+            return;
+        }
         let Some(task) = self.session.task.as_mut() else { return };
         if task.id != task_id {
             return;
@@ -1232,7 +1145,9 @@ impl TaskDetail {
         if self.is_read_only() {
             return;
         }
-        self.flush_pending_text_edits(cx);
+        if self.pending_text_edits.is_some() && !self.flush_pending_text_edits(cx) {
+            return;
+        }
         let Some(task) = self.session.task.clone() else { return };
         let completed = !task.is_completed();
         if completed
@@ -1436,14 +1351,6 @@ impl TaskDetail {
         self.editor_window.inline_popup = None;
         self.sync_sticky_inputs(cx);
         cx.notify();
-    }
-}
-
-impl Drop for TaskDetail {
-    fn drop(&mut self) {
-        if let Some(pending) = self.pending_text_edits.take() {
-            Self::flush_pending_edits_to_store(&self.session.store, &pending);
-        }
     }
 }
 

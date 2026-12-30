@@ -6,7 +6,7 @@
 //!   `<data_dir>`) forwarding activation, `--quick-add`, `--toggle`, `--focus-mini`, `--quick-note`,
 //!   `--new-note`, and `fern://` deep links to the primary running instance.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
@@ -100,7 +100,6 @@ pub fn parse_pending_link(raw: &str) -> Option<fern_core::link::DeepLink> {
 #[cfg(windows)]
 mod platform {
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
     use std::time::Duration;
 
     use anyhow::Result;
@@ -120,19 +119,14 @@ mod platform {
     const PENDING_LINK_FILE: &str = "pending_link";
     const PENDING_COMMAND_FILE: &str = "pending_command";
 
-    struct ActiveLock {
-        /// Raw Windows mutex `HANDLE` stored as `usize` so it is `Send`.
-        handle: usize,
-        data_dir: PathBuf,
-    }
-
-    static LOCK: Mutex<Option<ActiveLock>> = Mutex::new(None);
-
-    pub struct InstanceGuard;
+    pub struct InstanceGuard(Option<(HANDLE, PathBuf)>);
 
     impl Drop for InstanceGuard {
         fn drop(&mut self) {
-            release();
+            if let Some((handle, dir)) = self.0.take() {
+                let _ = std::fs::remove_file(dir.join(INSTANCE_HWND_FILE));
+                let _ = unsafe { CloseHandle(handle) };
+            }
         }
     }
 
@@ -168,7 +162,7 @@ mod platform {
     ) -> Result<Option<(InstanceGuard, Option<futures::channel::mpsc::UnboundedReceiver<IpcCommand>>)>>
     {
         if desktop_common::is_dev_state() {
-            return Ok(Some((InstanceGuard, None)));
+            return Ok(Some((InstanceGuard(None), None)));
         }
         std::fs::create_dir_all(data_dir).ok();
         let name = to_wide(&mutex_name(data_dir));
@@ -179,15 +173,10 @@ mod platform {
             forward_to_running(data_dir, &command);
             return Ok(None);
         }
-        let mut slot = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        *slot = Some(ActiveLock {
-            handle: handle.0 as usize,
-            data_dir: data_dir.to_path_buf(),
-        });
-        Ok(Some((InstanceGuard, None)))
+        Ok(Some((InstanceGuard(Some((handle, data_dir.to_owned()))), None)))
     }
 
-    pub fn register_window(data_dir: &Path, hwnd: HWND) {
+    pub fn register_ipc_window(data_dir: &Path, hwnd: HWND) {
         let pid = unsafe { GetCurrentProcessId() };
         let content = format!("{pid} {}", hwnd.0 as usize);
         write_atomic(data_dir, INSTANCE_HWND_FILE, content.as_bytes());
@@ -219,14 +208,6 @@ mod platform {
             }
         }
         None
-    }
-
-    pub fn release() {
-        let active = LOCK.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some(active) = active {
-            let _ = std::fs::remove_file(active.data_dir.join(INSTANCE_HWND_FILE));
-            let _ = unsafe { CloseHandle(HANDLE(active.handle as *mut std::ffi::c_void)) };
-        }
     }
 
     pub(crate) fn write_pending_command(data_dir: &Path, command: &IpcCommand) {
@@ -263,7 +244,7 @@ mod platform {
             write_pending_command(data_dir, command);
         }
         let msg = activate_message();
-        // Retry briefly in case the primary instance is still creating its main window.
+        // Wait briefly for the process-wide tray and IPC window at startup.
         for _ in 0..20 {
             if let Some((pid, hwnd)) = read_running_window(data_dir) {
                 let _ = unsafe { AllowSetForegroundWindow(pid) };
@@ -283,7 +264,6 @@ mod platform {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
     use std::time::Duration;
 
     use anyhow::{Context as _, Result};
@@ -294,20 +274,16 @@ mod platform {
     const MAX_UNIX_SOCKET_PATH: usize = 96;
     const MAX_IPC_LINE_BYTES: u64 = 4096;
 
-    static ACTIVE_SOCKET: Mutex<Option<PathBuf>> = Mutex::new(None);
-
-    pub struct InstanceGuard {
-        socket_path: Option<PathBuf>,
-    }
+    pub struct InstanceGuard(Option<(PathBuf, UnboundedSender<IpcCommand>)>);
 
     impl Drop for InstanceGuard {
         fn drop(&mut self) {
-            if let Some(path) = self.socket_path.take() {
-                let mut guard = ACTIVE_SOCKET.lock().unwrap_or_else(|e| e.into_inner());
-                if guard.as_ref() == Some(&path) {
-                    *guard = None;
-                    let _ = std::fs::remove_file(path);
-                }
+            if let Some((path, tx)) = self.0.take() {
+                // Wake accept before unlinking so a failed restart can rebind
+                // without leaving an unreachable listener behind.
+                tx.close_channel();
+                let _ = UnixStream::connect(&path);
+                let _ = std::fs::remove_file(path);
             }
         }
     }
@@ -369,8 +345,11 @@ mod platform {
                     let mut line = String::new();
                     let read_ok = {
                         let mut reader = BufReader::new((&stream).take(MAX_IPC_LINE_BYTES));
-                        reader.read_line(&mut line).is_ok()
+                        reader.read_line(&mut line).is_ok_and(|bytes| bytes != 0)
                     };
+                    if tx.is_closed() {
+                        break;
+                    }
                     if read_ok {
                         let cmd = IpcCommand::decode(&line);
                         let _ = tx.unbounded_send(cmd);
@@ -386,7 +365,7 @@ mod platform {
         command: IpcCommand,
     ) -> Result<Option<(InstanceGuard, Option<UnboundedReceiver<IpcCommand>>)>> {
         if desktop_common::is_dev_state() {
-            return Ok(Some((InstanceGuard { socket_path: None }, None)));
+            return Ok(Some((InstanceGuard(None), None)));
         }
         std::fs::create_dir_all(data_dir).ok();
         let sock = socket_path(data_dir);
@@ -404,27 +383,15 @@ mod platform {
             .with_context(|| format!("failed to bind IPC socket {}", sock.display()))?;
         let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
         let (tx, rx) = mpsc::unbounded();
-        *ACTIVE_SOCKET.lock().unwrap_or_else(|e| e.into_inner()) = Some(sock.clone());
-        spawn_listener(listener, tx);
-        Ok(Some((
-            InstanceGuard {
-                socket_path: Some(sock),
-            },
-            Some(rx),
-        )))
-    }
-
-    pub fn release() {
-        if let Some(path) = ACTIVE_SOCKET.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = std::fs::remove_file(path);
-        }
+        spawn_listener(listener, tx.clone());
+        Ok(Some((InstanceGuard(Some((sock, tx))), Some(rx))))
     }
 }
 
-pub use platform::{InstanceGuard, release};
+use platform::InstanceGuard;
 
 #[cfg(windows)]
-pub use platform::{activate_message, register_window, reload_message, take_pending_command};
+pub use platform::{activate_message, register_ipc_window, reload_message, take_pending_command};
 #[cfg(all(windows, test))]
 pub use platform::take_pending_link;
 
@@ -434,11 +401,48 @@ pub struct AcquiredInstance {
     receiver: Option<futures::channel::mpsc::UnboundedReceiver<IpcCommand>>,
 }
 
+/// Hold the profile lock and the command stream together for the app lifetime.
+struct ActiveInstance {
+    data_dir: PathBuf,
+    _guard: InstanceGuard,
+    _listener: Option<gpui::Task<()>>,
+}
+
+impl gpui::Global for ActiveInstance {}
+
 impl AcquiredInstance {
-    #[cfg_attr(not(unix), allow(dead_code))]
+    pub fn connect(mut self, data_dir: PathBuf, cx: &mut gpui::App) {
+        let listener = self.take_receiver().map(|mut commands| {
+            cx.spawn(async move |cx| {
+                use futures::StreamExt as _;
+                while let Some(command) = commands.next().await {
+                    cx.update(|cx| crate::handle_ipc_command(command, cx));
+                }
+            })
+        });
+        cx.set_global(ActiveInstance { data_dir, _guard: self._guard, _listener: listener });
+    }
+
     pub fn take_receiver(&mut self) -> Option<futures::channel::mpsc::UnboundedReceiver<IpcCommand>> {
         self.receiver.take()
     }
+}
+
+pub(crate) fn disconnect(cx: &mut gpui::App) -> Option<PathBuf> {
+    if !cx.has_global::<ActiveInstance>() {
+        return None;
+    }
+    Some(cx.remove_global::<ActiveInstance>().data_dir)
+}
+
+pub(crate) fn reconnect(data_dir: PathBuf, cx: &mut gpui::App) -> Result<()> {
+    let Some(instance) = acquire(&data_dir, IpcCommand::Activate)? else {
+        anyhow::bail!("another instance acquired the profile while restarting");
+    };
+    #[cfg(windows)]
+    crate::tray::register_ipc_window(&data_dir);
+    instance.connect(data_dir, cx);
+    Ok(())
 }
 
 /// Acquires the single-instance lock for `data_dir`.
@@ -457,6 +461,27 @@ mod tests {
     use super::*;
     #[cfg(windows)]
     use fern_core::link::DeepLink;
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn failed_restart_rebinds_the_same_ipc_endpoint(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("fern-ipc-restart-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = platform::socket_path(&dir);
+        let instance = acquire(&dir, IpcCommand::Activate).unwrap().unwrap();
+        cx.update(|cx| {
+            instance.connect(dir.clone(), cx);
+            assert!(path.exists());
+            let result = crate::shutdown::ExitCoordinator::launch_update(cx, || {
+                assert!(!path.exists());
+                anyhow::bail!("launch failed")
+            });
+            assert!(result.is_err());
+            assert!(path.exists());
+            assert_eq!(disconnect(cx), Some(dir));
+            assert!(!path.exists());
+        });
+    }
 
     #[test]
     fn ipc_command_encode_decode_roundtrip() {

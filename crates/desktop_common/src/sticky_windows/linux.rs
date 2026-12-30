@@ -245,6 +245,15 @@ mod x11 {
         client.conn.flush()
     }
 
+    /// Request a root-relative position in device pixels after the window manager maps the window.
+    pub fn x11_move_window(window_id: u32, x: i32, y: i32) {
+        with_x11_client(|client| {
+            let aux = ConfigureWindowAux::new().x(x).y(y);
+            client.conn.configure_window(window_id, &aux)?.ignore_error();
+            client.conn.flush()
+        });
+    }
+
     pub fn x11_set_topmost(window_id: u32, topmost: bool) {
         with_x11_client(|client| {
             x11_set_wm_states(client, window_id, client.atoms.net_wm_state_above, 0, topmost)
@@ -431,6 +440,6 @@ mod x11 {
 }
 
 #[cfg(target_os = "linux")]
-pub use x11::{x11_hide_window, x11_set_topmost, x11_show_window, x11_window_id};
+pub use x11::{x11_hide_window, x11_move_window, x11_set_topmost, x11_show_window, x11_window_id};
 #[cfg(target_os = "linux")]
 pub(super) use x11::{align_to_edge, set_opacity, set_skip_taskbar, set_topmost};

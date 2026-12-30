@@ -5,7 +5,9 @@ use super::*;
 use desktop_common::task_snapshot::TaskSnapshot;
 use fern_core::calendar_options::CALENDAR_MODERN_SETTING;
 
+#[derive(Clone, PartialEq)]
 struct ReadOptions {
+    layout: Option<layout_settings::WindowLayout>,
     view: View,
     today: NaiveDate,
     extra_ids: HashSet<Id>,
@@ -29,7 +31,8 @@ struct Snapshot {
     all_sections: HashMap<Option<Id>, Vec<fern_core::ListSection>>,
     project_progress: HashMap<Id, fern_core::things::ProjectProgress>,
     subtask_progress: HashMap<Id, task_rows::SubtaskProgress>,
-    settings: HashMap<String, String>,
+    settings: layout_settings::WindowLayout,
+    modern: bool,
     busy_days: HashSet<NaiveDate>,
     has_today: bool,
     suggestions: Option<fern_core::suggest::Suggestions>,
@@ -67,7 +70,11 @@ impl ReadOptions {
             view => view,
         };
         let key = TodoView::key_for_view(&view);
-        let settings = Self::settings(store, &key)?;
+        let settings = match self.layout {
+            Some(layout) => layout,
+            None => std::sync::Arc::new(Self::settings(store, &key)?),
+        };
+        let modern = store.setting(CALENDAR_MODERN_SETTING)?.as_deref() == Some("1");
         let show_completed = matches!(view, View::Today | View::Tomorrow | View::Next7Days)
             && TodoView::view_flag_from(&settings, "show_completed", &key, true);
         let suggestions = (self.suggestions && view == View::Today).then(|| {
@@ -133,6 +140,7 @@ impl ReadOptions {
             filters,
             counts,
             settings,
+            modern,
             busy_days,
             has_today,
             suggestions,
@@ -156,7 +164,6 @@ impl ReadOptions {
             "timeline_secondary_tz",
             "timeline_color_by",
             "timeline_show_weekends",
-            CALENDAR_MODERN_SETTING,
             "collapsed_folders",
             "collapsed_tags",
             "tags_collapsed",
@@ -178,6 +185,7 @@ impl TodoView {
             }
         }
         ReadOptions {
+            layout: self.local_layout.clone(),
             view: self.view.clone(),
             today: Self::today(),
             extra_ids,
@@ -214,15 +222,25 @@ impl TodoView {
         // writes and navigation cancel it too, before their synchronous reload.
         self.refresh.mark_dirty();
         let options = self.read_options();
-        let requested = options.view.clone();
+        let requested = options.clone();
+        let revision = crate::data_version::DataVersion::revision(cx);
         let read = desktop_common::DbRunner::read(path, cx, move |store| options.load(store));
         self.pending_reload = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
                 this.pending_reload = None;
-                if this.view == requested {
-                    this.finish_reload(result, false, cx);
+                if this.view != requested.view || !this.refresh.is_active() {
+                    return;
                 }
+                // A selection, card or filter can change without navigating.
+                // Those inputs determine which extra rows the snapshot holds.
+                if revision != crate::data_version::DataVersion::revision(cx)
+                    || requested != this.read_options()
+                {
+                    this.reload_external(cx);
+                    return;
+                }
+                this.finish_reload(result, false, cx);
             });
         }));
     }
@@ -337,7 +355,7 @@ impl TodoView {
             .and_then(|c| ColorBy::from_code(c))
             .unwrap_or(ColorBy::List);
         self.timeline.show_weekends = settings.get("timeline_show_weekends").map(String::as_str) != Some("0");
-        self.timeline.modern = settings.get(CALENDAR_MODERN_SETTING).is_some_and(|v| v == "1");
+        self.timeline.modern = snapshot.modern;
         self.timeline.scale = settings
             .get(&timeline_scale_key)
             .and_then(|s| s.parse().ok())

@@ -136,22 +136,12 @@ impl FocusView {
     }
 
     fn pick(&mut self, next: NextFocus, cx: &mut Context<Self>) {
-        self.next = Some(next);
+        self.controller.update(cx, |timer, cx| {
+            timer.next = Some(next);
+            cx.notify();
+        });
         self.picker = None;
         cx.notify();
-    }
-
-    /// The page's Start: the picked task, timer or habit, or a plain session.
-    pub fn start_next(&mut self, cx: &mut Context<Self>) {
-        match self.next.take() {
-            Some(NextFocus::Task(id, title)) => self.start(Some((id, title)), cx),
-            Some(NextFocus::Timer(timer)) => self.start_from_timer(&timer, cx),
-            Some(NextFocus::Habit(id, name)) => {
-                let stopwatch = self.stopwatch_mode();
-                self.start_for_habit(Some(id), name, stopwatch, cx)
-            }
-            None => self.start(None, cx),
-        }
     }
 
     /// The picker's list: today's tasks and due habits, the active timers, or the active habits,
@@ -170,7 +160,7 @@ impl FocusView {
             .map(|(h, done)| (h, done))
             .collect();
         // As in the original, the picked one has a filled circle and stays lit.
-        let picked = self.next.as_ref().map(|n| n.title().to_owned());
+        let picked = self.controller.read(cx).next.as_ref().map(|n| n.title().to_owned());
         let mut rows: Vec<PickerRow> = Vec::new();
         let views: Vec<(View, SharedString)> = [
             (View::Today, SharedString::new_static(strings.today)),
@@ -410,7 +400,7 @@ impl FocusView {
                 .child(Label::new(text).when(primary, |label| label.color(Color::OnAccent)))
         };
         // The picked task, timer or habit names the session until it starts.
-        let label: SharedString = match (&self.next, running) {
+        let label: SharedString = match (&self.controller.read(cx).next, running) {
             (Some(next), false) => next.title().to_owned().into(),
             _ => label,
         };
@@ -423,10 +413,10 @@ impl FocusView {
         let buttons = if running {
             h_flex()
                 .gap_3()
-                .child(pill("focus-page-pause", if paused { strings.focus_continue } else { strings.focus_pause }, true).on_click(cx.listener(|this, _, _, cx| this.toggle_pause(cx))))
-                .child(pill("focus-page-end", strings.focus_end, false).on_click(cx.listener(|this, _, window, cx| this.request_finish(window, cx))))
+                .child(pill("focus-page-pause", if paused { strings.focus_continue } else { strings.focus_pause }, true).on_click(cx.listener(|this, _, _, cx| this.controller.update(cx, |timer, cx| timer.toggle_pause(cx)))))
+                .child(pill("focus-page-end", strings.focus_end, false).on_click(cx.listener(|this, _, window, cx| this.controller.update(cx, |timer, cx| timer.request_finish(window, cx)))))
         } else {
-            h_flex().child(pill("focus-page-start", strings.focus_start, true).on_click(cx.listener(|this, _, _, cx| this.start_next(cx))))
+            h_flex().child(pill("focus-page-start", strings.focus_start, true).on_click(cx.listener(|this, _, _, cx| this.controller.update(cx, |timer, cx| timer.start_next(cx)))))
         };
         let left = v_flex()
             .flex_1()
@@ -557,7 +547,7 @@ impl FocusView {
                     .child(div().size(px(6.)).rounded_full().bg(theme.status().error))
                     .child(div().flex_1().h(px(1.)).bg(theme.status().error)),
             );
-        let stopwatch = self.stopwatch_mode();
+        let stopwatch = self.controller.read(cx).stopwatch_mode();
         let right = v_flex()
             .w(px(490.))
             .flex_none()
@@ -589,5 +579,20 @@ impl FocusView {
             .child(left)
             .child(right)
             .into_any_element()
+    }
+}
+
+impl FocusController {
+    /// The page's Start: the picked task, timer or habit, or a plain session.
+    pub fn start_next(&mut self, cx: &mut Context<Self>) {
+        match self.next.take() {
+            Some(NextFocus::Task(id, title)) => self.start(Some((id, title)), cx),
+            Some(NextFocus::Timer(timer)) => self.start_from_timer(&timer, cx),
+            Some(NextFocus::Habit(id, name)) => {
+                let stopwatch = self.stopwatch_mode();
+                self.start_for_habit(Some(id), name, stopwatch, cx)
+            }
+            None => self.start(None, cx),
+        }
     }
 }

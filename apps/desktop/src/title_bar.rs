@@ -375,7 +375,7 @@ fn window_button(
                 cx.stop_propagation();
                 match button {
                     WindowButton::Minimize => {
-                        if !crate::tray::hide_to_tray_if_enabled() {
+                        if !crate::tray::hide_to_tray_if_enabled(window, cx) {
                             window.minimize_window();
                         }
                     }

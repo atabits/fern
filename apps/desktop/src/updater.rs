@@ -50,28 +50,13 @@ pub struct Updater {
     status: Status,
     staged: Option<PathBuf>,
     restarting: bool,
+    // Recheck drafts after the background install without replacing files twice.
+    installed: bool,
 }
 
 struct GlobalUpdater(Entity<Updater>);
 
 impl Global for GlobalUpdater {}
-
-/// Optional hook registered by the main window to flush drafts and close child windows before
-/// restarting for an update.
-struct BeforeRestartHook {
-    prepare: Rc<dyn Fn(&mut App)>,
-    allow: Rc<dyn Fn(&mut App) -> bool>,
-}
-
-impl Global for BeforeRestartHook {}
-
-pub fn set_before_restart_hook(
-    prepare: impl Fn(&mut App) + 'static,
-    allow: impl Fn(&mut App) -> bool + 'static,
-    cx: &mut App,
-) {
-    cx.set_global(BeforeRestartHook { prepare: Rc::new(prepare), allow: Rc::new(allow) });
-}
 
 /// Starts the checks, unless this is a development build.
 pub fn init(store: Rc<Store>, cx: &mut App) {
@@ -93,6 +78,7 @@ pub fn init(store: Rc<Store>, cx: &mut App) {
             status: Status::Idle,
             staged: None,
             restarting: false,
+            installed: false,
         };
         updater.start(cx);
         updater
@@ -158,6 +144,7 @@ impl Updater {
         if matches!(self.status, Status::Checking | Status::Downloading(_) | Status::Ready(_)) {
             return;
         }
+        self.installed = false;
         self.status = Status::Checking;
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -180,6 +167,7 @@ impl Updater {
                 match staged {
                     Ok(path) => {
                         this.staged = Some(path);
+                        this.installed = false;
                         this.status = Status::Ready(Rc::new(notes));
                     }
                     Err(err) => {
@@ -198,17 +186,8 @@ impl Updater {
     /// to …" without a download opens the release's page.
     pub fn restart_to_update(&mut self, cx: &mut Context<Self>) {
         if self.restarting { return; }
-        if matches!(self.status, Status::Ready(_))
-            && let Some(allow) = cx.try_global::<BeforeRestartHook>().map(|h| h.allow.clone())
-        {
-            // The initiating action can own the main window. Ask after dispatch
-            // and before touching the installed files or caching release notes.
-            let updater = cx.weak_entity();
-            App::defer(cx, move |cx| {
-                if allow(cx) {
-                    let _ = updater.update(cx, |this, cx| this.restart_confirmed(cx));
-                }
-            });
+        if matches!(self.status, Status::Ready(_)) {
+            App::defer(cx, crate::shutdown::ExitCoordinator::restart);
             return;
         }
         self.restart_confirmed(cx);
@@ -230,37 +209,33 @@ impl Updater {
             return;
         }
         let (Some(install), Some(staged)) = (self.install.clone(), self.staged.clone()) else {
+            crate::shutdown::ExitCoordinator::cancel(cx);
             return;
         };
+        if self.installed {
+            if let Err(err) = crate::shutdown::ExitCoordinator::launch_update(cx, || install.launch(&staged)) {
+                desktop_common::logging::log_error("updater", format!("failed to launch the updated app: {err:#}"));
+                self.staged = None;
+                self.status = Status::Failed(format!("{err:#}"));
+                cx.notify();
+            }
+            return;
+        }
         self.restarting = true;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let install_for_stage = install.clone();
-            let staged_for_stage = staged.clone();
             let staged_result = cx
                 .background_executor()
-                .spawn(async move { install_for_stage.stage_replace(&staged_for_stage) })
+                .spawn(async move { install.stage_replace(&staged) })
                 .await;
             this.update(cx, |this, cx| match staged_result {
                 Ok(()) => {
-                    if let Some(hook) = cx.try_global::<BeforeRestartHook>().map(|h| h.prepare.clone()) {
-                        hook(cx);
-                    }
-                    // Release global hotkeys, tray icon, and single-instance mutex/socket BEFORE
-                    // spawning the new process so it does not hit hotkey lockout or forward back.
-                    crate::shutdown::AppShutdown::run_once(cx);
-                    match install.launch(&staged) {
-                        Ok(()) => cx.quit(),
-                        Err(err) => {
-                            desktop_common::logging::log_error("updater", format!("failed to launch the updated app: {err:#}"));
-                            this.restarting = false;
-                            this.staged = None;
-                            this.status = Status::Failed(format!("{err:#}"));
-                            cx.notify();
-                        }
-                    }
+                    this.installed = true;
+                    this.restarting = false;
+                    App::defer(cx, crate::shutdown::ExitCoordinator::restart);
                 }
                 Err(err) => {
+                    crate::shutdown::ExitCoordinator::cancel(cx);
                     desktop_common::logging::log_error("updater", format!("failed to install the update: {err:#}"));
                     this.restarting = false;
                     this.staged = None;
@@ -794,18 +769,13 @@ mod tests {
                 status: Status::Ready(Rc::new(ReleaseNotes::new("99.0.0", "https://example.com", "- Test update."))),
                 staged: None,
                 restarting: false,
+                installed: false,
                 automatic: false,
             });
             cx.set_global(GlobalUpdater(updater));
         });
         let (app, cx) = cx.add_window_view(|win, cx| AppView::new(store.clone(), false, win, cx));
         cx.update(|win, cx| {
-            let main = win.window_handle().downcast::<AppView>().unwrap();
-            set_before_restart_hook(
-                |_| panic!("no installer in this test"),
-                move |cx| main.update(cx, |view, win, cx| view.prepare_update_exit(win, cx)).unwrap_or(false),
-                cx,
-            );
             app.update(cx, |view, cx| view.quick_add(win, cx));
         });
         cx.run_until_parked();
@@ -844,6 +814,7 @@ mod tests {
                 status: Status::Ready(Rc::new(notes)),
                 staged: None,
                 restarting: false,
+                installed: false,
                 automatic: false,
             });
             cx.set_global(GlobalUpdater(updater));

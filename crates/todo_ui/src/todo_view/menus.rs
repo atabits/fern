@@ -60,8 +60,8 @@ pub(super) enum ListMenuTarget {
     Tag(String),
     /// The Tags heading's "…": whether tags show.
     TagsHeading,
-    /// A smart list's "…": Hide.
-    Smart(fern_core::SmartList),
+    /// Only some system views offer the Hide action.
+    Smart(View, Option<fern_core::SmartList>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -892,6 +892,23 @@ impl TodoView {
                 )
                 .into_any_element()
         };
+        let open_window = |view: View, cx: &mut Context<Self>| {
+            div()
+                .debug_selector(|| "list-menu-new-window".to_owned())
+                .child(
+                    ListItem::new("list-menu-new-window")
+                        .height(px(34.))
+                        .start_slot(Icon::new(IconName::SquareArrowOutUpRight).color(Color::Icon))
+                        .child(Label::new(strings.open_in_new_window))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.overlays.list_menu = None;
+                            this.overlays.header_menu_open = false;
+                            cx.emit(OpenInNewWindow(view.clone()));
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+        };
         match target {
             ListMenuTarget::List(id) => {
                 let tree = fern_core::ListTree::build(&self.lists);
@@ -908,6 +925,7 @@ impl TodoView {
                     && siblings.iter().position(|s| s.id == id).is_some_and(|pos| pos > 0);
                 let mut items = vec![
                     item("list-menu-edit", IconName::Pencil, strings.edit, ListAction::Edit, cx),
+                    open_window(View::List(id), cx),
                 ];
                 if !eff_archived {
                     items.push(item(
@@ -1003,7 +1021,7 @@ impl TodoView {
                 items
             }
             ListMenuTarget::Tag(tag) => {
-                // As in the original: words only. "Move to Shared Tags" needs shared lists.
+                let open = open_window(View::Tag(tag.clone()), cx);
                 let tag = self.tags.iter().find(|t| t.name == tag);
                 let pinned = tag.is_some_and(|t| t.pinned);
                 let top = tag.is_some_and(|t| t.parent.is_none());
@@ -1016,6 +1034,7 @@ impl TodoView {
                 };
                 let mut items = vec![
                     text("tag-menu-edit", strings.edit, ListAction::Edit, cx),
+                    open,
                     text("tag-menu-pin", if pinned { strings.unpin } else { strings.pin }, ListAction::Pin, cx),
                 ];
                 if top {
@@ -1048,16 +1067,22 @@ impl TodoView {
                     })
                     .collect()
             }
-            ListMenuTarget::Smart(list) => vec![
-                ListItem::new("smart-hide")
-                    .height(px(34.))
-                    .child(Label::new(strings.visibility_names[2]))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.overlays.list_menu = None;
-                        this.save_preferences(|p| p.set_visibility(list, fern_core::Visibility::Hide), cx);
-                    }))
-                    .into_any_element(),
-            ],
+            ListMenuTarget::Smart(view, list) => {
+                let mut items = vec![open_window(view, cx)];
+                if let Some(list) = list {
+                    items.push(
+                        ListItem::new("smart-hide")
+                            .height(px(34.))
+                            .child(Label::new(strings.visibility_names[2]))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.overlays.list_menu = None;
+                                this.save_preferences(|p| p.set_visibility(list, fern_core::Visibility::Hide), cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                items
+            }
             ListMenuTarget::Folder(_) => vec![
                 item("folder-menu-edit", IconName::Pencil, strings.edit, ListAction::Edit, cx),
                 item("folder-menu-add", IconName::Plus, strings.add_list, ListAction::AddList, cx),
@@ -1068,12 +1093,10 @@ impl TodoView {
 
     pub(super) fn render_list_menu(&self, strings: &'static Strings, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (target, at) = self.overlays.list_menu.clone()?;
-        // The tag menu is the original's 163 px; the others as the task menu.
         let width = match target {
-            ListMenuTarget::Tag(_) | ListMenuTarget::TagsHeading => 163.,
-            // The original's smart-list menu, with its one Hide.
-            ListMenuTarget::Smart(_) => 163.,
-            _ => 196.,
+            ListMenuTarget::TagsHeading => 163.,
+            ListMenuTarget::Folder(_) => 196.,
+            _ => 224.,
         };
         let items = self.render_list_items(target, strings, cx);
         let menu = popover(cx)

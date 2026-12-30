@@ -697,7 +697,8 @@ impl TaskDetail {
                             this.location_open = false;
                             this.location_input.update(cx, |input, cx| input.clear(window, cx));
                             if !this.edit_draft(cx, |task, _| task.location = None) {
-                                this.save(cx, |store, id| store.set_location(id, None));
+                                this.save_text(cx, super::TaskTextField::Location(None));
+                                this.flush_pending_text_edits(cx);
                             }
                             cx.notify();
                         })),

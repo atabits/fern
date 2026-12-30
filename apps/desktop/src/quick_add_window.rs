@@ -5,13 +5,15 @@
 use chrono::{Duration, Local, NaiveDate, NaiveTime};
 use fern_core::{Id, List, Preferences, Priority};
 use gpui::{
-    AnyWindowHandle, Entity, FocusHandle, Focusable as _, Global, WindowBounds, WindowHandle,
+    Entity, FocusHandle, Focusable as _, WindowBounds, WindowHandle,
     WindowKind, WindowOptions,
 };
 use ui::prelude::*;
 
 use crate::actions::{CloseWindow, DismissTransient};
 use crate::app_view::AppView;
+use crate::window_registry::WindowRegistry;
+use crate::window_router::WindowRouter;
 use crate::i18n;
 use crate::lists_panel;
 use crate::task_rows;
@@ -21,16 +23,13 @@ const WIDTH: f32 = 560.;
 const HEIGHT: f32 = 118.;
 
 /// The open Quick Add window, which the shortcut brings back rather than opening another.
-struct OpenQuickAdd(AnyWindowHandle);
-
-impl Global for OpenQuickAdd {}
-
-pub fn open(main: WindowHandle<AppView>, cx: &mut App) {
-    if let Some(open) = cx.try_global::<OpenQuickAdd>().map(|open| open.0)
+pub fn open(cx: &mut App) {
+    if let Some(open) = WindowRegistry::quick_add(cx)
         && open.update(cx, |_, window, _| window.activate_window()).is_ok()
     {
         return;
     }
+    let Some(main) = WindowRouter::ensure(cx) else { return };
     let linux = cfg!(any(target_os = "linux", target_os = "freebsd"));
     // Centered, a third of the way down the screen, as launchers sit.
     // Fixed Linux windows are scaled centrally. The other backends use a
@@ -53,14 +52,13 @@ pub fn open(main: WindowHandle<AppView>, cx: &mut App) {
     match cx.open_window(options, |window, cx| cx.new(|cx| QuickAddWindow::new(main, window, cx))) {
         Ok(handle) => {
             handle.update(cx, |_, window, _| window.activate_window()).ok();
-            cx.set_global(OpenQuickAdd(handle.into()));
+            WindowRegistry::set_quick_add(Some(handle), cx);
         }
         Err(err) => desktop_common::logging::log_error("quick_add", format!("failed to open Quick Add: {err:#}")),
     }
 }
 
 pub struct QuickAddWindow {
-    main: WindowHandle<AppView>,
     focus: FocusHandle,
     input: Entity<TextInput>,
     lists: Vec<List>,
@@ -142,7 +140,6 @@ impl QuickAddWindow {
         .detach();
         window.focus(&input.focus_handle(cx), cx);
         Self {
-            main,
             focus,
             input,
             lists,
@@ -231,7 +228,7 @@ impl QuickAddWindow {
             self.submitting = true;
             cx.notify();
             run_quick_add_plugins(
-                self.main, lines, date, priority, list, self.lists.clone(), self.preferences.clone(),
+                None, lines, date, priority, list, self.lists.clone(), self.preferences.clone(),
                 move |_, failed, cx| {
                     let has_failure = !failed.is_empty();
                     let delivered = handle.is_some_and(|handle| handle.update(cx, |qa, window, cx| {
@@ -253,7 +250,11 @@ impl QuickAddWindow {
             );
             return;
         }
-        let failed = self.main.update(cx, |view, _, cx| {
+        let Some(workspace) = WindowRouter::ensure(cx) else {
+            self.finish_submit(lines, window, cx);
+            return;
+        };
+        let failed = workspace.update(cx, |view, _, cx| {
             lines.iter()
                 .filter(|line| !view.add_quick_task_with(line, date, priority, list, cx))
                 .cloned()
@@ -313,8 +314,8 @@ impl QuickAddWindow {
 }
 
 fn close(window: &mut Window, cx: &mut App) {
-    if cx.has_global::<OpenQuickAdd>() {
-        cx.remove_global::<OpenQuickAdd>();
+    if WindowRegistry::quick_add(cx).is_some_and(|handle| handle.window_id() == window.window_handle().window_id()) {
+        WindowRegistry::set_quick_add(None, cx);
     }
     window.remove_window();
 }
@@ -642,7 +643,7 @@ pub(crate) fn active_hook_manager(cx: &App) -> Option<plugin_ui::PluginManager> 
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_quick_add_plugins(
-    main: WindowHandle<AppView>,
+    origin: Option<WindowHandle<AppView>>,
     lines: Vec<String>,
     date: Option<NaiveDate>,
     priority: Option<Priority>,
@@ -662,7 +663,10 @@ pub(crate) fn run_quick_add_plugins(
         preferences,
         cx,
         move |item, parent_id, cx| {
-            main.update(cx, |view, _, cx| match item {
+            let target = origin.filter(|handle| WindowRegistry::workspaces(cx).contains(handle))
+                .or_else(|| WindowRouter::ensure(cx));
+            let Some(target) = target else { return false };
+            target.update(cx, |view, _, cx| match item {
                 QuickAddCreation::Draft { draft, top } => view.add_plugin_task_draft(*draft, top, parent_id, cx),
                 QuickAddCreation::RawLine(line) => view.add_quick_task_with(&line, date, priority, list, cx),
             }).unwrap_or(false)
@@ -960,7 +964,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn quick_add_window_creates_horizon_task_when_enabled_and_plain_when_disabled(
+    fn quick_add_window_creates_horizon_task_when_enabled(
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(theme::init);
@@ -987,6 +991,11 @@ mod tests {
         assert_eq!(tasks[0].horizon, Some(fern_core::Horizon::current_month(today)));
         let _ = main;
 
+    }
+
+    #[gpui::test]
+    fn quick_add_window_creates_plain_task_when_horizons_disabled(cx: &mut gpui::TestAppContext) {
+        cx.update(theme::init);
         // Disabled: Global Quick Add ignores horizon phrases.
         let disabled_store = Rc::new(fern_core::Store::open_in_memory().unwrap());
         disabled_store

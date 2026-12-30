@@ -75,10 +75,10 @@ impl TodoView {
 
     pub(super) fn persist_collapsed_sidebar_sets(&mut self) {
         let folders: Vec<String> = self.collapsed_folders.iter().map(Id::to_string).collect();
-        let res = self.store.set_setting("collapsed_folders", &folders.join(","));
+        let res = self.set_layout_setting("collapsed_folders", &folders.join(","));
         self.check(res);
         let tags: Vec<&str> = self.collapsed_tags.iter().map(String::as_str).collect();
-        let res = self.store.set_setting("collapsed_tags", &tags.join("\n"));
+        let res = self.set_layout_setting("collapsed_tags", &tags.join("\n"));
         self.check(res);
     }
 
@@ -92,16 +92,18 @@ impl TodoView {
                     self.collapsed_folders.insert(id);
                 }
                 let value: Vec<String> = self.collapsed_folders.iter().map(Id::to_string).collect();
-                let result = self.store.set_setting("collapsed_folders", &value.join(","));
+                let result = self.set_layout_setting("collapsed_folders", &value.join(","));
                 self.check(result);
             }
             PanelEvent::ToggleArchived => self.archived_open = !self.archived_open,
             PanelEvent::AddTag => return self.open_tag_dialog(None, None, window, cx),
             PanelEvent::TagsMenu(at) => self.overlays.list_menu = Some((ListMenuTarget::TagsHeading, at)),
-            PanelEvent::SmartMenu(list, at) => self.overlays.list_menu = Some((ListMenuTarget::Smart(list), at)),
+            PanelEvent::SmartMenu(view, list, at) => {
+                self.overlays.list_menu = Some((ListMenuTarget::Smart(view, list), at));
+            }
             PanelEvent::ToggleTags => {
                 self.tags_collapsed = !self.tags_collapsed;
-                let result = self.store.set_setting("tags_collapsed", if self.tags_collapsed { "1" } else { "0" });
+                let result = self.set_layout_setting("tags_collapsed", if self.tags_collapsed { "1" } else { "0" });
                 self.check(result);
             }
             PanelEvent::ToggleTag(tag) => {
@@ -109,7 +111,7 @@ impl TodoView {
                     self.collapsed_tags.insert(tag);
                 }
                 let value: Vec<&str> = self.collapsed_tags.iter().map(String::as_str).collect();
-                let result = self.store.set_setting("collapsed_tags", &value.join("\n"));
+                let result = self.set_layout_setting("collapsed_tags", &value.join("\n"));
                 self.check(result);
             }
             PanelEvent::TagMenu(tag, at) => self.overlays.list_menu = Some((ListMenuTarget::Tag(tag), at)),

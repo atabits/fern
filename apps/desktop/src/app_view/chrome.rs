@@ -6,6 +6,7 @@ use ui::prelude::*;
 use crate::i18n;
 use crate::settings_window;
 use crate::sidebar::{self, Section};
+use crate::window_router::WindowRouter;
 
 use super::AppView;
 
@@ -74,7 +75,11 @@ impl AppView {
         if origin.as_ref() != Some(&self.rail_items) {
             let items = self.rail_items.clone();
             if let Ok(prefs) = self.store.update_preferences(|p| p.set_rail_items(items)) {
-                self.rail_items = prefs.rail_items;
+                self.rail_items = prefs.rail_items.clone();
+                cx.global_mut::<crate::runtime::AppRuntime>().preferences = prefs;
+                desktop_common::data_version::data_changed_scoped(
+                    cx.entity_id(), desktop_common::data_version::DataScope::PREFS, cx,
+                );
             }
         }
         self.nav_hovered = None;
@@ -185,7 +190,7 @@ impl AppView {
                 .child(
                     ListItem::new("account-cloud-sync-now")
                         .start_slot(Icon::new(IconName::RefreshCw).color(Color::Icon))
-                        .child(Label::new(if Self::cloud_needs_sign_in(cx) {
+                        .child(Label::new(if crate::sync_loop::SyncController::cloud_needs_sign_in(cx) {
                             strings.cloud_sign_in_again
                         } else {
                             strings.cloud_sync_now
@@ -205,6 +210,15 @@ impl AppView {
                 )
                 .child(div().my_1().child(Divider::horizontal()))
             })
+            .child(
+                ListItem::new("account-new-window")
+                    .start_slot(Icon::new(IconName::SquareArrowOutUpRight).color(Color::Icon))
+                    .child(Label::new(strings.new_window))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_account_menu(false, cx);
+                        WindowRouter::request(None, cx);
+                    })),
+            )
             .child(
                 ListItem::new("account-settings")
                     .start_slot(Icon::new(IconName::Settings).color(Color::Icon))

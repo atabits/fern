@@ -829,10 +829,20 @@ fn plugin_view_reopen_remounts_and_handles_first_click(cx: &mut TestAppContext) 
     let text1 = serde_json::to_string(&tree1.root).unwrap();
     assert!(text1.contains("mounts:1,clicks:0"), "unexpected first tree: {text1}");
 
-    // Back (close) -> cached tree is evicted immediately.
+    // A second renderer shares only the plugin-side mount. Releasing one
+    // window must keep the original tree and handlers for the survivor.
+    let second = cx.update(|_, cx| cx.new(|cx| PluginView::new("com.test.reopen", "main", cx)));
+    cx.run_until_parked();
     cx.update(|_, cx| {
         settings.update(cx, |v, cx| v.close_plugin_page(cx));
     });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let tree = PluginHost::global(cx).unwrap().view_tree("com.test.reopen", "main").unwrap();
+        assert_eq!(serde_json::to_string(&tree.root).unwrap(), text1);
+        second.update(cx, |view, cx| view.unmount(cx));
+    });
+    drop(second);
     cx.update(|_, cx| {
         assert!(
             PluginHost::global(cx)
@@ -1167,26 +1177,9 @@ fn search_async_clears_immediately_on_empty_query_and_plugin_view_surfaces_reloa
     cx: &mut TestAppContext,
 ) {
     let _tmp = setup_host(cx);
+    let results = cx.update(|cx| PluginHost::search_async("   ".to_owned(), cx));
+    assert!(cx.foreground_executor().block_test(results).is_empty());
     cx.update(|cx| {
-        PluginBus::update(cx, |bus| {
-            bus.search_hits.push(desktop_common::plugin_bus::PluginSearchHit {
-                id: "h1".to_owned(),
-                plugin_id: "com.test.s".to_owned(),
-                provider_id: "p".to_owned(),
-                title: "Stale Hit".to_owned(),
-                subtitle: None,
-                badge: None,
-                task_id: None,
-                command_id: None,
-                command_arg: None,
-            });
-        });
-        PluginHost::search_async("   ".to_owned(), cx);
-        assert!(
-            PluginBus::global(cx).unwrap().search_hits.is_empty(),
-            "empty query must clear search_hits immediately"
-        );
-
         // Plugin-level reload error under (plugin_id, "") must surface in PluginView.
         PluginHost::set_view_error(
             "com.test.reloaderr",

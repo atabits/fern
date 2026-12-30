@@ -90,6 +90,8 @@ pub struct CalendarView {
     sidebar_month: Option<NaiveDate>,
     /// Calendar sidebar filter: all tasks, or any combination of lists and tags.
     filter: CalendarFilter,
+    /// Keep the window's choice even when a sync temporarily removes a list.
+    filter_source: String,
     /// Open month/year picker popover on the header title, storing the displayed year.
     month_picker_open: Option<i32>,
     task_editor: Option<TaskEditor>,
@@ -253,6 +255,7 @@ impl CalendarView {
         })
         .detach();
         let mut this = Self {
+            filter_source: store.setting("calendar_list_filter").ok().flatten().unwrap_or_default(),
             sidebar_open: store.setting("calendar_sidebar").ok().flatten().as_deref() == Some("1"),
             store,
             mode: CalendarMode::Month,

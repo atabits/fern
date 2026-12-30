@@ -133,11 +133,8 @@ fn plugin_commands_and_search_hits_emit_navigation_and_command_events(cx: &mut g
     });
 
     cx.update(|_, cx| {
-        modal.update(cx, |modal, cx| {
-            modal.set_query("Focus", cx);
-        });
-        PluginBus::update(cx, |bus| {
-            bus.search_hits.push(PluginSearchHit {
+        desktop_common::plugin_bus::set_plugin_search_dispatcher(Some(Rc::new(move |_, _| {
+            gpui::Task::ready(vec![PluginSearchHit {
                 id: "hit-1".into(),
                 plugin_id: "notes".into(),
                 provider_id: "external".into(),
@@ -147,8 +144,9 @@ fn plugin_commands_and_search_hits_emit_navigation_and_command_events(cx: &mut g
                 task_id: Some(task.id),
                 command_id: None,
                 command_arg: None,
-            });
-        });
+            }])
+        })), cx);
+        modal.update(cx, |modal, cx| modal.set_query("Focus", cx));
     });
     cx.run_until_parked();
 
@@ -191,65 +189,47 @@ fn stale_plugin_search_hits_cleared_on_new_query_empty_query_and_close(cx: &mut 
     cx.update(theme::init);
     let store = Rc::new(Store::open_in_memory().unwrap());
     let task = store.add_task("Alpha task").unwrap();
-    let make_hit = |title: &str| PluginSearchHit {
-        id: format!("hit-{title}"),
-        plugin_id: "notes".into(),
-        provider_id: "external".into(),
-        title: title.into(),
-        subtitle: None,
-        badge: None,
-        task_id: Some(task.id),
-        command_id: None,
-        command_arg: None,
-    };
-
-    // Pre-populate stale hits before opening SearchModal -> opening must clear them.
     cx.update(|cx| {
-        let mut bus = PluginBus::default();
-        bus.search_hits.push(make_hit("Stale alpha"));
-        cx.set_global(bus);
+        cx.set_global(PluginBus::default());
+        desktop_common::plugin_bus::set_plugin_search_dispatcher(Some(Rc::new(move |query, _| {
+            gpui::Task::ready(vec![PluginSearchHit {
+                id: format!("hit-{query}"),
+                plugin_id: "notes".into(),
+                provider_id: "external".into(),
+                title: query,
+                subtitle: None,
+                badge: None,
+                task_id: Some(task.id),
+                command_id: None,
+                command_arg: None,
+            }])
+        })), cx);
     });
-    let (modal, cx) = cx.add_window_view(|_window, cx| SearchModal::new(store, cx));
-    cx.update(|_, cx| {
-        assert!(cx.global::<PluginBus>().search_hits.is_empty());
-    });
-
-    // Query "alpha", receive plugin hit, then switch to "beta" -> stale alpha hits clear immediately.
-    cx.update(|_, cx| {
-        modal.update(cx, |m, cx| m.set_query("alpha", cx));
-        PluginBus::update(cx, |bus| bus.search_hits.push(make_hit("Alpha hit")));
-    });
+    let first = cx.add_window(|_, cx| SearchModal::new(store.clone(), cx));
+    first.update(cx, |m, _, cx| m.set_query("alpha", cx)).unwrap();
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        assert_eq!(modal.read(cx).plugin_hits.len(), 1);
-        modal.update(cx, |m, cx| m.set_query("beta", cx));
-        assert!(modal.read(cx).plugin_hits.is_empty());
-        assert!(cx.global::<PluginBus>().search_hits.is_empty());
-    });
-
-    // Clearing to empty query clears PluginBus::search_hits too.
-    cx.update(|_, cx| {
-        PluginBus::update(cx, |bus| bus.search_hits.push(make_hit("Beta hit")));
-    });
+    let second = cx.add_window(|_, cx| SearchModal::new(store, cx));
+    second.update(cx, |m, _, cx| {
+        assert!(m.plugin_hits.is_empty());
+        m.set_query("other", cx);
+    }).unwrap();
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        assert_eq!(modal.read(cx).plugin_hits.len(), 1);
-        modal.update(cx, |m, cx| m.set_query("", cx));
-        assert!(modal.read(cx).plugin_hits.is_empty());
-        assert!(cx.global::<PluginBus>().search_hits.is_empty());
-    });
-
-    // Dismissing SearchModal clears PluginBus::search_hits.
-    cx.update(|_, cx| {
-        modal.update(cx, |m, cx| m.set_query("gamma", cx));
-        PluginBus::update(cx, |bus| bus.search_hits.push(make_hit("Gamma hit")));
-    });
+    first.update(cx, |m, _, cx| {
+        assert_eq!(m.plugin_hits[0].title, "alpha");
+        m.set_query("beta", cx);
+        assert!(m.plugin_hits.is_empty());
+    }).unwrap();
     cx.run_until_parked();
-    cx.update(|_, cx| {
-        assert_eq!(cx.global::<PluginBus>().search_hits.len(), 1);
-        modal.update(cx, |m, cx| m.emit_close(SearchEvent::Dismissed, cx));
-        assert!(cx.global::<PluginBus>().search_hits.is_empty());
-    });
+    first.update(cx, |m, _, cx| {
+        assert_eq!(m.plugin_hits[0].title, "beta");
+        m.set_query("", cx);
+        assert!(m.plugin_hits.is_empty());
+        m.set_query("gamma", cx);
+        m.emit_close(SearchEvent::Dismissed, cx);
+    }).unwrap();
+    cx.run_until_parked();
+    first.update(cx, |m, _, _| assert!(m.plugin_hits.is_empty())).unwrap();
+    second.update(cx, |m, _, _| assert_eq!(m.plugin_hits[0].title, "other")).unwrap();
 }
 
 #[gpui::test]

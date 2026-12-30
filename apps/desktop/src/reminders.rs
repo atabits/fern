@@ -7,9 +7,9 @@ use std::time::Duration;
 
 use chrono::{Local, NaiveDateTime};
 use fern_core::{Id, Store, reminder};
-use gpui::{AnyWindowHandle, AppContext as _, Context};
+use gpui::{AppContext as _, Context};
 
-use crate::app_view::AppView;
+use crate::window_router::WindowRouter;
 use crate::i18n;
 use crate::task_rows;
 
@@ -346,23 +346,196 @@ fn daily_text(titles: &[String], strings: &i18n::Strings) -> (String, String) {
     (title, body.join("\n"))
 }
 
+/// Owns the polling task, alert repeats and bell history for the profile.
+pub(crate) struct ReminderController {
+    store: Rc<Store>,
+    pub(crate) notices: Notices,
+    pub(crate) active_alerts: Vec<Notice>,
+    poll: Option<gpui::Task<()>>,
+}
+
+impl ReminderController {
+    pub(crate) fn new(store: Rc<Store>, cx: &mut Context<Self>) -> Self {
+        Self {
+            poll: start(store.clone(), cx),
+            store,
+            notices: Notices::default(),
+            active_alerts: Vec::new(),
+        }
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.poll = None;
+        self.active_alerts.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn polling(&self) -> bool {
+        self.poll.is_some()
+    }
+
+    pub fn add_notices(&mut self, notices: Vec<Notice>, cx: &mut Context<Self>) {
+        if !notices.is_empty() {
+            self.notices.push(notices);
+            cx.notify();
+        }
+    }
+
+    pub fn push_active_alerts(&mut self, mut notices: Vec<Notice>, cx: &mut Context<Self>) {
+        if notices.is_empty() {
+            return;
+        }
+        notices.sort_by_key(|n| std::cmp::Reverse(n.at));
+        for notice in notices.into_iter().rev() {
+            self.active_alerts.retain(|existing| existing.target != notice.target);
+            self.active_alerts.insert(0, notice);
+        }
+        self.active_alerts.truncate(5);
+        cx.notify();
+    }
+
+    pub fn has_active_alert(&self, target: Target) -> bool {
+        self.active_alerts.iter().any(|n| n.target == target)
+    }
+
+    fn complete_task_from_notice(
+        &mut self,
+        id: fern_core::Id,
+        notice: &Notice,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(err) = self.store.complete(id, true) {
+            desktop_common::logging::log_error("reminders", format!("failed to answer the reminder: {err:#}"));
+            return;
+        }
+        desktop_common::sound::play_complete(cx);
+        self.dismiss(notice, cx);
+        desktop_common::data_version::data_changed(cx.entity_id(), cx);
+    }
+
+    pub(crate) fn dismiss(&mut self, notice: &Notice, cx: &mut Context<Self>) {
+        self.active_alerts.retain(|n| n.target != notice.target);
+        self.notices.items.retain(|n| n != notice);
+        self.notices.unread = self.notices.unread.min(self.notices.items.len());
+        cx.notify();
+    }
+
+    /// Handle actions even if all workspace windows have since closed.
+    pub(crate) fn answer(&mut self, notice: &Notice, action: NoticeAction, cx: &mut Context<Self>) {
+        if let Target::Task(id) = notice.target
+            && action == NoticeAction::Complete
+        {
+            let task = match self.store.task(id) {
+                Ok(Some(task)) if !task.is_closed() && !task.is_deleted() => task,
+                Ok(_) => {
+                    self.dismiss(notice, cx);
+                    return;
+                }
+                Err(err) => {
+                    desktop_common::logging::log_error("reminders", format!("failed to read reminder task: {err:#}"));
+                    return;
+                }
+            };
+            if !desktop_common::plugin_bus::PluginHooksGlobal::global(cx).is_some_and(|hooks| hooks.is_active()) {
+                self.complete_task_from_notice(id, notice, cx);
+                return;
+            }
+            let weak = cx.weak_entity();
+            let notice_clone = notice.clone();
+            desktop_common::plugin_bus::run_checked_completion_hook(self.store.clone(), &task, cx, move |allowed, cx| {
+                if allowed {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.complete_task_from_notice(id, &notice_clone, cx);
+                    });
+                }
+            });
+            cx.notify();
+            return;
+        }
+        let now = chrono::Local::now().naive_local();
+        let snooze_minutes = match action {
+            NoticeAction::Snooze5m => Some(5),
+            NoticeAction::Snooze | NoticeAction::Snooze15m => Some(SNOOZE_MINUTES),
+            NoticeAction::Snooze1h => Some(60),
+            _ => None,
+        };
+        let mut touched_tasks = false;
+        let mut touched_habits = false;
+        let done = match notice.target {
+            Target::Task(id) => {
+                touched_tasks = true;
+                if let Some(mins) = snooze_minutes {
+                    self.store.snooze_task(id, now + chrono::Duration::minutes(mins))
+                } else {
+                    match action {
+                        NoticeAction::Dismiss => self.store.clear_task_snooze(id),
+                        _ => Ok(()),
+                    }
+                }
+            }
+            Target::Habit(habit) => {
+                touched_habits = true;
+                if let Some(mins) = snooze_minutes {
+                    self.store.snooze_habit(habit, now + chrono::Duration::minutes(mins))
+                } else {
+                    match action {
+                        NoticeAction::CheckIn => {
+                            let today = now.date();
+                            if self.store.checkins(habit).unwrap_or_default().contains(&today) {
+                                Ok(())
+                            } else {
+                                let res = self.store.toggle_checkin(habit, today).map(|_| ());
+                                if res.is_ok() {
+                                    desktop_common::sound::play_complete(cx);
+                                }
+                                res
+                            }
+                        }
+                        NoticeAction::PlusOne => {
+                            let step = self
+                                .store
+                                .habits()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .find(|h| h.id == habit)
+                                .and_then(|h| h.goal)
+                                .map_or(1.0, |g| g.step_amount());
+                            self.store.add_checkin_amount(habit, now.date(), step).map(|_| ())
+                        }
+                        _ => Ok(()),
+                    }
+                }
+            }
+            Target::Countdown(_) => Ok(()),
+        };
+        if let Err(err) = done {
+            desktop_common::logging::log_error("reminders", format!("failed to answer the reminder: {err:#}"));
+            return;
+        }
+        self.dismiss(notice, cx);
+        if touched_tasks || touched_habits {
+            desktop_common::data_version::data_changed(cx.entity_id(), cx);
+        }
+    }
+}
+
 fn spawn_reply_listener(
     reply: futures::channel::oneshot::Receiver<Reply>,
     _cancel: Option<platform::ToastCancel>,
     notice: Notice,
-    window: AnyWindowHandle,
-    this: gpui::WeakEntity<AppView>,
+    this: gpui::WeakEntity<ReminderController>,
     cx: &gpui::AsyncApp,
 ) {
     cx.spawn(async move |cx| {
         let _cancel = _cancel;
         let Ok(reply) = reply.await else { return };
-        cx.update(|cx| {
-            window
-                .update(cx, |_, window, cx| {
-                    this.update(cx, |this, cx| this.answer_notice(&notice, reply, window, cx)).ok();
-                })
-                .ok();
+        cx.update(|cx| match reply {
+            Reply::Open | Reply::Action(NoticeAction::Record) => {
+                WindowRouter::with_workspace(cx, |view, window, cx| view.answer_notice(&notice, reply, window, cx));
+            }
+            Reply::Action(action) => {
+                let _ = this.update(cx, |alerts, cx| alerts.answer(&notice, action, cx));
+            }
         });
     })
     .detach();
@@ -467,15 +640,15 @@ fn notice_to_json(notice: &Notice) -> serde_json::Value {
 
 /// Starts checking for reminders: collects the ones missed since the last run, then shows new
 /// ones as desktop notifications. All periodic SQLite polling runs off the foreground UI thread.
-pub fn start(store: Rc<Store>, window: AnyWindowHandle, cx: &mut Context<AppView>) {
+fn start(store: Rc<Store>, cx: &mut Context<ReminderController>) -> Option<gpui::Task<()>> {
     // UI screenshots run the app with demo data; they must not notify on the real desktop.
     if desktop_common::is_dev_state() {
-        return;
+        return None;
     }
     #[cfg(target_os = "macos")]
     platform::init_macos_notifications();
     let db_path = cx.try_global::<crate::DbPath>().map(|p| p.0.clone());
-    cx.spawn(async move |this, cx| {
+    Some(cx.spawn(async move |this, cx| {
         let now = Local::now().naive_local();
         let mut last = now;
         let mut last_persisted = now;
@@ -519,7 +692,6 @@ pub fn start(store: Rc<Store>, window: AnyWindowHandle, cx: &mut Context<AppView
 
         loop {
             cx.background_executor().timer(CHECK_EVERY).await;
-            // Exit promptly if AppView has been dropped instead of leaking the loop forever.
             if this.upgrade().is_none() {
                 break;
             }
@@ -609,7 +781,7 @@ pub fn start(store: Rc<Store>, window: AnyWindowHandle, cx: &mut Context<AppView
                 let constant = notice.constant;
                 let (reply, initial_cancel) = platform::show(notice.title.clone(), due.clone(), buttons.clone(), constant);
                 if constant {
-                    spawn_reply_listener(reply, None, notice.clone(), window, this.clone(), cx);
+                    spawn_reply_listener(reply, None, notice.clone(), this.clone(), cx);
                     let store = Rc::clone(&store);
                     let repeat_db_path = db_path.clone();
                     let this = this.clone();
@@ -645,15 +817,14 @@ pub fn start(store: Rc<Store>, window: AnyWindowHandle, cx: &mut Context<AppView
                             }
                             let (repeat_reply, repeat_cancel) = platform::show(notice.title.clone(), due.clone(), buttons.clone(), true);
                             _active_cancel = repeat_cancel;
-                            spawn_reply_listener(repeat_reply, None, notice.clone(), window, this.clone(), cx);
+                            spawn_reply_listener(repeat_reply, None, notice.clone(), this.clone(), cx);
                         }
                     })
                     .detach();
                 } else {
-                    spawn_reply_listener(reply, Some(initial_cancel), notice, window, this.clone(), cx);
+                    spawn_reply_listener(reply, Some(initial_cancel), notice, this.clone(), cx);
                 }
             }
         }
-    })
-    .detach();
+    }))
 }

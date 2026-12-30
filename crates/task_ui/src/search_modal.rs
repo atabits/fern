@@ -45,6 +45,7 @@ enum Menu {
 
 #[derive(Clone)]
 pub enum SearchEvent {
+    NewWindow,
     OpenTask(Id),
     OpenHabit(Id),
     OpenView(View),
@@ -65,6 +66,7 @@ enum SearchGroup {
     Lists,
     PinnedProjects,
     RecentProjects,
+    Window,
     PluginCommands,
     Plugins,
 }
@@ -77,6 +79,7 @@ enum SearchRow {
     Habit { idx: usize, selectable_idx: usize },
     Tag { idx: usize, selectable_idx: usize },
     List { idx: usize, selectable_idx: usize },
+    NewWindow { selectable_idx: usize },
     PluginCommand { idx: usize, selectable_idx: usize },
     PluginHit { idx: usize, selectable_idx: Option<usize> },
 }
@@ -88,6 +91,7 @@ impl SearchRow {
             | Self::Habit { selectable_idx, .. }
             | Self::Tag { selectable_idx, .. }
             | Self::List { selectable_idx, .. }
+            | Self::NewWindow { selectable_idx }
             | Self::PluginCommand { selectable_idx, .. } => Some(selectable_idx),
             Self::PluginHit { selectable_idx, .. } => selectable_idx,
             Self::Heading(_) | Self::ViewMore => None,
@@ -104,9 +108,11 @@ pub struct SearchModal {
     tags: Vec<Tag>,
     lists: Vec<List>,
     pinned_count: usize,
+    new_window_command: bool,
     plugin_commands: Vec<PluginCommandSpec>,
     plugin_hits: Vec<PluginSearchHit>,
     last_plugin_query: String,
+    plugin_search: Option<gpui::Task<()>>,
     pending_complete: HashSet<Id>,
     load_error: Option<String>,
     all_tasks: Vec<Task>,
@@ -139,17 +145,7 @@ impl Focusable for SearchModal {
 }
 
 impl SearchModal {
-    pub fn clear_plugin_search_hits(cx: &mut App) {
-        if cx
-            .try_global::<PluginBus>()
-            .is_some_and(|bus| !bus.search_hits.is_empty())
-        {
-            PluginBus::update(cx, |bus| bus.search_hits.clear());
-        }
-    }
-
     pub fn new(store: Rc<Store>, cx: &mut Context<Self>) -> Self {
-        Self::clear_plugin_search_hits(cx);
         let strings = i18n::t(cx);
         let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.search_placeholder, cx));
         cx.subscribe(&input, |this, _, _: &Changed, cx| this.schedule_refresh(cx)).detach();
@@ -160,11 +156,21 @@ impl SearchModal {
         cx.subscribe(&input, |this, _, _: &Submitted, cx| this.open_selected(cx)).detach();
         cx.observe_global::<desktop_common::data_version::DataVersion>(|this, cx| {
             if desktop_common::data_version::changed_elsewhere(cx.entity_id(), cx) {
+                let top = this.results_list_state.logical_scroll_top();
+                let selected = this.selected;
                 this.reload_cache();
                 this.refresh(cx);
+                this.selected = selected.min(this.visible_events().len().saturating_sub(1));
+                this.results_list_state.scroll_to(top);
             }
         })
         .detach();
+        cx.observe_global::<crate::project_tabs::ProjectShortcutsChanged>(|this, cx| {
+            if this.query(cx).is_empty() {
+                this.load_project_shortcuts();
+                this.sync_plugin_results(cx);
+            }
+        }).detach();
         cx.observe_global::<PluginBus>(|this, cx| {
             this.sync_plugin_results(cx);
         })
@@ -180,9 +186,11 @@ impl SearchModal {
             tags: Vec::new(),
             lists: Vec::new(),
             pinned_count: 0,
+            new_window_command: true,
             plugin_commands: Vec::new(),
             plugin_hits: Vec::new(),
             last_plugin_query: String::new(),
+            plugin_search: None,
             pending_complete: HashSet::new(),
             load_error: None,
             all_tasks: Vec::new(),
@@ -212,7 +220,7 @@ impl SearchModal {
         self.search_task = None;
         self.last_plugin_query.clear();
         self.plugin_hits.clear();
-        Self::clear_plugin_search_hits(cx);
+        self.plugin_search = None;
         cx.emit(event);
     }
 
@@ -328,14 +336,24 @@ impl SearchModal {
         if self.filter != Filter::All || query.is_empty() {
             self.last_plugin_query.clear();
             self.plugin_hits.clear();
-            Self::clear_plugin_search_hits(cx);
+            self.plugin_search = None;
             self.sync_plugin_results(cx);
         } else if query != self.last_plugin_query {
             self.last_plugin_query = query.clone();
             self.plugin_hits.clear();
-            Self::clear_plugin_search_hits(cx);
+            self.plugin_search = None;
             self.sync_plugin_results(cx);
-            desktop_common::plugin_bus::dispatch_plugin_search(query, cx);
+            if let Some(results) = desktop_common::plugin_bus::dispatch_plugin_search(query.clone(), cx) {
+                self.plugin_search = Some(cx.spawn(async move |this, cx| {
+                    let hits = results.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.filter == Filter::All && this.last_plugin_query == query && this.query(cx) == query {
+                            this.plugin_hits = hits;
+                            this.sync_plugin_results(cx);
+                        }
+                    });
+                }));
+            }
         } else {
             self.sync_plugin_results(cx);
         }
@@ -356,11 +374,11 @@ impl SearchModal {
                 })
                 .cloned()
                 .collect();
-            self.plugin_hits = bus.search_hits.clone();
         } else {
             self.plugin_commands.clear();
-            self.plugin_hits.clear();
         }
+        self.new_window_command = self.filter == Filter::All
+            && (query.is_empty() || !task_rows::match_ranges(i18n::t(cx).new_window, &query).is_empty());
         let count = self.visible_events().len();
         if count == 0 {
             self.selected = 0;
@@ -373,7 +391,7 @@ impl SearchModal {
 
     fn rebuild_results_rows(&mut self, has_query: bool) {
         self.results_rows.clear();
-        if !has_query && self.lists.is_empty() {
+        if !has_query && self.lists.is_empty() && !self.new_window_command {
             self.results_list_state.reset(0);
             return;
         }
@@ -428,6 +446,11 @@ impl SearchModal {
                 });
                 selectable += 1;
             }
+        }
+        if self.new_window_command {
+            self.results_rows.push(SearchRow::Heading(SearchGroup::Window));
+            self.results_rows.push(SearchRow::NewWindow { selectable_idx: selectable });
+            selectable += 1;
         }
         if self.filter == Filter::All && !self.plugin_commands.is_empty() {
             self.results_rows
@@ -787,6 +810,9 @@ impl SearchModal {
         if self.shows(Filter::Lists) {
             events.extend(self.lists.iter().map(|l| SearchEvent::OpenView(View::List(l.id))));
         }
+        if self.new_window_command {
+            events.push(SearchEvent::NewWindow);
+        }
         if self.filter == Filter::All {
             events.extend(self.plugin_commands.iter().map(|cmd| SearchEvent::RunPluginCommand {
                 plugin_id: cmd.plugin_id.clone(),
@@ -948,6 +974,7 @@ impl SearchModal {
                     SearchGroup::Lists => strings.lists,
                     SearchGroup::PinnedProjects => strings.group_pinned,
                     SearchGroup::RecentProjects => strings.recent_projects,
+                    SearchGroup::Window => strings.window_menu,
                     SearchGroup::PluginCommands => strings.plugins_commands,
                     SearchGroup::Plugins => strings.plugins,
                 };
@@ -1164,6 +1191,15 @@ impl SearchModal {
                         item.end_slot(Label::new(strings.habit_archived).size(LabelSize::XSmall).color(Color::Muted))
                     })
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(SearchEvent::OpenView(view.clone()))))
+                    .into_any_element()
+            }
+            SearchRow::NewWindow { selectable_idx } => {
+                ListItem::new("search-new-window")
+                    .height(px(30.))
+                    .toggle_state(selectable_idx == selected_index)
+                    .start_slot(Icon::new(IconName::SquareArrowOutUpRight).color(Color::Accent))
+                    .child(div().text_size(px(13.)).line_height(px(17.)).child(self.highlighted(strings.new_window, query, cx)))
+                    .on_click(cx.listener(|this, _, _, cx| this.emit_close(SearchEvent::NewWindow, cx)))
                     .into_any_element()
             }
             SearchRow::PluginCommand { idx, selectable_idx } => {

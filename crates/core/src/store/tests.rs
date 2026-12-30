@@ -4180,3 +4180,90 @@ fn update_task_matches_tags_after_sanitizing_whitespace_and_controls() -> Result
     assert_eq!(added.tags, vec!["home".to_string()]);
     Ok(())
 }
+
+#[test]
+fn checked_text_merges_disjoint_edits_across_connections() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("tasks.db");
+    let first = Store::open(&path)?;
+    let id = first.add_task("Title")?.id;
+    let second = Store::open(&path)?;
+    let title = TaskTextPatch {
+        title: Some(TextEdit { expected: "Title".into(), value: "Edited".into() }),
+        ..Default::default()
+    };
+    let details = TaskTextPatch {
+        notes: Some(TextEdit { expected: String::new(), value: "Details".into() }),
+        location: Some(TextEdit { expected: None, value: Some("  Here  ".into()) }),
+        ..Default::default()
+    };
+    assert!(matches!(first.update_task_text_checked(id, &title)?, TextCommit::Saved(_)));
+    let TextCommit::Saved(merged) = second.update_task_text_checked(id, &details)? else {
+        panic!("unrelated edits must merge");
+    };
+    assert_eq!(merged.title, "Edited");
+    assert_eq!(merged.notes, "Details");
+    assert_eq!(merged.location.as_deref(), Some("Here"));
+    assert_eq!(first.task(id)?.unwrap(), merged);
+    assert_eq!(second.update_task_text_checked(id, &details)?, TextCommit::Unchanged(merged));
+    let clear = TaskTextPatch {
+        location: Some(TextEdit { expected: Some("Here".into()), value: None }),
+        ..Default::default()
+    };
+    first.update_task_text_checked(id, &clear)?;
+    assert_eq!(second.task(id)?.unwrap().location, None);
+    let blank = TaskTextPatch {
+        location: Some(TextEdit { expected: Some("Here".into()), value: Some(" ".into()) }),
+        ..Default::default()
+    };
+    assert!(matches!(second.update_task_text_checked(id, &blank)?, TextCommit::Unchanged(_)));
+    Ok(())
+}
+
+#[test]
+fn checked_text_conflicts_are_atomic_and_identical_edits_do_not_dirty_sync() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let id = store.add_task("Saved")?.id;
+    store.set_notes(id, "Peer")?;
+    store.set_location(id, Some("Remote"))?;
+    let current = store.task(id)?.unwrap();
+    let (_, cursor) = store.changes_since(0)?;
+    let edit = |expected: &str, value: &str| Some(TextEdit { expected: expected.into(), value: value.into() });
+    for patch in [
+        TaskTextPatch { title: edit("Old", "New"), ..Default::default() },
+        TaskTextPatch { title: edit("Saved", "New"), notes: edit("", "Local"), ..Default::default() },
+        TaskTextPatch {
+            notes: edit("Peer", "Local"),
+            location: Some(TextEdit { expected: None, value: Some("Local".into()) }),
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(store.update_task_text_checked(id, &patch)?, TextCommit::Conflict(current.clone()));
+    }
+    let same = TaskTextPatch { notes: edit("", "Peer"), ..Default::default() };
+    assert_eq!(store.update_task_text_checked(id, &same)?, TextCommit::Unchanged(current.clone()));
+    assert_eq!(store.task(id)?.unwrap(), current);
+    assert!(store.changes_since(cursor)?.0.is_empty());
+    Ok(())
+}
+
+#[test]
+fn checked_text_rejects_archived_trashed_and_missing_tasks() -> Result<()> {
+    let store = Store::open_in_memory()?;
+    let id = store.add_task("Original")?.id;
+    let list = store.create_list("Archive")?.id;
+    store.set_list(id, Some(list))?;
+    let patch = TaskTextPatch {
+        title: Some(TextEdit { expected: "Original".into(), value: "Changed".into() }),
+        ..Default::default()
+    };
+    store.set_list_archived(list, true)?;
+    assert!(store.update_task_text_checked(id, &patch).is_err());
+    store.set_list_archived(list, false)?;
+    store.delete_task(id)?;
+    assert!(store.update_task_text_checked(id, &patch).is_err());
+    assert_eq!(store.task(id)?.unwrap().title, "Original");
+    store.purge_task(id)?;
+    assert!(store.update_task_text_checked(id, &patch).is_err());
+    Ok(())
+}

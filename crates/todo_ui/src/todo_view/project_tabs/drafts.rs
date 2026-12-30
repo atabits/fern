@@ -2,7 +2,7 @@
 //! An Inbox draft must never appear in Today or inherit another tab's target.
 use super::*;
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct PendingAdd {
     text: String,
     draft: AddDraft,
@@ -24,7 +24,45 @@ pub(super) struct Drafts {
     columns: HashMap<View, ColumnAdd>,
 }
 
+/// An exit decision covers only the inputs the user actually reviewed. This
+/// value is kept in memory until all workspaces agree to quit or restart.
+#[derive(PartialEq, Eq)]
+pub struct TaskDraftSnapshot {
+    lists: HashMap<View, PendingAdd>,
+    columns: HashMap<View, (String, DropTarget, String)>,
+    boards: HashMap<View, HashMap<String, (DropTarget, String)>>,
+}
+
 impl TodoView {
+    pub fn draft_snapshot(&self, cx: &App) -> TaskDraftSnapshot {
+        let pending = &self.projects.pending;
+        let mut lists = pending.lists.clone();
+        lists.insert(self.view.clone(), PendingAdd {
+            text: self.quick_add.input.read(cx).text().to_owned(),
+            draft: self.quick_add.draft.clone(),
+            inline: self.active_inline_project,
+        });
+        lists.retain(|_, draft| !draft.text.trim().is_empty() || draft.draft != AddDraft::default());
+        let mut columns: HashMap<_, _> = pending.columns.iter().map(|(view, column)| {
+            (view.clone(), (column.key.clone(), column.target.clone(), column.input.read(cx).text().to_owned()))
+        }).collect();
+        if let Some((key, target, input)) = &self.kanban.column_add {
+            columns.insert(self.view.clone(), (key.clone(), target.clone(), input.read(cx).text().to_owned()));
+        }
+        columns.retain(|_, (_, _, text)| !text.trim().is_empty());
+        let mut boards = self.projects.drafts.clone();
+        for (key, (target, field)) in &self.kanban.quick_adds {
+            boards.entry(self.view.clone()).or_default()
+                .insert(key.clone(), (target.clone(), field.read(cx).text().to_owned()));
+        }
+        boards.retain(|_, entries| {
+            entries.retain(|_, (_, text)| !text.trim().is_empty());
+            !entries.is_empty()
+        });
+        TaskDraftSnapshot { lists, columns, boards }
+    }
+
+
     // Called only after a successful snapshot, including a redirect after a remote delete.
     pub(in crate::todo_view) fn sync_project_input(&mut self, cx: &mut Context<Self>) {
         let next = self.view.clone();

@@ -1,6 +1,8 @@
 [
   {
     "bindings": {
+      "secondary-shift-n": "fern::NewWindow",
+      "secondary-w": "fern::CloseWindow",
       "secondary-q": "fern::Quit",
       "secondary-+": "fern::ZoomIn",
       "secondary-=": "fern::ZoomIn",

@@ -2,48 +2,30 @@ use ui::prelude::*;
 use ui::popover;
 
 use crate::i18n;
-use crate::reminders::{self, Notice, NoticeAction, Reply, Target};
+use crate::reminders::{Notice, NoticeAction, Reply, Target};
 use crate::sidebar::Section;
 use crate::title_bar;
 
 use super::AppView;
 
 impl AppView {
-    pub fn add_notices(&mut self, notices: Vec<Notice>, cx: &mut Context<Self>) {
-        if !notices.is_empty() {
-            self.notices.push(notices);
-            cx.notify();
-        }
-    }
-
-    pub fn push_active_alerts(&mut self, mut notices: Vec<Notice>, cx: &mut Context<Self>) {
-        if notices.is_empty() {
-            return;
-        }
-        notices.sort_by_key(|n| std::cmp::Reverse(n.at));
-        for notice in notices.into_iter().rev() {
-            self.active_alerts.retain(|existing| existing.target != notice.target);
-            self.active_alerts.insert(0, notice);
-        }
-        self.active_alerts.truncate(5);
-        cx.notify();
-    }
-
-    pub fn has_active_alert(&self, target: Target) -> bool {
-        self.active_alerts.iter().any(|n| n.target == target)
-    }
-
     /// Opening the list marks the notifications read, which clears the badge.
     pub(crate) fn set_notices_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.notices_open = open;
         if open {
-            self.notices.mark_read();
+            self.reminders.update(cx, |alerts, cx| {
+                alerts.notices.mark_read();
+                cx.notify();
+            });
         }
         cx.notify();
     }
 
     fn open_notice(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        self.active_alerts.retain(|n| n.target != target);
+        self.reminders.update(cx, |alerts, cx| {
+            alerts.active_alerts.retain(|n| n.target != target);
+            cx.notify();
+        });
         self.set_notices_open(false, cx);
         match target {
             Target::Task(task) => self.open_task(task, window, cx),
@@ -58,151 +40,33 @@ impl AppView {
         }
     }
 
-    fn complete_task_from_notice(
-        &mut self,
-        id: fern_core::Id,
-        notice: &Notice,
-        cx: &mut Context<Self>,
-    ) {
-        if let Err(err) = self.store.complete(id, true) {
-            desktop_common::logging::log_error("reminders", format!("failed to answer the reminder: {err:#}"));
-            return;
-        }
-        desktop_common::sound::play_complete(cx);
-        self.active_alerts.retain(|n| n.target != notice.target);
-        self.notices.items.retain(|n| n != notice);
-        desktop_common::data_version::data_changed(cx.entity_id(), cx);
-        self.todo.update(cx, |todo, cx| todo.sync_external(cx));
-        self.calendar.update(cx, |calendar, cx| calendar.sync_external(cx));
-        self.matrix.update(cx, |matrix, cx| matrix.sync_external(cx));
-        cx.notify();
-    }
-
-    /// A click on a reminder, in the bell, floating banner, or desktop notification.
     pub fn answer_notice(&mut self, notice: &Notice, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
-        let Reply::Action(action) = reply else {
-            window.activate_window();
-            self.open_notice(notice.target, window, cx);
-            return;
-        };
-        if let Target::Task(id) = notice.target
-            && action == NoticeAction::Complete
-        {
-            let task = match self.store.task(id) {
-                Ok(Some(task)) if !task.is_closed() && !task.is_deleted() => task,
-                Ok(_) => {
-                    self.active_alerts.retain(|n| n.target != notice.target);
-                    self.notices.items.retain(|n| n != notice);
-                    cx.notify();
-                    return;
-                }
-                Err(err) => {
-                    desktop_common::logging::log_error("reminders", format!("failed to read reminder task: {err:#}"));
-                    return;
-                }
-            };
-            if !desktop_common::plugin_bus::PluginHooksGlobal::global(cx).is_some_and(|hooks| hooks.is_active()) {
-                self.complete_task_from_notice(id, notice, cx);
-                return;
+        match reply {
+            Reply::Open => {
+                window.activate_window();
+                self.open_notice(notice.target, window, cx);
             }
-            let weak = cx.weak_entity();
-            let notice_clone = notice.clone();
-            desktop_common::plugin_bus::run_checked_completion_hook(self.store.clone(), &task, cx, move |allowed, cx| {
-                if allowed {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.complete_task_from_notice(id, &notice_clone, cx);
-                    });
-                }
-            });
-            cx.notify();
-            return;
-        }
-        self.active_alerts.retain(|n| n.target != notice.target);
-        let now = chrono::Local::now().naive_local();
-        let snooze_minutes = match action {
-            NoticeAction::Snooze5m => Some(5),
-            NoticeAction::Snooze | NoticeAction::Snooze15m => Some(reminders::SNOOZE_MINUTES),
-            NoticeAction::Snooze1h => Some(60),
-            _ => None,
-        };
-        let mut touched_tasks = false;
-        let mut touched_habits = false;
-        let done = match notice.target {
-            Target::Task(id) => {
-                touched_tasks = true;
-                if let Some(mins) = snooze_minutes {
-                    self.store.snooze_task(id, now + chrono::Duration::minutes(mins))
-                } else {
-                    match action {
-                        NoticeAction::Dismiss => self.store.clear_task_snooze(id),
-                        _ => Ok(()),
+            Reply::Action(NoticeAction::Record) => {
+                if let Target::Habit(habit) = notice.target {
+                    window.activate_window();
+                    self.set_notices_open(false, cx);
+                    if self.select(Section::Habits, window, cx) {
+                        self.habits.update(cx, |habits, cx| habits.record(habit, window, cx));
+                        self.reminders.update(cx, |alerts, cx| alerts.dismiss(notice, cx));
                     }
                 }
             }
-            Target::Habit(habit) => {
-                touched_habits = true;
-                if let Some(mins) = snooze_minutes {
-                    self.store.snooze_habit(habit, now + chrono::Duration::minutes(mins))
-                } else {
-                    match action {
-                        NoticeAction::CheckIn => {
-                            let today = now.date();
-                            if self.store.checkins(habit).unwrap_or_default().contains(&today) {
-                                Ok(())
-                            } else {
-                                let res = self.store.toggle_checkin(habit, today).map(|_| ());
-                                if res.is_ok() {
-                                    desktop_common::sound::play_complete(cx);
-                                }
-                                res
-                            }
-                        }
-                        NoticeAction::PlusOne => {
-                            let step = self
-                                .store
-                                .habits()
-                                .unwrap_or_default()
-                                .into_iter()
-                                .find(|h| h.id == habit)
-                                .and_then(|h| h.goal)
-                                .map_or(1.0, |g| g.step_amount());
-                            self.store.add_checkin_amount(habit, now.date(), step).map(|_| ())
-                        }
-                        NoticeAction::Record => {
-                            window.activate_window();
-                            self.set_notices_open(false, cx);
-                            if !self.select(Section::Habits, window, cx) {
-                                return;
-                            }
-                            self.habits.update(cx, |habits, cx| habits.record(habit, window, cx));
-                            Ok(())
-                        }
-                        _ => Ok(()),
-                    }
-                }
-            }
-            Target::Countdown(_) => Ok(()),
-        };
-        if let Err(err) = done {
-            desktop_common::logging::log_error("reminders", format!("failed to answer the reminder: {err:#}"));
+            Reply::Action(action) => self.reminders.update(cx, |alerts, cx| alerts.answer(notice, action, cx)),
         }
-        self.notices.items.retain(|n| n != notice);
-        desktop_common::data_version::data_changed(cx.entity_id(), cx);
-        if touched_tasks {
-            self.todo.update(cx, |todo, cx| todo.sync_external(cx));
-            self.calendar.update(cx, |calendar, cx| calendar.sync_external(cx));
-            self.matrix.update(cx, |matrix, cx| matrix.sync_external(cx));
-        }
-        if touched_habits {
-            self.habits.update(cx, |habits, cx| habits.sync_external(cx));
-        }
-        cx.notify();
     }
 
     pub(super) fn render_active_alerts(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.active_alerts.is_empty() {
+        if self.reminders.read(cx).active_alerts.is_empty()
+            || crate::window_registry::WindowRegistry::mru(cx) != Some(self.window_handle)
+        {
             return None;
         }
+        let active_alerts = self.reminders.read(cx).active_alerts.clone();
         let strings = i18n::t(cx);
         let today = chrono::Local::now().date_naive();
         let theme = cx.theme().clone();
@@ -215,7 +79,7 @@ impl AppView {
                 .right(px(16.))
                 .w(px(320.))
                 .gap_2()
-                .children(self.active_alerts.iter().enumerate().map(|(i, notice)| {
+                .children(active_alerts.iter().enumerate().map(|(i, notice)| {
                     let target = notice.target;
                     let focus_title = notice.title.clone();
                     let (when, _) = crate::task_rows::due_label(notice.at.date(), Some(notice.at.time()), today, strings, cx);
@@ -265,16 +129,15 @@ impl AppView {
                                             .tooltip(Tooltip::text(strings.start_pomo))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
-                                                this.active_alerts.retain(|n| n.target != focus_notice.target);
-                                                this.notices.items.retain(|n| n != &focus_notice);
+                                                this.reminders.update(cx, |alerts, cx| alerts.dismiss(&focus_notice, cx));
                                                 match target {
                                                     Target::Task(id) => {
-                                                        this.focus.update(cx, |focus, cx| {
+                                                        this.timer.update(cx, |focus, cx| {
                                                             focus.start_for(Some(id), focus_title.clone(), false, cx);
                                                         });
                                                     }
                                                     Target::Habit(id) => {
-                                                        this.focus.update(cx, |focus, cx| {
+                                                        this.timer.update(cx, |focus, cx| {
                                                             focus.start_for_habit(Some(id), focus_title.clone(), false, cx);
                                                         });
                                                     }
@@ -343,6 +206,9 @@ impl AppView {
         let strings = i18n::t(cx);
         let today = chrono::Local::now().date_naive();
         let theme = cx.theme().clone();
+        let alerts = self.reminders.read(cx);
+        let items = alerts.notices.items.clone();
+        let can_clear = !items.is_empty() || !alerts.active_alerts.is_empty();
         popover(cx)
             .id("notices-popover")
             .debug_selector(|| "notices-popover".to_owned())
@@ -358,7 +224,7 @@ impl AppView {
                     .py_1()
                     .items_center()
                     .child(div().flex_1().child(Label::new(strings.notifications).weight(gpui::FontWeight::SEMIBOLD)))
-                    .when(!self.notices.items.is_empty() || !self.active_alerts.is_empty(), |el| {
+                    .when(can_clear, |el| {
                         el.child(
                             div()
                                 .debug_selector(|| "notices-clear-all".to_owned())
@@ -368,16 +234,17 @@ impl AppView {
                                         .size(ButtonSize::Sm)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             cx.stop_propagation();
-                                            this.notices.items.clear();
-                                            this.notices.unread = 0;
-                                            this.active_alerts.clear();
-                                            cx.notify();
+                                            this.reminders.update(cx, |alerts, cx| {
+                                                alerts.notices = Default::default();
+                                                alerts.active_alerts.clear();
+                                                cx.notify();
+                                            });
                                         })),
                                 ),
                         )
                     }),
             )
-            .when(self.notices.items.is_empty(), |el| {
+            .when(items.is_empty(), |el| {
                 el.child(
                     v_flex()
                         .py_6()
@@ -391,7 +258,7 @@ impl AppView {
             .child(
                 v_scroll(
                     "notices-scroll",
-                    v_flex().id("notices").children(self.notices.items.iter().enumerate().map(|(i, notice)| {
+                    v_flex().id("notices").children(items.iter().enumerate().map(|(i, notice)| {
                         let target = notice.target;
                         let (when, _) = crate::task_rows::due_label(notice.at.date(), Some(notice.at.time()), today, strings, cx);
                         let actions = notice.actions();

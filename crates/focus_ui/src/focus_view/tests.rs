@@ -111,7 +111,7 @@ fn clock_progress_is_none_for_stopwatch_and_bounded_for_pomo(cx: &mut gpui::Test
     use gpui::AppContext;
     cx.update(|cx| {
         let store = Rc::new(Store::open_in_memory().unwrap());
-        let view = cx.new(|cx| FocusView::new(store.clone(), cx));
+        let view = cx.new(|cx| FocusController::new(store.clone(), cx));
         view.update(cx, |view, cx| {
             // Idle -> None
             assert_eq!(view.clock_progress(now_ms()), None);
@@ -138,7 +138,7 @@ fn white_noise_is_cached_and_refreshed_on_cycle_and_data_version(cx: &mut gpui::
     use gpui::AppContext;
     let store = Rc::new(Store::open_in_memory().unwrap());
     let (view, other) = cx.update(|cx| {
-        let view = cx.new(|cx| FocusView::new(store.clone(), cx));
+        let view = cx.new(|cx| FocusController::new(store.clone(), cx));
         let other = cx.new(|_| ());
         view.update(cx, |view, cx| {
             assert_eq!(view.white_noise(), WhiteNoise::Off);
@@ -175,7 +175,8 @@ fn new_inactive_preserves_settings_and_reloads_lazily(cx: &mut gpui::TestAppCont
         .unwrap();
 
     cx.update(|cx| {
-        let view = cx.new(|cx| FocusView::new_inactive(store.clone(), cx));
+        let controller = cx.new(|cx| FocusController::new(store.clone(), cx));
+        let view = cx.new(|cx| FocusView::with_controller(controller.clone(), false, cx));
         {
             let v = view.read(cx);
             assert!(!v.refresh.is_active());
@@ -184,7 +185,7 @@ fn new_inactive_preserves_settings_and_reloads_lazily(cx: &mut gpui::TestAppCont
             assert!(v.sessions.is_empty());
             assert!(v.stats_data.tasks.is_empty());
             assert!(v.stats_data_dirty);
-            assert_eq!(v.clock_state(now, i18n::t(cx)).0, "40:00");
+            assert_eq!(v.controller.read(cx).clock_state(now, i18n::t(cx)).0, "40:00");
         }
 
         // Activating FocusView without opening Stats or Picker avoids full-DB stats_data scans.
@@ -199,23 +200,23 @@ fn new_inactive_preserves_settings_and_reloads_lazily(cx: &mut gpui::TestAppCont
             assert!(v.stats_data_dirty);
         }
 
-        let view_task = cx.new(|cx| FocusView::new_inactive(store.clone(), cx));
+        let view_task = cx.new(|cx| FocusView::with_controller(controller.clone(), false, cx));
         assert!(view_task.read(cx).refresh.is_dirty());
-        view_task.update(cx, |v, cx| {
+        view_task.read(cx).controller.clone().update(cx, |v, cx| {
             v.start_for(Some(task.id), task.title.clone(), false, cx);
         });
-        assert!(!view_task.read(cx).refresh.is_dirty());
-        assert!(view_task.read(cx).running.is_some());
+        assert!(view_task.read(cx).refresh.is_dirty());
+        assert!(controller.read(cx).running.is_some());
 
-        let view_habit = cx.new(|cx| FocusView::new_inactive(store.clone(), cx));
+        let view_habit = cx.new(|cx| FocusView::with_controller(controller.clone(), false, cx));
         assert!(view_habit.read(cx).refresh.is_dirty());
-        view_habit.update(cx, |v, cx| {
+        view_habit.read(cx).controller.clone().update(cx, |v, cx| {
             v.start_for_habit(Some(habit.id), habit.name.clone(), true, cx);
         });
-        assert!(!view_habit.read(cx).refresh.is_dirty());
-        assert!(view_habit.read(cx).running.is_some());
+        assert!(view_habit.read(cx).refresh.is_dirty());
+        assert!(controller.read(cx).running.is_some());
 
-        let view_stats = cx.new(|cx| FocusView::new_inactive(store.clone(), cx));
+        let view_stats = cx.new(|cx| FocusView::with_controller(controller.clone(), false, cx));
         assert!(view_stats.read(cx).refresh.is_dirty());
         view_stats.update(cx, |v, cx| v.open_stats_overview(cx));
         assert!(!view_stats.read(cx).refresh.is_dirty());
@@ -264,7 +265,7 @@ fn timer_delete_requires_confirmation_and_supports_escape_and_confirm(cx: &mut g
     // Space hotkey must not start a timer while confirmation dialog is open.
     cx.simulate_keystrokes("space");
     cx.run_until_parked();
-    assert!(view.read_with(cx, |v, _| !v.is_running()));
+    assert!(view.read_with(cx, |v, cx| !v.controller.read(cx).is_running()));
 
     // Escape / DismissTransient cancels without deleting from SQLite.
     cx.update(|window, cx| {
@@ -340,7 +341,7 @@ fn delete_all_requires_confirmation_and_record_delete_bumps_data_version(cx: &mu
     // Space hotkey must not start a timer while confirmation dialog is open.
     cx.simulate_keystrokes("space");
     cx.run_until_parked();
-    assert!(view.read_with(cx, |v, _| !v.is_running()));
+    assert!(view.read_with(cx, |v, cx| !v.controller.read(cx).is_running()));
 
     // Escape / DismissTransient cancels without deleting.
     cx.update(|window, cx| {
@@ -481,7 +482,7 @@ fn single_record_delete_requires_confirmation_and_batch_custom_closes_on_escape(
     // Space hotkey must not start a timer while record delete confirmation is open.
     cx.simulate_keystrokes("space");
     cx.run_until_parked();
-    assert!(view.read_with(cx, |v, _| !v.is_running()));
+    assert!(view.read_with(cx, |v, cx| !v.controller.read(cx).is_running()));
 
     // First Escape cancels only the ConfirmDialog, preserving open_record and restoring note focus.
     cx.simulate_keystrokes("escape");
@@ -607,21 +608,22 @@ fn mini_window_toggles_from_both_views_without_changing_the_session(cx: &mut gpu
     window.run_until_parked();
     window.update(|_, cx| {
         assert!(crate::focus_mini::current(cx).is_some());
-        assert!(!view.read(cx).is_running());
-        view.update(cx, |v, cx| {
-            v.start_mode(true, cx);
-            v.toggle_pause(cx);
-            v.set_expanded(true, cx);
+        let controller = view.read(cx).controller.clone();
+        assert!(!controller.read(cx).is_running());
+        controller.update(cx, |timer, cx| {
+            timer.start_mode(true, cx);
+            timer.toggle_pause(cx);
         });
+        view.update(cx, |v, cx| v.set_expanded(true, cx));
     });
     window.run_until_parked();
-    let started = window.update(|_, cx| view.read(cx).running.as_ref().unwrap().timer.started_at);
+    let started = window.update(|_, cx| view.read(cx).controller.read(cx).running.as_ref().unwrap().timer.started_at);
     let page = window.debug_bounds("focus-page-mini").unwrap();
     window.simulate_click(page.center(), gpui::Modifiers::default());
     window.run_until_parked();
     window.update(|_, cx| {
         assert!(crate::focus_mini::current(cx).is_none());
-        let timer = view.read(cx).running.as_ref().unwrap().timer;
+        let timer = view.read(cx).controller.read(cx).running.as_ref().unwrap().timer;
         assert_eq!(timer.started_at, started);
         assert!(timer.is_paused());
     });
@@ -634,11 +636,90 @@ fn mini_window_toggles_from_both_views_without_changing_the_session(cx: &mut gpu
     window.run_until_parked();
     window.update(|_, cx| {
         assert!(crate::focus_mini::current(cx).is_none());
-        crate::focus_mini::toggle(view.clone(), cx);
+        crate::focus_mini::toggle(view.read(cx).controller.clone(), cx);
         assert!(crate::focus_mini::current(cx).is_some());
-        crate::focus_mini::toggle(view.clone(), cx);
-        let timer = view.read(cx).running.as_ref().unwrap().timer;
+        crate::focus_mini::toggle(view.read(cx).controller.clone(), cx);
+        let timer = view.read(cx).controller.read(cx).running.as_ref().unwrap().timer;
         assert!(timer.is_paused());
         assert_eq!(timer.started_at, started);
     });
+}
+
+#[gpui::test]
+fn one_session_survives_its_originating_window_and_records_once(cx: &mut gpui::TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let timer = cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        cx.new(|cx| FocusController::new(store.clone(), cx))
+    });
+    let first = cx.add_window(|_, cx| FocusView::with_controller(timer.clone(), true, cx));
+    let second = cx.add_window(|_, cx| FocusView::with_controller(timer.clone(), true, cx));
+    update_timer(first, cx, |timer, _, cx| {
+        timer.start_mode(true, cx);
+        timer.running.as_mut().unwrap().timer = FocusTimer::stopwatch(now_ms() - 600_000);
+    }).unwrap();
+    cx.update(|cx| crate::focus_mini::open(timer.clone(), cx));
+    first.update(cx, |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
+    update_timer(second, cx, |timer, _, cx| {
+        assert!(timer.is_running());
+        timer.toggle_pause(cx);
+        assert!(timer.running_clock().unwrap().1);
+        timer.finish(cx);
+        timer.finish(cx);
+    }).unwrap();
+    cx.run_until_parked();
+    second.update(cx, |view, _, cx| {
+        assert_eq!(view.sessions.len(), 1);
+        assert_eq!(view.controller.entity_id(), timer.entity_id());
+        assert!(!view.controller.read(cx).is_running());
+        assert!(crate::focus_mini::current(cx).is_some());
+    }).unwrap();
+    assert_eq!(store.focus_sessions().unwrap().len(), 1);
+}
+
+#[gpui::test]
+fn record_edits_and_timer_presets_reach_peers_without_replacing_drafts(cx: &mut gpui::TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let now = now_ms();
+    let id = store.add_focus_session(None, "Review", now - 600_000, now).unwrap().id;
+    let timer = cx.update(|cx| {
+        theme::init(cx);
+        cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
+        cx.new(|cx| FocusController::new(store.clone(), cx))
+    });
+    let first = cx.add_window(|_, cx| FocusView::with_controller(timer.clone(), true, cx));
+    let second = cx.add_window(|_, cx| FocusView::with_controller(timer.clone(), true, cx));
+    for view in [first, second] {
+        view.update(cx, |view, window, cx| view.open_record(id, window, cx)).unwrap();
+    }
+    first.update(cx, |view, _, cx| {
+        view.record_note.update(cx, |input, cx| input.set_text("Saved here", cx));
+        assert!(view.flush_record_note(cx));
+        view.close_record(cx);
+    }).unwrap();
+    cx.run_until_parked();
+    second.update(cx, |view, _, cx| {
+        assert_eq!(view.sessions[0].note, "Saved here");
+        assert_eq!(view.record_note.read(cx).text(), "Saved here");
+        view.record_note.update(cx, |input, cx| input.set_text("Still typing", cx));
+    }).unwrap();
+    first.update(cx, |view, window, cx| {
+        view.open_timer(None, window, cx);
+        let name = view.timer_draft.as_ref().unwrap().name.clone();
+        name.update(cx, |input, cx| {
+            input.set_text("Planning", cx);
+            cx.emit(crate::text_input::Submitted("Planning".into()));
+        });
+    }).unwrap();
+    cx.run_until_parked();
+    second.update(cx, |view, _, cx| {
+        assert_eq!(view.timers.len(), 1);
+        assert_eq!(view.timers[0].name, "Planning");
+        assert_eq!(view.record_note.read(cx).text(), "Still typing");
+        assert!(view.flush_record_note(cx));
+    }).unwrap();
+    cx.run_until_parked();
+    first.update(cx, |view, _, _| assert_eq!(view.sessions[0].note, "Still typing")).unwrap();
 }

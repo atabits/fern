@@ -126,7 +126,6 @@ pub struct PluginBus {
     pub active_modal: Option<PluginModalSpec>,
     pub commands: Vec<PluginCommandSpec>,
     pub sidebar_views: Vec<PluginSidebarViewSpec>,
-    pub search_hits: Vec<PluginSearchHit>,
     pub pending_nav: VecDeque<PluginNavAction>,
     // Reserved Yellow-Zone contribution registries.
     pub task_badges: Vec<TaskBadgeSpec>,
@@ -419,7 +418,7 @@ impl PluginHooksGlobal {
 }
 
 /// Callback type for dispatching asynchronous plugin search queries without coupling UI crates to `plugin_ui`.
-pub type PluginSearchFn = std::rc::Rc<dyn Fn(String, &mut App)>;
+pub type PluginSearchFn = Rc<dyn Fn(String, &mut App) -> gpui::Task<Vec<PluginSearchHit>>>;
 
 /// Global dispatcher registered by `PluginHost` so `SearchModal` can trigger plugin searches cleanly.
 pub struct PluginSearchDispatcher(pub PluginSearchFn);
@@ -437,10 +436,10 @@ pub fn set_plugin_search_dispatcher(dispatcher: Option<PluginSearchFn>, cx: &mut
     }
 }
 
-pub fn dispatch_plugin_search(query: String, cx: &mut App) {
-    if let Some(dispatcher) = cx.try_global::<PluginSearchDispatcher>().map(|g| g.0.clone()) {
-        dispatcher(query, cx);
-    }
+/// The requesting modal owns the task, including cancellation and result delivery.
+pub fn dispatch_plugin_search(query: String, cx: &mut App) -> Option<gpui::Task<Vec<PluginSearchHit>>> {
+    let dispatcher = cx.try_global::<PluginSearchDispatcher>()?.0.clone();
+    Some(dispatcher(query, cx))
 }
 
 /// Extracts a transformed quick-add string returned by a `quickAddTransform` plugin hook.

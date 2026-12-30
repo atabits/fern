@@ -237,7 +237,7 @@ pub enum PanelEvent {
     TagsMenu(Point<Pixels>),
     ToggleTags,
     /// A smart list's "…", shown on hover in place of its count, at that point of the window.
-    SmartMenu(SmartList, Point<Pixels>),
+    SmartMenu(View, Option<SmartList>, Point<Pixels>),
     /// A parent tag folded up or out, and a right click on a tag.
     ToggleTag(String),
     TagMenu(String, Point<Pixels>),
@@ -329,6 +329,10 @@ pub fn render(
         let on_select = on_select.clone();
         let on_panel = on_panel.clone();
         let on_secondary = on_panel.clone();
+        let menu_view = view.clone();
+        let secondary = (menu.is_some() || matches!(view,
+            View::Inbox | View::Completed | View::WontDo | View::Trash | View::Filter(_)
+        )).then(|| view.clone());
         let on_project = on_panel.clone();
         let on_middle = on_panel.clone();
         let new_tab = match &view {
@@ -413,7 +417,7 @@ pub fn render(
                                 )
                                 .on_mouse_down(gpui::MouseButton::Left, move |event: &gpui::MouseDownEvent, window, cx| {
                                     cx.stop_propagation();
-                                    on_panel(PanelEvent::SmartMenu(list, event.position), window, cx)
+                                    on_panel(PanelEvent::SmartMenu(menu_view.clone(), Some(list), event.position), window, cx)
                                 }),
                         )
                     }),
@@ -450,10 +454,10 @@ pub fn render(
                     .on_drop(move |dragged: &DraggedTask, window, cx| on_drop_task(drop_view.clone(), dragged.id, window, cx))
             })
             // The "…" menu on a right click too, and so on a finger's long press.
-            .when_some(menu, |el, list| {
+            .when_some(secondary, |el, view| {
                 el.on_mouse_down(MouseButton::Right, move |event, window, cx| {
                     cx.stop_propagation();
-                    on_secondary(PanelEvent::SmartMenu(list, event.position), window, cx)
+                    on_secondary(PanelEvent::SmartMenu(view.clone(), menu, event.position), window, cx)
                 })
             })
             .child(item)

@@ -188,6 +188,8 @@ pub(super) enum PluginViewOp {
 #[derive(Default)]
 pub(super) struct PluginOpState {
     pub(super) view_generations: ViewMap<u64>,
+    // One plugin-side view may be displayed by several window-local renderers.
+    view_users: ViewMap<usize>,
     pub(super) mounting_views: HashMap<String, HashSet<String>>,
     pub(super) in_flight_reload_or_reset: HashSet<String>,
     pub(super) queues: HashMap<String, VecDeque<PluginViewOp>>,
@@ -258,7 +260,6 @@ pub struct PluginHost {
     requested_settings_open: Option<String>,
     external_data_seq: AtomicU64,
     notified_outbox_seq: AtomicU64,
-    search_seq: AtomicU64,
     modal_generation: AtomicU64,
     hooks_active: Arc<AtomicBool>,
     _marker: Entity<HostDataMarker>,
@@ -413,7 +414,6 @@ impl PluginHost {
             requested_settings_open: None,
             external_data_seq: AtomicU64::new(0),
             notified_outbox_seq: AtomicU64::new(0),
-            search_seq: AtomicU64::new(0),
             modal_generation: AtomicU64::new(0),
             hooks_active,
             _marker: marker,
@@ -624,6 +624,26 @@ impl PluginHost {
 
     pub fn global(cx: &App) -> Option<&Self> {
         cx.try_global::<Self>()
+    }
+
+    pub(crate) fn retain_view(&self, plugin: &str, view: &str) -> bool {
+        let mut ops = self.op_state.borrow_mut();
+        let count = ops.view_users.entry(plugin.to_owned()).or_default().entry(view.to_owned()).or_default();
+        *count += 1;
+        *count == 1
+    }
+
+    pub(crate) fn release_view(&self, plugin: &str, view: &str) -> bool {
+        let mut ops = self.op_state.borrow_mut();
+        let Some(count) = ops.view_users.get_mut(plugin).and_then(|views| views.get_mut(view)) else {
+            return false;
+        };
+        *count -= 1;
+        if *count != 0 {
+            return false;
+        }
+        view_map_remove(&mut ops.view_users, plugin, view);
+        true
     }
 
     pub fn manager(&self) -> Option<&PluginManager> {

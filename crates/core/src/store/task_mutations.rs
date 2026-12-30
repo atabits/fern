@@ -14,6 +14,35 @@ use crate::recurrence::Recurrence;
 
 use super::{DATE_FORMAT, SNOOZE_FORMAT, Store, TIME_FORMAT, TaskParentError, now_ms, parse_uuid};
 
+/// The value at the start of an edit and the user's replacement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextEdit<T> {
+    pub expected: T,
+    pub value: T,
+}
+
+impl<T: PartialEq> TextEdit<T> {
+    fn conflicts(&self, current: &T) -> bool {
+        current != &self.expected && current != &self.value
+    }
+}
+
+/// Omitted fields are neither compared nor changed. A location edit can
+/// explicitly clear a location by setting its value to `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskTextPatch {
+    pub title: Option<TextEdit<String>>,
+    pub notes: Option<TextEdit<String>>,
+    pub location: Option<TextEdit<Option<String>>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextCommit {
+    Saved(Task),
+    Unchanged(Task),
+    Conflict(Task),
+}
+
 const INSERT_REPEAT_SNAPSHOT_SQL: &str = concat!(
     "INSERT INTO tasks (",
     task_columns!(),
@@ -887,6 +916,38 @@ impl Store {
                 }
             }
             self.task(id)
+        })
+    }
+
+    /// Compare only the edited fields under the same IMMEDIATE transaction
+    /// as the write. Another connection cannot slip a change between them.
+    pub fn update_task_text_checked(&self, id: Id, patch: &TaskTextPatch) -> Result<TextCommit> {
+        self.in_tx(|| {
+            let current = self.task(id)?.context("task no longer exists")?;
+            anyhow::ensure!(!self.is_task_read_only(id)?, "task {id} is read-only");
+            // Compare the same normalized value that will be written. Retrying
+            // an already committed edit must be harmless even after trimming.
+            let location = patch.location.as_ref().map_or(current.location.as_deref(), |edit| {
+                edit.value.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            });
+            if patch.title.as_ref().is_some_and(|edit| edit.conflicts(&current.title))
+                || patch.notes.as_ref().is_some_and(|edit| edit.conflicts(&current.notes))
+                || patch.location.as_ref().is_some_and(|edit| {
+                    edit.expected != current.location && location != current.location.as_deref()
+                })
+            {
+                return Ok(TextCommit::Conflict(current));
+            }
+            let title = patch.title.as_ref().map_or(&current.title, |edit| &edit.value);
+            let notes = patch.notes.as_ref().map_or(&current.notes, |edit| &edit.value);
+            if *title == current.title && *notes == current.notes && location == current.location.as_deref() {
+                return Ok(TextCommit::Unchanged(current));
+            }
+            self.conn.execute(
+                "UPDATE tasks SET title = ?2, notes = ?3, location = ?4 WHERE id = ?1",
+                params![id.to_string(), title, notes, location],
+            )?;
+            Ok(TextCommit::Saved(self.task(id)?.context("edited task disappeared")?))
         })
     }
 

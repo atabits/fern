@@ -8,7 +8,7 @@ const STOPWATCH_DIRECT_SAVE_MS: i64 = 3_600_000;
 // OnFTimerElapsed nested MoveNext, RVA 0x005aef4c.
 pub(super) const STOPWATCH_LIMIT_MS: i64 = 43_200 * 1000;
 
-impl FocusView {
+impl FocusController {
     /// Keep the stopped session available for review without recording extra time.
     pub(super) fn stop_at_stopwatch_limit(&mut self, now: i64, cx: &mut Context<Self>) -> bool {
         let Some(running) = self.running.as_mut() else { return false };
@@ -44,31 +44,30 @@ impl FocusView {
             _ => {}
         }
         let value = if enabled { "1" } else { "0" };
-        if let Err(err) = self.store.set_setting(key, value) {
-            desktop_common::logging::log_error("focus_ui", format!("failed to save the focus setting: {err:#}"));
-            self.message = Some(i18n::t(cx).focus_settings_save_failed.to_owned());
-        }
-        cx.notify();
+        self.setting_saved(self.store.set_setting(key, value), cx);
     }
 
+}
+
+impl FocusView {
     pub(super) fn render_automation(&self, cx: &mut Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
         let number = |id: &'static str, title: &'static str, setting: (&'static str, i64, i64, i64), cx: &mut Context<Self>| {
             h_flex().gap_2()
                 .child(div().flex_1().child(Label::new(title).size(LabelSize::Small)))
                 .child(IconButton::new(SharedString::from(format!("{id}-less")), IconName::Minus)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_minutes(setting, -1, cx))))
-                .child(Label::new(self.minutes(setting).to_string()))
+                    .on_click(cx.listener(move |this, _, _, cx| this.controller.update(cx, |timer, cx| timer.set_minutes(setting, -1, cx)))))
+                .child(Label::new(self.controller.read(cx).minutes(setting).to_string()))
                 .child(IconButton::new(SharedString::from(format!("{id}-more")), IconName::Plus)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_minutes(setting, 1, cx))))
+                    .on_click(cx.listener(move |this, _, _, cx| this.controller.update(cx, |timer, cx| timer.set_minutes(setting, 1, cx)))))
         };
         let toggle = |key: &'static str, title: &'static str, cx: &mut Context<Self>| {
             h_flex().id(key).min_h(px(32.)).gap_2().cursor_pointer()
                 .child(div().flex_1().child(Label::new(title).size(LabelSize::Small)))
-                .child(Switch::new().toggle_state(self.automatic(key)))
+                .child(Switch::new().toggle_state(self.controller.read(cx).automatic(key)))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let next = !this.automatic(key);
-                    this.set_automatic(key, next, cx);
+                    let next = !this.controller.read(cx).automatic(key);
+                    this.controller.update(cx, |timer, cx| timer.set_automatic(key, next, cx));
                 }))
         };
         v_flex().gap_2()
@@ -78,7 +77,9 @@ impl FocusView {
             .child(number("auto-pomo-count", strings.focus_auto_count, AUTO_COUNT_SETTING, cx))
             .into_any_element()
     }
+}
 
+impl FocusController {
     pub fn request_finish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let limited = self.stop_at_stopwatch_limit(now_ms(), cx);
         let Some(running) = self.running.as_mut() else { return };
@@ -152,7 +153,7 @@ mod tests {
     use super::*;
     use gpui::{AppContext, TestAppContext};
 
-    fn complete_current(view: &mut FocusView, cx: &mut Context<FocusView>) {
+    fn complete_current(view: &mut FocusController, cx: &mut Context<FocusController>) {
         let running = view.running.as_mut().unwrap();
         let length = running.timer.length_ms;
         running.timer = FocusTimer::start(now_ms() - length - 100, length);
@@ -163,7 +164,7 @@ mod tests {
     fn stopwatch_limit_excludes_pauses_and_caps_delayed_ticks(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let store = Rc::new(Store::open_in_memory().unwrap());
-            let view = cx.new(|cx| FocusView::new(store.clone(), cx));
+            let view = cx.new(|cx| FocusController::new(store.clone(), cx));
             view.update(cx, |view, cx| {
                 view.start_for(None, "Long session".to_owned(), true, cx);
                 let start = now_ms() - STOPWATCH_LIMIT_MS - 120_000;
@@ -209,7 +210,7 @@ mod tests {
         for answer in ["Save", "Discard"] {
             let store = Rc::new(Store::open_in_memory().unwrap());
             let handle = cx.add_window(|_, cx| FocusView::new(store.clone(), cx));
-            handle.update(cx, |view, window, cx| {
+            update_timer(handle, cx, |view, window, cx| {
                 view.start_for(None, "Long session".to_owned(), true, cx);
                 view.running.as_mut().unwrap().timer = FocusTimer::stopwatch(now_ms() - STOPWATCH_LIMIT_MS - 1000);
                 view.tick(cx);
@@ -217,9 +218,9 @@ mod tests {
                 assert_eq!(view.running.as_ref().unwrap().timer.elapsed(now_ms()), STOPWATCH_LIMIT_MS);
                 view.request_finish(window, cx);
             }).unwrap();
-            let review = handle.update(cx, |view, _, _| view.review_window.unwrap()).unwrap();
+            let review = update_timer(handle, cx, |view, _, _| view.review_window.unwrap()).unwrap();
             review.update(cx, |review, window, cx| review.cancel(window, cx)).unwrap();
-            handle.update(cx, |view, window, cx| {
+            update_timer(handle, cx, |view, window, cx| {
                 assert!(view.finish_prompt);
                 assert_eq!(view.review_window, Some(review));
                 view.toggle_pause(cx);
@@ -227,11 +228,11 @@ mod tests {
                 assert!(store.focus_sessions().unwrap().is_empty());
                 view.request_finish(window, cx);
             }).unwrap();
-            let review = handle.update(cx, |view, _, _| view.review_window.unwrap()).unwrap();
+            let review = update_timer(handle, cx, |view, _, _| view.review_window.unwrap()).unwrap();
             review.update(cx, |review, window, cx| {
                 if answer == "Save" { review.save(window, cx); } else { review.discard(window, cx); }
             }).unwrap();
-            handle.update(cx, |view, window, _| {
+            update_timer(handle, cx, |view, window, _| {
                 assert!(view.running.is_none());
                 assert!(view.message.is_none());
                 assert_eq!(store.focus_sessions().unwrap().len(), usize::from(answer == "Save"));
@@ -264,7 +265,7 @@ mod tests {
         ] {
             let store = Rc::new(Store::open_in_memory().unwrap());
             let handle = cx.add_window(|_, cx| FocusView::new(store.clone(), cx));
-            handle.update(cx, |view, window, cx| {
+            update_timer(handle, cx, |view, window, cx| {
                 view.start_for(None, "Boundary session".to_owned(), stopwatch, cx);
                 let now = now_ms();
                 let timer = &mut view.running.as_mut().unwrap().timer;
@@ -275,15 +276,15 @@ mod tests {
                 assert_eq!(view.finish_prompt, prompt, "stopwatch={stopwatch}, seconds={seconds}");
                 assert_eq!(view.running.is_some(), prompt);
             }).unwrap();
-            let review = handle.update(cx, |view, _, _| view.review_window).unwrap();
+            let review = update_timer(handle, cx, |view, _, _| view.review_window).unwrap();
             assert_eq!(cx.has_pending_prompt(), prompt && review.is_none());
             if let Some(review) = review {
                 review.update(cx, |review, window, cx| review.cancel(window, cx)).unwrap();
-                handle.update(cx, |view, _, _| assert!(view.running.as_ref().unwrap().timer.is_paused())).unwrap();
+                update_timer(handle, cx, |view, _, _| assert!(view.running.as_ref().unwrap().timer.is_paused())).unwrap();
             } else if prompt {
                 cx.simulate_prompt_answer("继续");
                 cx.run_until_parked();
-                handle.update(cx, |view, _, _| {
+                update_timer(handle, cx, |view, _, _| {
                     assert!(view.running.as_ref().unwrap().timer.is_paused());
                 }).unwrap();
             }
@@ -293,7 +294,7 @@ mod tests {
                 assert!(sessions[0].stopwatch);
                 assert_eq!(sessions[0].ended_at - sessions[0].started_at, seconds * 1000);
             }
-            handle.update(cx, |_, window, _| window.remove_window()).unwrap();
+            update_timer(handle, cx, |_, window, _| window.remove_window()).unwrap();
         }
     }
 
@@ -306,7 +307,7 @@ mod tests {
         for answer in ["Continue", "Discard", "Save"] {
             let store = Rc::new(Store::open_in_memory().unwrap());
             let handle = cx.add_window(|_, cx| FocusView::new(store.clone(), cx));
-            handle.update(cx, |view, window, cx| {
+            update_timer(handle, cx, |view, window, cx| {
                 view.start(None, cx);
                 view.running.as_mut().unwrap().timer = FocusTimer::start(now_ms() - MIN_FOCUS_MS - 1000, 25 * 60_000);
                 view.request_finish(window, cx);
@@ -315,7 +316,7 @@ mod tests {
             assert!(cx.has_pending_prompt());
             cx.simulate_prompt_answer(answer);
             cx.run_until_parked();
-            handle.update(cx, |view, _, _| {
+            update_timer(handle, cx, |view, _, _| {
                 assert!(!view.finish_prompt);
                 match answer {
                     "Continue" => assert!(!view.running.as_ref().unwrap().timer.is_paused()),
@@ -331,7 +332,7 @@ mod tests {
     fn default_break_waits_for_user(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let store = Rc::new(Store::open_in_memory().unwrap());
-            let view = cx.new(|cx| FocusView::new(store.clone(), cx));
+            let view = cx.new(|cx| FocusController::new(store.clone(), cx));
             view.update(cx, |view, cx| {
                 view.start(None, cx);
                 complete_current(view, cx);
@@ -353,7 +354,7 @@ mod tests {
                 store.set_setting(key, value).unwrap();
             }
             let task = store.add_task("Deep work").unwrap();
-            let view = cx.new(|cx| FocusView::new(store.clone(), cx));
+            let view = cx.new(|cx| FocusController::new(store.clone(), cx));
             view.update(cx, |view, cx| {
                 view.start(Some((task.id, task.title.clone())), cx);
                 complete_current(view, cx);
@@ -386,7 +387,7 @@ mod tests {
             ] {
                 store.set_setting(key, value).unwrap();
             }
-            let view = cx.new(|cx| FocusView::new(store.clone(), cx));
+            let view = cx.new(|cx| FocusController::new(store.clone(), cx));
             view.update(cx, |view, cx| {
                 view.start(None, cx);
                 for n in 1..=4 {

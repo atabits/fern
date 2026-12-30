@@ -198,273 +198,53 @@ pub(super) enum PendingFocus {
     RecordNote,
 }
 
-pub struct FocusView {
+/// The timer belongs to the profile. Closing a view never cancels the
+/// ticker, interrupts a review, or stops sound for another window.
+pub struct FocusController {
     store: Rc<Store>,
-    focus_handle: gpui::FocusHandle,
-    /// Cached settings (timer lengths, automation flags, mode, white noise) refreshed on
-    /// mutation and `reload()`/`DataVersion` so `render()` and 1Hz ticks never hit SQLite.
     settings: FocusSettings,
-    /// Last `(active, preset)` sent to the ambient sound worker so unchanged renders are a no-op.
     last_ambient: (bool, desktop_common::sound::WhiteNoise),
-    tasks: Vec<Task>,
-    sessions: Vec<FocusSession>,
-    /// Precomputed per-task/timer session aggregates and focus stats, refreshed on `reload()` or day rollover.
-    session_summary: SessionSummaryCache,
-    /// What the Statistics page reads, loaded lazily when Statistics or the picker opens.
-    stats_data: StatsData,
-    stats_data_dirty: bool,
     running: Option<Running>,
-    dial: Entity<dial::Dial>,
     last_finish: Option<ui::motion::Instant>,
     finish_prompt: bool,
     review_window: Option<gpui::WindowHandle<focus_review::FocusReview>>,
     continuation: Option<(Option<FocusTask>, i64)>,
     completed_in_chain: usize,
     cycle: FocusCycle,
-    record_menu: Option<RecordMenu>,
-    /// The Pomodoro list's timers (the original's "Add Timer"), the tab showing (archived or
-    /// active), the "Add Timer"/edit popover and the timer whose "…" menu is open.
-    timers: Vec<fern_core::focus::FocusTimer>,
-    archived_tab: bool,
-    timer_draft: Option<TimerDraft>,
-    timer_menu: Option<Id>,
-    confirm_delete_timer: Option<(Id, String)>,
-    confirm_delete_all: bool,
-    confirm_delete_record: Option<(Id, String)>,
-    /// The records ticked in Batch Management, its filters and the filter whose menu is open.
-    batch: HashSet<Id>,
-    confirm_batch_delete: bool,
-    batch_filter: fern_core::focus::RecordFilter,
-    batch_menu: Option<u8>,
-    /// A filter's Custom fields, while open: the filter (0 Date, 1 Duration) and its two fields
-    /// (Start and End, or Min and Max).
-    batch_custom: Option<(u8, Entity<TextInput>, Entity<TextInput>)>,
-    /// The original's full focus page, opened from the timer bar.
-    expanded: bool,
-    /// The page's picker of what to focus on, while open.
-    picker: Option<Picker>,
-    /// What the page's Start focuses on, picked there.
     next: Option<NextFocus>,
-    /// The picker's tab, kept between openings as the original keeps it.
-    picker_tab: usize,
-    /// The view the picker's Task tab lists ("Today" until another is chosen).
-    picker_view: View,
-    add_title: Entity<TextInput>,
-    add_start: Entity<TextInput>,
-    add_minutes: i64,
-    /// The last export's result.
     message: Option<String>,
-    /// The Statistics page, while it is open.
-    stats: Option<StatsPage>,
-    stats_scroll: ScrollHandle,
-    /// The focus record whose dialog is open, and its note field.
-    open_record: Option<Id>,
-    record_note: Entity<TextInput>,
-    pending_focus: Option<PendingFocus>,
-    refresh: desktop_common::data_version::ViewRefreshState,
 }
 
-impl gpui::Focusable for FocusView {
-    fn focus_handle(&self, _: &App) -> gpui::FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl FocusView {
+impl FocusController {
     pub fn new(store: Rc<Store>, cx: &mut Context<Self>) -> Self {
-        Self::new_with_active(store, true, cx)
-    }
-
-    pub fn new_inactive(store: Rc<Store>, cx: &mut Context<Self>) -> Self {
-        Self::new_with_active(store, false, cx)
-    }
-
-    fn new_with_active(store: Rc<Store>, initial_active: bool, cx: &mut Context<Self>) -> Self {
-        let strings = i18n::t(cx);
-        let add_title = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.focus_record_title, cx));
-        let add_start = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.focus_record_start, cx));
-        let record_note = cx.new(|cx| TextInput::new(Mode::MultiLine, strings.focus_note_placeholder, cx));
-        cx.subscribe(&record_note, |this, _, _: &crate::text_input::Cancelled, cx| {
-            if this.open_record.is_some() {
-                this.close_record(cx);
-                this.pending_focus = Some(PendingFocus::View);
+        use desktop_common::data_version::{DataScope, DataVersion, ViewRefreshState};
+        let mut prefs = ViewRefreshState::new(true, DataScope::PREFS, cx);
+        cx.observe_global::<DataVersion>(move |this, cx| {
+            if prefs.on_data_version(cx.entity_id(), cx) {
+                this.settings = FocusSettings::load(&this.store);
+                cx.notify();
             }
-        })
-        .detach();
-        for input in [&add_title, &add_start] {
-            cx.subscribe(input, |this, _, _: &crate::text_input::Cancelled, cx| {
-                if this.record_menu == Some(RecordMenu::Add) {
-                    this.set_record_menu(None, cx);
-                    this.pending_focus = Some(PendingFocus::View);
-                }
-            })
-            .detach();
-        }
-        let settings = FocusSettings::load(&store);
-        cx.observe_global::<crate::focus_mini::OpenFocusMini>(|_, cx| cx.notify()).detach();
-        cx.observe_global::<desktop_common::data_version::DataVersion>(|this, cx| {
-            if this.refresh.on_data_version(cx.entity_id(), cx)
-                || (this.refresh.is_dirty() && this.running_clock().is_some())
-            {
-                this.reload(cx);
-            }
-        })
-        .detach();
-        let mut this = Self {
+        }).detach();
+        cx.observe_self(|this, _| this.sync_ambient_sound()).detach();
+        Self {
+            settings: FocusSettings::load(&store),
             store,
-            focus_handle: cx.focus_handle(),
-            settings,
             last_ambient: (false, desktop_common::sound::WhiteNoise::Off),
-            tasks: Vec::new(),
-            sessions: Vec::new(),
-            session_summary: SessionSummaryCache::empty(Local::now().date_naive()),
-            stats_data: StatsData::default(),
-            stats_data_dirty: true,
             running: None,
-            dial: cx.new(|_| dial::Dial::default()),
             last_finish: None,
             finish_prompt: false,
             review_window: None,
             continuation: None,
             completed_in_chain: 0,
             cycle: FocusCycle::default(),
-            record_menu: None,
-            timers: Vec::new(),
-            archived_tab: false,
-            timer_draft: None,
-            timer_menu: None,
-            confirm_delete_timer: None,
-            confirm_delete_all: false,
-            confirm_delete_record: None,
-            batch: HashSet::new(),
-            confirm_batch_delete: false,
-            batch_filter: Default::default(),
-            batch_menu: None,
-            batch_custom: None,
-            expanded: false,
-            picker: None,
             next: None,
-            picker_tab: 0,
-            picker_view: View::Today,
-            add_title,
-            add_start,
-            add_minutes: 25,
             message: None,
-            stats: None,
-            stats_scroll: ScrollHandle::new(),
-            open_record: None,
-            record_note,
-            pending_focus: None,
-            refresh: desktop_common::data_version::ViewRefreshState::new(
-                initial_active,
-                desktop_common::data_version::DataScope::FOCUS
-                    | desktop_common::data_version::DataScope::TASKS
-                    | desktop_common::data_version::DataScope::HABITS
-                    | desktop_common::data_version::DataScope::PREFS,
-                cx,
-            ),
-        };
-        if initial_active {
-            this.reload(cx);
-        }
-        this
-    }
-
-    pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
-        if self.refresh.set_active(active, cx) {
-            self.reload(cx);
         }
     }
 
-    pub fn sync_external(&mut self, cx: &mut Context<Self>) {
-        if self.running_clock().is_some() || self.refresh.mark_dirty_or_reload() {
-            self.reload(cx);
-        }
-    }
-
-    pub(super) fn ensure_stats_data(&mut self) {
-        if !self.stats_data_dirty {
-            return;
-        }
-        let habit_records = self.store.all_habit_checkins().unwrap_or_default();
-        let all_habits = self.store.habits().unwrap_or_default();
-        let habits: Vec<(fern_core::Habit, HashSet<NaiveDate>)> = all_habits
-            .iter()
-            .map(|h| {
-                let done = habit_records
-                    .get(&h.id)
-                    .map(|recs| fern_core::habit::done_dates(recs))
-                    .unwrap_or_default();
-                (h.clone(), done)
-            })
-            .collect();
-        let all_habit_checkins = habits
-            .iter()
-            .flat_map(|(_, done)| done.iter().copied())
-            .collect();
-        let lists = self.store.lists().unwrap_or_default();
-        let list_lookup = lists
-            .iter()
-            .map(|l| {
-                (
-                    l.id,
-                    (
-                        SharedString::from(l.name.clone()),
-                        crate::lists_panel::parse_color(l.color.as_deref()),
-                    ),
-                )
-            })
-            .collect();
-        let tag_colors = self
-            .store
-            .tags()
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|t| {
-                crate::lists_panel::parse_color(t.color.as_deref()).map(|c| (t.name, c))
-            })
-            .collect();
-        self.stats_data = StatsData {
-            tasks: self.store.tasks().unwrap_or_default(),
-            lists,
-            list_lookup,
-            tag_colors,
-            all_habits,
-            all_habit_checkins,
-            habits,
-            habit_records,
-        };
-        self.stats_data_dirty = false;
-    }
-
-    pub fn reload(&mut self, cx: &mut Context<Self>) {
-        self.refresh.mark_clean(cx);
-        let today = Local::now().date_naive();
-        self.settings = FocusSettings::load(&self.store);
-        self.sessions = self.store.focus_sessions().unwrap_or_default();
-        if self
-            .confirm_delete_record
-            .as_ref()
-            .is_some_and(|(id, _)| !self.sessions.iter().any(|s| s.id == *id))
-        {
-            self.confirm_delete_record = None;
-        }
-        self.session_summary = SessionSummaryCache::build(&self.sessions, today);
-        self.timers = self.store.focus_timers(self.archived_tab).unwrap_or_default();
-        self.stats_data_dirty = true;
-        self.stats_data = StatsData::default();
-        if self.stats.is_some() || self.picker.is_some() {
-            self.ensure_stats_data();
-            self.tasks = self
-                .store
-                .tasks_in_from(self.stats_data.tasks.clone(), &View::Today, today)
-                .unwrap_or_default();
-            self.refresh_picker_cache(today);
-        } else {
-            self.tasks = self.store.tasks_in(&View::Today, today).unwrap_or_default();
-        }
+    pub fn shutdown(&mut self) {
+        self.running = None;
         self.sync_ambient_sound();
-        cx.notify();
     }
 
     fn minutes(&self, (key, default, min, max): (&str, i64, i64, i64)) -> i64 {
@@ -490,8 +270,285 @@ impl FocusView {
             "focus_auto_count" => self.settings.auto_count = value,
             _ => {}
         }
-        if let Err(err) = self.store.set_setting(key, &value.to_string()) {
+        self.setting_saved(self.store.set_setting(key, &value.to_string()), cx);
+    }
+
+    fn setting_saved(&mut self, result: Result<(), impl std::fmt::Display>, cx: &mut Context<Self>) {
+        if let Err(err) = result {
             desktop_common::logging::log_error("focus_ui", format!("failed to save the focus setting: {err:#}"));
+            self.message = Some(i18n::t(cx).focus_settings_save_failed.to_owned());
+        } else {
+            desktop_common::data_version::data_changed_scoped(
+                cx.entity_id(), desktop_common::data_version::DataScope::PREFS, cx,
+            );
+        }
+        cx.notify();
+    }
+}
+
+pub struct FocusView {
+    store: Rc<Store>,
+    controller: Entity<FocusController>,
+    focus_handle: gpui::FocusHandle,
+    tasks: Vec<Task>,
+    sessions: Vec<FocusSession>,
+    /// Precomputed per-task/timer session aggregates and focus stats, refreshed on `reload()` or day rollover.
+    session_summary: SessionSummaryCache,
+    /// What the Statistics page reads, loaded lazily when Statistics or the picker opens.
+    stats_data: StatsData,
+    stats_data_dirty: bool,
+    dial: Entity<dial::Dial>,
+    record_menu: Option<RecordMenu>,
+    /// The Pomodoro list's timers (the original's "Add Timer"), the tab showing (archived or
+    /// active), the "Add Timer"/edit popover and the timer whose "…" menu is open.
+    timers: Vec<fern_core::focus::FocusTimer>,
+    archived_tab: bool,
+    timer_draft: Option<TimerDraft>,
+    timer_menu: Option<Id>,
+    confirm_delete_timer: Option<(Id, String)>,
+    confirm_delete_all: bool,
+    confirm_delete_record: Option<(Id, String)>,
+    /// The records ticked in Batch Management, its filters and the filter whose menu is open.
+    batch: HashSet<Id>,
+    confirm_batch_delete: bool,
+    batch_filter: fern_core::focus::RecordFilter,
+    batch_menu: Option<u8>,
+    /// A filter's Custom fields, while open: the filter (0 Date, 1 Duration) and its two fields
+    /// (Start and End, or Min and Max).
+    batch_custom: Option<(u8, Entity<TextInput>, Entity<TextInput>)>,
+    /// The original's full focus page, opened from the timer bar.
+    expanded: bool,
+    /// The page's picker of what to focus on, while open.
+    picker: Option<Picker>,
+    /// The picker's tab, kept between openings as the original keeps it.
+    picker_tab: usize,
+    /// The view the picker's Task tab lists ("Today" until another is chosen).
+    picker_view: View,
+    add_title: Entity<TextInput>,
+    add_start: Entity<TextInput>,
+    add_minutes: i64,
+    /// The last export's result.
+    message: Option<String>,
+    /// The Statistics page, while it is open.
+    stats: Option<StatsPage>,
+    stats_scroll: ScrollHandle,
+    /// The focus record whose dialog is open, and its note field.
+    open_record: Option<Id>,
+    record_note: Entity<TextInput>,
+    original_record_note: String,
+    pending_focus: Option<PendingFocus>,
+    refresh: desktop_common::data_version::ViewRefreshState,
+}
+
+impl gpui::Focusable for FocusView {
+    fn focus_handle(&self, _: &App) -> gpui::FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl FocusView {
+    #[cfg(test)]
+    fn new(store: Rc<Store>, cx: &mut Context<Self>) -> Self {
+        let controller = cx.new(|cx| FocusController::new(store, cx));
+        Self::with_controller(controller, true, cx)
+    }
+
+    pub fn controller(&self) -> &Entity<FocusController> {
+        &self.controller
+    }
+
+    pub fn with_controller(controller: Entity<FocusController>, initial_active: bool, cx: &mut Context<Self>) -> Self {
+        let store = controller.read(cx).store.clone();
+        cx.observe(&controller, |_, _, cx| cx.notify()).detach();
+        let strings = i18n::t(cx);
+        let add_title = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.focus_record_title, cx));
+        let add_start = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.focus_record_start, cx));
+        let record_note = cx.new(|cx| TextInput::new(Mode::MultiLine, strings.focus_note_placeholder, cx));
+        cx.subscribe(&record_note, |this, _, _: &crate::text_input::Cancelled, cx| {
+            if this.open_record.is_some() {
+                this.close_record(cx);
+                this.pending_focus = Some(PendingFocus::View);
+            }
+        })
+        .detach();
+        for input in [&add_title, &add_start] {
+            cx.subscribe(input, |this, _, _: &crate::text_input::Cancelled, cx| {
+                if this.record_menu == Some(RecordMenu::Add) {
+                    this.set_record_menu(None, cx);
+                    this.pending_focus = Some(PendingFocus::View);
+                }
+            })
+            .detach();
+        }
+        cx.observe_global::<crate::focus_mini::OpenFocusMini>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<desktop_common::data_version::DataVersion>(|this, cx| {
+            if this.refresh.observe_pending(cx.entity_id(), cx) {
+                this.reload(cx);
+            }
+        })
+        .detach();
+        let mut this = Self {
+            store,
+            focus_handle: cx.focus_handle(),
+            controller,
+            tasks: Vec::new(),
+            sessions: Vec::new(),
+            session_summary: SessionSummaryCache::empty(Local::now().date_naive()),
+            stats_data: StatsData::default(),
+            stats_data_dirty: true,
+            dial: cx.new(|_| dial::Dial::default()),
+            record_menu: None,
+            timers: Vec::new(),
+            archived_tab: false,
+            timer_draft: None,
+            timer_menu: None,
+            confirm_delete_timer: None,
+            confirm_delete_all: false,
+            confirm_delete_record: None,
+            batch: HashSet::new(),
+            confirm_batch_delete: false,
+            batch_filter: Default::default(),
+            batch_menu: None,
+            batch_custom: None,
+            expanded: false,
+            picker: None,
+            picker_tab: 0,
+            picker_view: View::Today,
+            add_title,
+            add_start,
+            add_minutes: 25,
+            message: None,
+            stats: None,
+            stats_scroll: ScrollHandle::new(),
+            open_record: None,
+            record_note,
+            original_record_note: String::new(),
+            pending_focus: None,
+            refresh: desktop_common::data_version::ViewRefreshState::new(
+                initial_active,
+                desktop_common::data_version::DataScope::FOCUS
+                    | desktop_common::data_version::DataScope::TASKS
+                    | desktop_common::data_version::DataScope::HABITS
+                    | desktop_common::data_version::DataScope::PREFS,
+                cx,
+            ),
+        };
+        if initial_active {
+            this.reload(cx);
+        }
+        this
+    }
+
+    pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.refresh.set_active(active, cx) {
+            self.reload(cx);
+        }
+    }
+
+    pub fn sync_external(&mut self, cx: &mut Context<Self>) {
+        if self.refresh.mark_dirty_or_reload() {
+            self.reload(cx);
+        }
+    }
+
+    pub(super) fn ensure_stats_data(&mut self) {
+        if !self.stats_data_dirty {
+            return;
+        }
+        let snapshot = self.store.read_snapshot(|store| {
+            Ok((store.all_habit_checkins()?, store.habits()?, store.lists()?, store.tags()?, store.tasks()?))
+        });
+        let (habit_records, all_habits, lists, tags, tasks) = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(err) => {
+                desktop_common::logging::log_error("focus_ui", format!("failed to reload statistics: {err:#}"));
+                return;
+            }
+        };
+        let habits: Vec<(fern_core::Habit, HashSet<NaiveDate>)> = all_habits
+            .iter()
+            .map(|h| {
+                let done = habit_records
+                    .get(&h.id)
+                    .map(|recs| fern_core::habit::done_dates(recs))
+                    .unwrap_or_default();
+                (h.clone(), done)
+            })
+            .collect();
+        let all_habit_checkins = habits
+            .iter()
+            .flat_map(|(_, done)| done.iter().copied())
+            .collect();
+        let list_lookup = lists
+            .iter()
+            .map(|l| {
+                (
+                    l.id,
+                    (
+                        SharedString::from(l.name.clone()),
+                        crate::lists_panel::parse_color(l.color.as_deref()),
+                    ),
+                )
+            })
+            .collect();
+        let tag_colors = tags
+            .into_iter()
+            .filter_map(|t| {
+                crate::lists_panel::parse_color(t.color.as_deref()).map(|c| (t.name, c))
+            })
+            .collect();
+        self.stats_data = StatsData {
+            tasks,
+            lists,
+            list_lookup,
+            tag_colors,
+            all_habits,
+            all_habit_checkins,
+            habits,
+            habit_records,
+        };
+        self.stats_data_dirty = false;
+    }
+
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let today = Local::now().date_naive();
+        let snapshot = self.store.read_snapshot(|store| {
+            Ok((store.focus_sessions()?, store.focus_timers(self.archived_tab)?, store.tasks_in(&View::Today, today)?))
+        });
+        let (sessions, timers, tasks) = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                desktop_common::logging::log_error("focus_ui", format!("failed to reload focus data: {error:#}"));
+                self.refresh.mark_dirty();
+                return;
+            }
+        };
+        self.refresh.mark_clean(cx);
+        self.sessions = sessions;
+        if let Some(id) = self.open_record
+            && let Some(session) = self.sessions.iter().find(|session| session.id == id)
+            && self.record_note.read(cx).text() == self.original_record_note
+            && self.original_record_note != session.note
+        {
+            self.original_record_note.clone_from(&session.note);
+            self.record_note.update(cx, |input, cx| input.set_text(session.note.clone(), cx));
+        }
+        self.tasks = tasks;
+        self.timers = timers;
+        if self
+            .confirm_delete_record
+            .as_ref()
+            .is_some_and(|(id, _)| !self.sessions.iter().any(|s| s.id == *id))
+        {
+            self.confirm_delete_record = None;
+        }
+        self.session_summary = SessionSummaryCache::build(&self.sessions, today);
+        self.stats_data_dirty = true;
+        if self.stats.is_some() || self.picker.is_some() {
+            self.ensure_stats_data();
+            self.refresh_picker_cache(today);
+        } else {
+            self.stats_data = StatsData::default();
         }
         cx.notify();
     }
@@ -528,28 +585,24 @@ impl FocusView {
                     && this.open_record.is_none()
                     && this.timer_draft.is_none()
                     && this.picker.is_none()
-                    && !this.finish_prompt
+                    && !this.controller.read(cx).finish_prompt
                     && !this.confirm_batch_delete
                     && !this.confirm_delete_all
                     && this.confirm_delete_timer.is_none()
                     && this.confirm_delete_record.is_none()
                     && this.batch_custom.is_none()
                     && this.record_menu != Some(RecordMenu::Batch)
-                    && this.review_window.is_none()
+                    && this.controller.read(cx).review_window.is_none()
                 {
-                    if this.running.is_some() {
-                        this.toggle_pause(cx);
-                    } else {
-                        this.start_next(cx);
-                    }
+                    this.controller.update(cx, |timer, cx| timer.toggle_pause_or_start(cx));
                     cx.stop_propagation();
                 }
             }))
             .on_action(cx.listener(|this, _: &crate::actions::TogglePause, _, cx| {
-                this.toggle_pause_or_start(cx);
+                this.controller.update(cx, |timer, cx| timer.toggle_pause_or_start(cx));
             }))
             .on_action(cx.listener(|this, _: &crate::actions::StartStop, window, cx| {
-                this.start_or_end(window, cx);
+                this.controller.update(cx, |timer, cx| timer.start_or_end(window, cx));
             }))
             .on_action(cx.listener(|this, _: &crate::actions::DismissTransient, _, cx| {
                 if !this.dismiss_transient(cx) {
@@ -608,7 +661,7 @@ impl FocusView {
         {
             cx.notify();
             true
-        } else if self.finish_prompt {
+        } else if self.controller.read(cx).finish_prompt {
             // Keep the unsaved session prompt open so Escape does not discard focus work.
             true
         } else if self.stats.is_some() {
@@ -637,7 +690,7 @@ impl FocusView {
             "more" => RecordMenu::More,
             "header-more" => RecordMenu::HeaderMore,
             "stopwatch" => {
-                self.set_stopwatch_mode(true, cx);
+                self.controller.update(cx, |timer, cx| timer.set_stopwatch_mode(true, cx));
                 return;
             }
             // The Overview with the completion curve by week and its period menu open.
@@ -694,6 +747,7 @@ impl FocusView {
                     self.store.set_focus_note(id, "Outlined the first two sections").ok();
                     self.reload(cx);
                     self.record_note.update(cx, |input, cx| input.set_text("Outlined the first two sections", cx));
+                    self.original_record_note = "Outlined the first two sections".to_owned();
                     self.open_record = Some(id);
                 }
                 return;
@@ -777,7 +831,7 @@ impl FocusView {
                         }))
                 })))
         };
-        let daily_goal = self.minutes(DAILY_GOAL_SETTING);
+        let daily_goal = self.controller.read(cx).minutes(DAILY_GOAL_SETTING);
         let duration = |minutes: i64| localized_duration_parts(fern_core::focus::duration_parts(minutes), strings);
         let today_focus_card = {
             let parts = duration(stats.today_minutes);
@@ -1012,9 +1066,8 @@ impl FocusView {
                     .icon_color(if open { Color::Accent } else { Color::Muted })
                     .aria_label(label.clone())
                     .tooltip(Tooltip::text(label))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        // Drawing the new window immediately reads this entity.
-                        let focus = cx.entity();
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let focus = this.controller.clone();
                         cx.defer(move |cx| crate::focus_mini::toggle(focus, cx));
                     })),
             )
@@ -1024,7 +1077,7 @@ impl FocusView {
     pub(super) fn render_mode_switch(&self, size: LabelSize, cx: &mut Context<Self>) -> AnyElement {
         let strings = i18n::t(cx);
         let theme = cx.theme().clone();
-        let stopwatch = self.stopwatch_mode();
+        let stopwatch = self.controller.read(cx).stopwatch_mode();
         let height = if size == LabelSize::XSmall { 24. } else { 30. };
         let selection = ui::motion::Indicator::default();
         h_flex()
@@ -1045,7 +1098,7 @@ impl FocusView {
                     .cursor_pointer()
                     .when(selected, |el| el.relative().child(selection.marker()))
                     .child(Label::new(*label).size(size).color(if selected { Color::Default } else { Color::Muted }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_stopwatch_mode(i == 1, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.controller.update(cx, |timer, cx| timer.set_stopwatch_mode(i == 1, cx))))
             }))
             .into_any_element()
     }
@@ -1084,7 +1137,7 @@ impl FocusView {
     }
 }
 
-impl Drop for FocusView {
+impl Drop for FocusController {
     fn drop(&mut self) {
         desktop_common::sound::stop_white_noise();
     }
@@ -1109,7 +1162,6 @@ impl Render for FocusView {
                 }
             }
         }
-        self.sync_ambient_sound();
         if let Some(page) = self.stats {
             return self.render_stats(page, window, cx);
         }
@@ -1117,7 +1169,7 @@ impl Render for FocusView {
         let theme = cx.theme().clone();
         let now = now_ms();
 
-        let (clock, label, running, paused) = self.clock_state(now, strings);
+        let (clock, label, running, paused) = self.controller.read(cx).clock_state(now, strings);
 
         if self.expanded {
             self.update_dial(cx);
@@ -1169,7 +1221,7 @@ impl Render for FocusView {
                             )
                             .child(Icon::new(IconName::Play).size(IconSize::Small).color(Color::Accent)),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.start(Some(target.clone()), cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.controller.update(cx, |timer, cx| timer.start(Some(target.clone()), cx))))
                     .into_any_element()
             })
             .collect();
@@ -1340,7 +1392,7 @@ impl Render for FocusView {
                         el.child(
                             IconButton::new("focus-stop", IconName::Square)
                                 .tooltip(Tooltip::text(strings.focus_end))
-                                .on_click(cx.listener(|this, _, window, cx| this.request_finish(window, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| this.controller.update(cx, |timer, cx| timer.request_finish(window, cx)))),
                         )
                     })
                     // The original's round button, tinted with the accent.
@@ -1356,7 +1408,9 @@ impl Render for FocusView {
                                     strings.focus_start
                                 }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if running { this.toggle_pause(cx) } else { this.start(None, cx) }
+                                    this.controller.update(cx, |timer, cx| {
+                                        if running { timer.toggle_pause(cx) } else { timer.start(None, cx) }
+                                    });
                                 })),
                         ),
                     ),
@@ -1380,7 +1434,7 @@ impl Render for FocusView {
             ))
             .child(self.render_overview(strings, window, cx))
             .child(self.render_record_header(true, cx))
-            .when_some(self.message.clone(), |el, message| {
+            .when_some(self.controller.read(cx).message.clone().or_else(|| self.message.clone()), |el, message| {
                 el.child(Label::new(message).size(LabelSize::XSmall).color(Color::Muted))
             })
             .child(
@@ -1487,4 +1541,16 @@ impl Render for FocusView {
             })
             .into_any_element()
     }
+}
+
+
+#[cfg(test)]
+fn update_timer<R>(
+    handle: gpui::WindowHandle<FocusView>,
+    cx: &mut gpui::TestAppContext,
+    update: impl FnOnce(&mut FocusController, &mut Window, &mut Context<FocusController>) -> R,
+) -> gpui::Result<R> {
+    handle.update(cx, |view, window, cx| {
+        view.controller.update(cx, |timer, cx| update(timer, window, cx))
+    })
 }

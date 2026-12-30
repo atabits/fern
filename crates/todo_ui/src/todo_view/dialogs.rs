@@ -297,7 +297,7 @@ impl TodoView {
         if self.is_current_view_archived_list() {
             return;
         }
-        let _ = self.store.set_setting(&format!("kanban:hide_new_section:{}", self.view_key()), "0");
+        let _ = self.set_layout_setting(&format!("kanban:hide_new_section:{}", self.view_key()), "0");
         self.hide_new_section = false;
         let strings = i18n::t(cx);
         let input = cx.new(|cx| TextInput::new(Mode::SingleLine, strings.section_name, cx));

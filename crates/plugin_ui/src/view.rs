@@ -398,21 +398,18 @@ impl PluginView {
         })
         .detach();
 
-        let should_mount = Self::should_mount_target(&plugin_id, &view_id, cx);
-        if should_mount {
-            PluginHost::mount_view_async(plugin_id.clone(), view_id.clone(), cx);
-        }
-
-        Self {
+        let view = Self {
             plugin_id,
             view_id,
             focus_handle: cx.focus_handle(),
             tree_state: UiTreeState::new(),
             seen_plugin_revision,
-            mounted: Cell::new(should_mount),
+            mounted: Cell::new(false),
             embedded,
             _host_sub: host_sub,
-        }
+        };
+        view.mount(cx);
+        view
     }
 
     pub fn plugin_id(&self) -> &str {
@@ -445,16 +442,25 @@ impl PluginView {
         self.tree_state.clear();
         self.seen_plugin_revision = PluginHost::global(cx)
             .map_or(0, |h| h.plugin_revision(&self.plugin_id));
-        let should_mount = Self::should_mount_target(&self.plugin_id, &self.view_id, cx);
-        if should_mount {
-            self.mounted.set(true);
-            PluginHost::mount_view_async(self.plugin_id.clone(), self.view_id.clone(), cx);
-        }
+        self.mount(cx);
         cx.notify();
     }
 
+    fn retain(&self, cx: &App) -> bool {
+        let Some(host) = PluginHost::global(cx) else { return false };
+        !self.mounted.replace(true) && host.retain_view(&self.plugin_id, &self.view_id)
+    }
+
+    fn mount(&self, cx: &mut App) {
+        if Self::should_mount_target(&self.plugin_id, &self.view_id, cx) && self.retain(cx) {
+            PluginHost::mount_view_async(self.plugin_id.clone(), self.view_id.clone(), cx);
+        }
+    }
+
     pub fn unmount(&self, cx: &mut App) {
-        if self.mounted.replace(false) {
+        if self.mounted.replace(false)
+            && PluginHost::global(cx).is_some_and(|host| host.release_view(&self.plugin_id, &self.view_id))
+        {
             PluginHost::unmount_view_async(self.plugin_id.clone(), self.view_id.clone(), cx);
         }
     }
@@ -479,9 +485,11 @@ impl PluginView {
             let already_current =
                 host.view_revision(&self.plugin_id, &self.view_id) == Some(rev)
                     || host.is_view_mounting(&self.plugin_id, &self.view_id);
-            if can_mount && !already_current {
-                self.mounted.set(true);
-                PluginHost::mount_view_async(self.plugin_id.clone(), self.view_id.clone(), cx);
+            if can_mount {
+                self.retain(cx);
+                if !already_current {
+                    PluginHost::mount_view_async(self.plugin_id.clone(), self.view_id.clone(), cx);
+                }
             }
         }
     }
@@ -508,7 +516,7 @@ impl PluginView {
                     Button::new("plugin-fallback-reset", strings.plugins_reset_enable)
                         .variant(ButtonVariant::Primary)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.mounted.set(true);
+                            this.retain(cx);
                             PluginHost::reset_and_mount_view_async(
                                 reset_pid.clone(),
                                 reset_vid.clone(),
@@ -526,7 +534,7 @@ impl PluginView {
                     })
                     .icon(IconName::RefreshCw)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.mounted.set(true);
+                        this.retain(cx);
                         PluginHost::reload_and_mount_view_async(
                             reload_pid.clone(),
                             reload_vid.clone(),

@@ -1797,7 +1797,38 @@ fn year_to_agenda_restores_anchor_month_and_shift_advances_agenda(cx: &mut TestA
             assert_eq!(cal.month, next_month);
             assert_eq!(cal.agenda_start(), next_month);
             assert_eq!(cal.toolbar_month(cx), next_month);
+
+            cal.go_to_today(cx);
         });
+    });
+    cx.simulate_resize(size(px(1200.), px(700.)));
+    for (button, delta) in [
+        ("calendar-prev", -1),
+        ("calendar-prev", -2),
+        ("calendar-next", -1),
+        ("calendar-next", 0),
+    ] {
+        let position = cx.debug_bounds(button).unwrap().center();
+        cx.simulate_click(position, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let cal = view.read(cx);
+            let expected = calendar::add_months(current_month, delta);
+            assert_eq!(
+                cal.agenda_start(),
+                if delta == 0 { today } else { expected }
+            );
+            assert_eq!(cal.toolbar_month(cx), expected);
+        });
+    }
+    let past = calendar::add_months(current_month, -4);
+    view.update(cx, |cal, cx| {
+        cal.select_month(past.year(), past.month(), cx);
+        assert_eq!(cal.agenda_start(), past);
+        cal.shift(-1, cx);
+        assert_eq!(cal.agenda_start(), calendar::add_months(past, -1));
+        cal.go_to_today(cx);
+        assert_eq!(cal.agenda_start(), today);
     });
 }
 

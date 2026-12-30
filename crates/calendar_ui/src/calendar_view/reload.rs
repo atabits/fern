@@ -396,7 +396,7 @@ impl CalendarView {
         cx.notify();
     }
 
-    /// The Agenda starts today in the current month, and on the first day of a later one.
+    /// Without an explicit selection, Agenda starts today or on the first day of a later month.
     pub(super) fn agenda_start(&self) -> NaiveDate {
         self.selected_day.unwrap_or_else(|| Local::now().date_naive().max(self.month))
     }
@@ -409,6 +409,11 @@ impl CalendarView {
     }
 
     pub(super) fn shift(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if self.mode == CalendarMode::Agenda {
+            let month = calendar::add_months(self.toolbar_month(cx), delta);
+            self.select_month(month.year(), month.month(), cx);
+            return;
+        }
         if !self.can_shift(delta) || !self.finish_task_before_navigation(cx) {
             return;
         }
@@ -423,9 +428,6 @@ impl CalendarView {
         self.open_event = None;
         match self.mode {
             CalendarMode::Month => self.month = calendar::add_months(self.month, delta),
-            CalendarMode::Agenda => {
-                self.month = calendar::add_months(calendar::month_start(self.agenda_start()), delta);
-            }
             mode => {
                 let step = match mode {
                     CalendarMode::Day => 1,
@@ -511,7 +513,8 @@ impl CalendarView {
         let target = if today.year() == year && today.month() == month { today } else { first };
         self.month = first;
         self.anchor = target;
-        self.selected_day = None;
+        // Explicit navigation may go earlier than the default start of the agenda.
+        self.selected_day = (self.mode == CalendarMode::Agenda && target < today).then_some(target);
         self.sidebar_month = None;
         self.month_picker_open = None;
         self.year_day = None;

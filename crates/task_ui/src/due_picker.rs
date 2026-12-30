@@ -503,17 +503,50 @@ pub fn timezone_options(query: &str) -> Vec<(String, String)> {
     calendar::timezone_options(query)
 }
 
-/// Compact badge text for a task's time zone or floating status; `None` for default local time.
+/// Full time zone label for task detail and the date picker.
 pub fn short_timezone_label(timezone: Option<&str>, is_floating: bool, strings: &Strings) -> Option<String> {
     if is_floating {
         return Some(strings.timezone_floating.to_owned());
     }
     let tz_name = timezone?;
+    let offset = calendar::timezone_offset_label(tz_name).unwrap_or_default();
+    Some(full_timezone_label(tz_name, &offset))
+}
+
+fn full_timezone_label(tz_name: &str, offset: &str) -> String {
     let city = tz_name.rsplit('/').next().unwrap_or(tz_name).replace('_', " ");
-    match calendar::timezone_offset_label(tz_name) {
-        Some(offset) => Some(format!("{city} ({offset})")),
-        None => Some(city),
+    if offset.is_empty() { city } else { format!("{city} ({offset})") }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TimezoneBadge {
+    pub label: String,
+    pub tooltip: String,
+}
+
+/// Show floating time or a non-local offset in task rows, accounting for DST on the due date.
+pub fn row_timezone_badge(
+    task: &Task,
+    today: NaiveDate,
+    local_tz: &impl chrono::TimeZone,
+    strings: &Strings,
+) -> Option<TimezoneBadge> {
+    task.due_time?;
+    if task.is_floating {
+        return Some(TimezoneBadge {
+            label: strings.timezone_floating.to_owned(),
+            tooltip: strings.timezone_floating_hint.to_owned(),
+        });
     }
+    let tz_name = task.timezone.as_deref()?;
+    let date = task.due_date.unwrap_or(today);
+    if calendar::timezone_offset_diff_minutes(date, local_tz, tz_name) == Some(0) {
+        return None;
+    }
+    let offset = calendar::timezone_offset_label_on(date, tz_name);
+    let tooltip = full_timezone_label(tz_name, &offset);
+    let label = if offset.is_empty() { tooltip.clone() } else { offset };
+    Some(TimezoneBadge { label, tooltip })
 }
 
 /// The label of the current repeat rule for the Repeat row.

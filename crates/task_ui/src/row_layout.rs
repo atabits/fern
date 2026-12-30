@@ -8,20 +8,34 @@ use crate::{
     task_rows::{self, DeadlineTone},
 };
 
-/// Occupy no space on unprioritized rows. Names are localized for assistive technology.
-pub fn priority_mark(task: &Task, strings: &Strings, color: Option<Hsla>) -> Option<Stateful<Div>> {
-    color.map(|color| {
-        let id = task.id;
-        let label = task_rows::priority_label(task.priority, strings);
-        div()
-            .id(SharedString::from(format!("priority-mark-{id}")))
-            .role(gpui::Role::Image)
-            .aria_label(format!("{} · {label}", strings.summary_priority))
-            .debug_selector(move || format!("priority-mark-{id}"))
-            .flex_none()
-            .tooltip(Tooltip::text(label))
-            .child(Icon::new(task_rows::priority_icon(task.priority)).size(IconSize::Small).color(color))
-    })
+/// Keep the localized priority on the existing marker without adding a row slot.
+pub fn marker(task: &Task, strings: &Strings, child: impl IntoElement) -> Stateful<Div> {
+    let id = task.id;
+    let label = task_rows::priority_label(task.priority, strings);
+    div()
+        .id(SharedString::from(format!("row-marker-{id}")))
+        .flex_none()
+        .flex()
+        .items_center()
+        .role(gpui::Role::Group)
+        .aria_label(format!("{} · {label}", strings.summary_priority))
+        .when(task.priority != fern_core::Priority::None, |el| {
+            el.tooltip(Tooltip::text(label))
+        })
+        .child(child)
+}
+
+/// FileText occupies exactly the same 16 px as a task checkbox.
+pub fn note_marker(task: &Task, theme: &theme::Theme) -> Div {
+    let id = task.id;
+    let tint = task_rows::priority_color(task.priority, theme);
+    div()
+        .size(px(16.))
+        .flex_none()
+        .when(tint.is_some(), |el| {
+            el.debug_selector(move || format!("tinted-note-{id}"))
+        })
+        .child(Icon::new(IconName::FileText).color(tint.map_or(Color::Muted, Color::Custom)))
 }
 
 /// Keep the title and its metadata on one line when they fit. Wrapping the

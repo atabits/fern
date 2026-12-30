@@ -1,4 +1,5 @@
 use super::*;
+use crate::due_picker::row_timezone_badge;
 use crate::i18n::{EN, RU};
 use uuid::Uuid;
 
@@ -754,6 +755,61 @@ fn inline_subproject_omits_tasks_header_and_scopes_completed_collapse_independen
 }
 
 #[test]
+fn row_timezone_requires_a_time_even_for_floating_tasks() {
+    let today = d(2026, 1, 15);
+    let mut task = task("All day");
+    task.due_date = Some(today);
+    task.timezone = Some("Europe/Moscow".into());
+    assert!(row_timezone_badge(&task, today, &chrono::Utc, &EN).is_none());
+    task.is_floating = true;
+    assert!(row_timezone_badge(&task, today, &chrono::Utc, &EN).is_none());
+
+    task.due_time = NaiveTime::from_hms_opt(9, 0, 0);
+    let badge = row_timezone_badge(&task, today, &chrono::Utc, &RU).unwrap();
+    assert_eq!(badge.label, RU.timezone_floating);
+    assert_eq!(badge.tooltip, RU.timezone_floating_hint);
+}
+
+#[test]
+fn row_timezone_compares_offsets_at_noon_on_the_due_date() {
+    let today = d(2026, 1, 15);
+    let local = chrono::FixedOffset::west_opt(4 * 3600).unwrap();
+    let mut task = task("Call");
+    task.due_time = NaiveTime::from_hms_opt(0, 30, 0);
+    // New York switches from UTC-5 to UTC-4 between this task's time and noon.
+    task.due_date = Some(d(2026, 3, 8));
+    task.timezone = Some("America/New_York".into());
+    assert!(row_timezone_badge(&task, today, &local, &EN).is_none());
+
+    let badge = row_timezone_badge(&task, today, &chrono::Utc, &EN).unwrap();
+    assert_eq!(badge.label, "UTC-4");
+    assert_eq!(badge.tooltip, "New York (UTC-4)");
+    task.due_date = None;
+    let badge = row_timezone_badge(&task, today, &local, &EN).unwrap();
+    assert_eq!(badge.label, "UTC-5");
+    assert_eq!(badge.tooltip, "New York (UTC-5)");
+}
+
+#[test]
+fn row_timezone_handles_default_fractional_and_unknown_zones() {
+    let today = d(2026, 1, 15);
+    let mut task = task("Call");
+    task.due_date = Some(today);
+    task.due_time = NaiveTime::from_hms_opt(9, 0, 0);
+    assert!(row_timezone_badge(&task, today, &chrono::Utc, &EN).is_none());
+
+    task.timezone = Some("Asia/Kolkata".into());
+    let badge = row_timezone_badge(&task, today, &chrono::Utc, &EN).unwrap();
+    assert_eq!(badge.label, "UTC+5:30");
+    assert_eq!(badge.tooltip, "Kolkata (UTC+5:30)");
+
+    task.timezone = Some("Invalid/Unknown_City".into());
+    let badge = row_timezone_badge(&task, today, &chrono::Utc, &EN).unwrap();
+    assert_eq!(badge.label, "Unknown City");
+    assert_eq!(badge.tooltip, "Unknown City");
+}
+
+#[test]
 fn multi_day_range_labels_tones_and_grouping_not_overdue_while_in_range() {
     let today = d(2026, 12, 3);
 
@@ -1051,12 +1107,23 @@ fn plan_task_drop_forbids_nesting_open_task_under_completed_subtask() {
 }
 
 #[test]
-fn priorities_have_distinct_shapes_without_color() {
+fn priority_choices_use_bars_or_dash_and_unset_buttons_use_a_flag() {
     use icons::IconName;
-    let levels = [Priority::None, Priority::Low, Priority::Medium, Priority::High];
-    assert_eq!(levels.map(priority_icon), [
-        IconName::Minus, IconName::PriorityLow, IconName::PriorityMedium, IconName::PriorityHigh,
-    ]);
+    let levels = [
+        Priority::None,
+        Priority::Low,
+        Priority::Medium,
+        Priority::High,
+    ];
+    assert_eq!(
+        levels.map(priority_icon),
+        [
+            IconName::PriorityNone,
+            IconName::PriorityLow,
+            IconName::PriorityMedium,
+            IconName::PriorityHigh,
+        ]
+    );
     assert_eq!(priority_button_icon(Priority::None), IconName::Flag);
     for p in &levels[1..] {
         assert_eq!(priority_button_icon(*p), priority_icon(*p));

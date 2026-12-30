@@ -5592,6 +5592,35 @@ fn completed_subtasks_hide_completed_and_dnd_preserve_status(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn row_timezone_hover_and_merged_deadline(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let task = store.add_task("Call").unwrap();
+    let date = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
+    store.set_due(task.id, Some(date), chrono::NaiveTime::from_hms_opt(9, 0, 0)).unwrap();
+    store.set_deadline(task.id, Some(date)).unwrap();
+    store.set_timezone(task.id, None, true).unwrap();
+
+    let (view, cx) = cx.add_window_view(|window, cx| TodoView::new(store.clone(), window, cx));
+    view.update(cx, |view, cx| view.save_preferences(|p| p.popup_details = true, cx));
+    cx.simulate_resize(gpui::size(px(lists_panel::WIDTH + 402.), px(640.)));
+    cx.run_until_parked();
+    let selector: &'static str = format!("task-timezone-{}", task.id).leak();
+    let badge = cx.debug_bounds(selector).expect("floating time badge");
+    cx.simulate_mouse_move(badge.center(), None, Modifiers::default());
+    cx.executor().advance_clock(std::time::Duration::from_millis(600));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tooltip").is_some());
+
+    store.set_due(task.id, Some(date), None).unwrap();
+    view.update(cx, |view, cx| view.reload(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(format!("task-row-{}", task.id).leak()).is_some());
+    assert!(cx.debug_bounds(selector).is_none());
+    assert!(cx.debug_bounds("tooltip").is_none());
+}
+
+#[gpui::test]
 fn all_view_preserves_readable_title_width_with_dense_metadata(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         theme::init(cx);
@@ -6189,14 +6218,17 @@ fn subtask_progress_matches_across_views_and_completed_visibility(cx: &mut TestA
 }
 
 #[gpui::test]
-fn priorities_keep_their_shape_in_the_list_and_board(cx: &mut TestAppContext) {
+fn priorities_keep_titles_aligned_and_notes_tinted(cx: &mut TestAppContext) {
     let store = Rc::new(Store::open_in_memory().unwrap());
     let priorities = [Priority::High, Priority::Medium, Priority::Low, Priority::None];
     let rows = priorities.map(|priority| {
         let task = store.add_task("A task with a priority").unwrap();
         store.set_priority(task.id, priority).unwrap();
-        (format!("priority-mark-{}", task.id).leak() as &'static str, priority)
+        task.id
     });
+    let note = store.add_task("Priority note").unwrap();
+    store.set_kind(note.id, Kind::Note).unwrap();
+    store.set_priority(note.id, Priority::Low).unwrap();
     cx.update(|cx| {
         theme::init(cx);
         cx.set_global(i18n::CurrentLocale(i18n::Locale::De));
@@ -6211,12 +6243,24 @@ fn priorities_keep_their_shape_in_the_list_and_board(cx: &mut TestAppContext) {
     for board in [false, true] {
         window.update(|_, cx| view.update(cx, |v, cx| v.set_layout(board, false, cx)));
         window.run_until_parked();
-        for (selector, p) in rows {
-            let mark = window.debug_bounds(selector);
-            assert_eq!(mark.is_some(), p != Priority::None, "board={board}, priority={p:?}");
-            if let Some(bounds) = mark {
-                assert!(bounds.size.width >= px(12.) && bounds.size.height >= px(12.));
-            }
+        let mut bounds = |s: String| window.debug_bounds(s.leak()).unwrap();
+        let mut left = None;
+        for id in rows {
+            let x = if board {
+                bounds(format!("kanban-title-{id}")).left()
+                    - bounds(format!("kanban-checkbox-{id}")).left()
+            } else {
+                bounds(format!("task-title-{id}")).left()
+            };
+            assert_eq!(*left.get_or_insert(x), x, "board={board}, task={id}");
+        }
+        if !board {
+            let marker = bounds(format!("tinted-note-{}", note.id));
+            assert_eq!(marker.size.width, px(16.));
+            assert_eq!(
+                bounds(format!("task-title-{}", note.id)).left(),
+                left.unwrap()
+            );
         }
     }
 }

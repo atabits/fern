@@ -537,14 +537,7 @@ impl MatrixView {
             });
 
         let marker = if is_note {
-            div()
-                .flex_none()
-                .w(px(16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(IconName::FileText).size(IconSize::Small).color(Color::Muted))
-                .into_any_element()
+            row_layout::note_marker(task, &theme).into_any_element()
         } else {
             Checkbox::new(SharedString::from(format!("matrix-cb-{quadrant}-{id}")))
                 .toggle_state(completed)
@@ -621,8 +614,13 @@ impl MatrixView {
                         ),
                 )
             })
-            .child(h_flex().flex_none().self_start().h(px(36.)).child(marker))
-            .children(row_layout::priority_mark(task, strings, task_rows::priority_color(task.priority, &theme)))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .self_start()
+                    .h(px(36.))
+                    .child(row_layout::marker(task, strings, marker)),
+            )
             .child(
                 h_flex()
                     .flex_1()

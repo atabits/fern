@@ -477,11 +477,13 @@ impl CalendarView {
         let draggable = event.writable && !event.recurring;
         let dragged = DraggedEvent {
             subscription_id: event.subscription_id,
+            start: event.start,
             uid: event.key.clone(),
             title: event.title.clone().into(),
         };
         h_flex()
             .id(SharedString::from(format!("calendar-event-{}-{}-{date}", event.key, event.start)))
+            .debug_selector(|| format!("calendar-event-{}-{date}", event.key))
             .when(draggable, |el| {
                 el.on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
             })

@@ -800,6 +800,7 @@ fn writable_caldav_event_crud_and_drag_move(cx: &mut TestAppContext) {
 
     cx.update(|cx| {
         theme::init(cx);
+        cx.set_reduce_motion(true);
         cx.set_global(i18n::CurrentLocale(i18n::Locale::En));
         crate::subscriptions::init(store.clone(), cx);
     });
@@ -814,14 +815,52 @@ fn writable_caldav_event_crud_and_drag_move(cx: &mut TestAppContext) {
         assert_eq!(bars[0].subscription_id, sub_id);
 
         view.update(cx, |cal, cx| {
-            cal.move_event_to_day(&DraggedEvent { subscription_id: sub_id, uid: "cal-ev-1".into(), title: "Design Sync".into() }, next_day, cx);
+            // Navigate two years forward in Month without changing the timed view's anchor.
+            cal.select_month(day.year() - 2, day.month(), cx);
+            cal.shift(24, cx);
+            assert_eq!(cal.anchor.year(), day.year() - 2);
         });
     });
+    cx.run_until_parked();
+    let bar = cx
+        .debug_bounds("calendar-event-cal-ev-1-2026-11-18")
+        .unwrap()
+        .center();
+    let target = cx.debug_bounds("calendar-day-2026-11-19").unwrap().center();
+    let modifiers = Modifiers::default();
+    cx.simulate_mouse_move(bar, None, modifiers);
+    cx.simulate_mouse_down(bar, MouseButton::Left, modifiers);
+    cx.simulate_mouse_move(
+        point(bar.x + px(5.), bar.y),
+        Some(MouseButton::Left),
+        modifiers,
+    );
+    cx.simulate_mouse_move(target, Some(MouseButton::Left), modifiers);
+    cx.simulate_mouse_up(target, MouseButton::Left, modifiers);
     cx.run_until_parked();
     cx.update(|_, cx| {
         assert_eq!(view.read(cx).events_on(next_day, cx).len(), 1);
         assert!(view.read(cx).events_on(day, cx).is_empty());
 
+        view.update(cx, |cal, cx| {
+            cal.move_event_to_datetime(
+                &DraggedEvent {
+                    subscription_id: sub_id,
+                    start: next_day,
+                    uid: "cal-ev-1".into(),
+                    title: "Design Sync".into(),
+                },
+                next_day,
+                NaiveTime::from_hms_opt(15, 0, 0).unwrap(),
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let moved = view.read(cx).events_on(next_day, cx);
+        assert_eq!(moved[0].start_time, NaiveTime::from_hms_opt(15, 0, 0));
+        assert_eq!(moved[0].end_time, NaiveTime::from_hms_opt(16, 0, 0));
         view.update(cx, |cal, cx| {
             cal.request_delete_caldav_event(
                 sub_id,
@@ -1217,7 +1256,12 @@ fn caldav_recurring_event_is_protected_from_clobbering_rrule(cx: &mut TestAppCon
             assert!(cal.event_editor.is_none(), "recurring master must not open destructive editor");
 
             cal.move_event_to_day(
-                &DraggedEvent { subscription_id: sub_id, uid: "recur-1".into(), title: "Weekly Standup".into() },
+                &DraggedEvent {
+                    subscription_id: sub_id,
+                    start: day,
+                    uid: "recur-1".into(),
+                    title: "Weekly Standup".into(),
+                },
                 day + chrono::Duration::days(1),
                 cx,
             );
@@ -2737,4 +2781,39 @@ fn workspace_calendars_keep_independent_filters_after_external_commits(cx: &mut 
             assert_eq!(cal.tasks[0].list_id, Some(expected));
         }).unwrap();
     }
+}
+
+#[gpui::test]
+fn all_day_continuations_stay_off_the_hour_axis(cx: &mut TestAppContext) {
+    let store = Rc::new(Store::open_in_memory().unwrap());
+    let id = store
+        .add_subscription_with_feed(
+            "Trips",
+            "https://example.com/trips.ics",
+            None,
+            concat!(
+                "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:trip\nSUMMARY:Trip\n",
+                "DTSTART;VALUE=DATE:20261102\nDTEND;VALUE=DATE:20261104\nEND:VEVENT\n",
+                "BEGIN:VEVENT\nUID:night\nSUMMARY:Night\n",
+                "DTSTART:20261102T230000\nDTEND:20261103T020000\nEND:VEVENT\nEND:VCALENDAR",
+            ),
+        )
+        .unwrap();
+    let day = NaiveDate::from_ymd_opt(2026, 11, 3).unwrap();
+    cx.update(|cx| {
+        theme::init(cx);
+        crate::subscriptions::init(store.clone(), cx);
+    });
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let mut cal = CalendarView::new(store, window, cx);
+        cal.select_day(day, cx);
+        cal.set_mode(CalendarMode::Day, cx);
+        cal
+    });
+    cx.simulate_resize(size(px(1100.), px(800.)));
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(view.read(cx).events_on(day, cx).len(), 2));
+    let timed = |uid: &str| format!("timed-e-{id}-{uid}-2026-11-02-{day}").leak() as &'static str;
+    assert!(cx.debug_bounds(timed("night")).is_some());
+    assert!(cx.debug_bounds(timed("trip")).is_none());
 }

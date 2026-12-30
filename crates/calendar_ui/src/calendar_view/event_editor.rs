@@ -523,7 +523,7 @@ impl CalendarView {
 
     pub(super) fn move_event_to_day(&mut self, dragged: &DraggedEvent, target_day: NaiveDate, cx: &mut Context<Self>) {
         self.timed_drop_hover = None;
-        let range = self.events_between(self.anchor - chrono::Duration::days(365), self.anchor + chrono::Duration::days(365), cx);
+        let range = self.events_on(dragged.start, cx);
         let Some(existing) = range.into_iter().find(|e| e.subscription_id == dragged.subscription_id && e.key == dragged.uid) else {
             return;
         };
@@ -589,7 +589,7 @@ impl CalendarView {
         cx: &mut Context<Self>,
     ) {
         self.timed_drop_hover = None;
-        let range = self.events_between(self.anchor - chrono::Duration::days(365), self.anchor + chrono::Duration::days(365), cx);
+        let range = self.events_on(dragged.start, cx);
         let Some(existing) = range.into_iter().find(|e| e.subscription_id == dragged.subscription_id && e.key == dragged.uid) else {
             return;
         };

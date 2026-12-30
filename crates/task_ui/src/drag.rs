@@ -281,6 +281,7 @@ impl Render for ResizedTask {
 #[derive(Clone)]
 pub struct DraggedEvent {
     pub subscription_id: Id,
+    pub start: chrono::NaiveDate,
     pub uid: String,
     pub title: SharedString,
 }

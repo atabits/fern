@@ -130,7 +130,7 @@ impl ExitCoordinator {
     pub(crate) fn finish(cx: &mut App) {
         Self::cancel(cx);
         for handle in WindowRegistry::documents(cx).into_iter().rev() {
-            let _ = handle.update(cx, |view, _, cx| view.finish_close(cx));
+            let _ = handle.update(cx, |view, window, cx| view.finish_close(window, cx));
         }
         if let Some(settings) = WindowRegistry::settings(cx) {
             let _ = settings.update(cx, |settings, window, cx| settings.close_now(window, cx));

@@ -404,3 +404,34 @@ fn focused_only_restore_keeps_reload_silent_and_routes_tray_and_ipc_to_a_workspa
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn closing_last_document_preserves_saved_session(cx: &mut TestAppContext) {
+    let store = workspace_setup(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let first = cx.add_window(|window, cx| AppView::new(store.clone(), false, window, cx));
+    cx.update(|cx| SessionRestore::start(dir.path(), cx));
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(Duration::from_millis(410));
+    cx.run_until_parked();
+    let before = session_restore::load(dir.path(), false, &store);
+    assert_eq!(before.len(), 1);
+    // Close before the next debounced write. Restore the final route and geometry.
+    let expected = first
+        .update(cx, |v, window, cx| {
+            assert!(v.select(Section::Calendar, window, cx));
+            v.session_document(cx)
+        })
+        .unwrap();
+    assert_ne!(expected, before[0].document);
+    cx.simulate_window_resize(first.into(), size(px(1170.), px(680.)));
+    close_all(cx);
+    cx.update(|cx| {
+        SessionRestore::stop(cx);
+    });
+    let saved = session_restore::load(dir.path(), false, &store);
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].document, expected);
+    assert_eq!(saved[0].bounds.bounds.size, size(px(1170.), px(680.)));
+}

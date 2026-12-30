@@ -16,6 +16,7 @@ use gpui::{App, AppContext as _, Global};
 use serde::{Deserialize, Serialize};
 use todo_ui::WindowTabs;
 
+use crate::app_view::AppView;
 use crate::sidebar::Section;
 use crate::window_registry::WindowRegistry;
 
@@ -34,31 +35,43 @@ struct Manifest {
     windows: Vec<SavedWindow>,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SavedWindow {
     pub bounds: DocumentBounds,
     pub document: Document,
 }
 
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Document {
     Workspace { section: Section, tabs: WindowTabs, life_clock_rail_hidden: bool, statistics: bool },
     Focused { target: FocusedTarget, always_on_top: bool },
 }
 
+impl SavedWindow {
+    fn capture(view: &mut AppView, window: &gpui::Window, cx: &App) -> Self {
+        view.session_bounds.refresh(window, cx);
+        Self {
+            bounds: view.session_bounds.clone(),
+            document: view.session_document(cx),
+        }
+    }
+}
+
 impl Manifest {
     fn capture(cx: &mut App) -> Result<Self> {
-        let windows = WindowRegistry::by_recency(cx)
+        let mut windows = WindowRegistry::by_recency(cx)
             .into_iter()
             .map(|handle| {
                 handle.update(cx, |view, window, cx| {
-                    view.session_bounds.refresh(window, cx);
-                    SavedWindow { bounds: view.session_bounds.clone(), document: view.session_document(cx) }
+                    SavedWindow::capture(view, window, cx)
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        if windows.is_empty() {
+            windows.extend(cx.global::<SessionRestore>().last_closed.clone());
+        }
         let manifest = Self { version: VERSION, windows };
         manifest.validate()?;
         Ok(manifest)
@@ -199,6 +212,7 @@ pub(crate) struct SessionRestore {
     writer: Arc<Mutex<Writer>>,
     revision: u64,
     pending: Option<gpui::Task<()>>,
+    last_closed: Option<SavedWindow>,
     _registry: gpui::Subscription,
 }
 
@@ -215,6 +229,7 @@ impl SessionRestore {
             writer: Default::default(),
             revision: 0,
             pending: None,
+            last_closed: None,
             _registry: registry,
         });
         Self::schedule(cx);
@@ -229,6 +244,15 @@ impl SessionRestore {
             cx.update(Self::save_background);
         });
         cx.global_mut::<Self>().pending = Some(task);
+    }
+
+    /// The registry loses the last document before both the close callback
+    /// and the final quit flush. Keep its latest route and bounds for both.
+    pub(crate) fn closing(view: &mut AppView, window: &gpui::Window, cx: &mut App) {
+        if cx.has_global::<Self>() && !WindowRegistry::multiple(cx) {
+            let saved = SavedWindow::capture(view, window, cx);
+            cx.global_mut::<Self>().last_closed = Some(saved);
+        }
     }
 
     pub(crate) fn closed(cx: &mut App) {
@@ -253,6 +277,9 @@ impl SessionRestore {
                 desktop_common::logging::log_warn("session", format!("could not capture windows: {err:#}"));
             })
             .ok()?;
+        if manifest.windows.is_empty() {
+            return None;
+        }
         let session = cx.global_mut::<Self>();
         session.revision += 1;
         let revision = session.revision;

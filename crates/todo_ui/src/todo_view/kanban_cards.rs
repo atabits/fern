@@ -218,7 +218,8 @@ impl TodoView {
             // A note shows the note icon, as the original's cards, not a box.
             .map(|el| {
                 if task.kind == Kind::Note {
-                    el.child(div().pt(px(2.)).child(Icon::new(IconName::FileText).size(IconSize::Small).color(Color::Muted)))
+                    let note = task_ui::row_layout::note_marker(task, &theme);
+                    el.child(task_ui::row_layout::marker(task, strings, note).pt(px(2.)))
                 } else {
                     let checkbox = Checkbox::new(SharedString::from(format!("card-check-{id}")))
                         .toggle_state(done)
@@ -249,12 +250,9 @@ impl TodoView {
                                     this.toggle(id, !done, cx);
                                 }))
                             })
-                            .child(checkbox),
+                            .child(task_ui::row_layout::marker(task, strings, checkbox)),
                     )
                 }
-            })
-            .when_some(task_ui::row_layout::priority_mark(task, strings, task_rows::priority_color(task.priority, &theme)), |el, mark| {
-                el.child(div().pt(px(3.)).flex_none().child(mark))
             })
             .child(if let Some(input) = title_input {
                 div()
@@ -270,6 +268,7 @@ impl TodoView {
             } else {
                 div()
                     .id(SharedString::from(format!("card-title-{id}")))
+                    .debug_selector(move || format!("kanban-title-{id}"))
                     .flex_1()
                     .min_w_0()
                     .text_size(px(14.))

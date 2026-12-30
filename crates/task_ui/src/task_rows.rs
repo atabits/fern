@@ -1104,7 +1104,7 @@ pub fn priority_icon(priority: Priority) -> icons::IconName {
         Priority::High => IconName::PriorityHigh,
         Priority::Medium => IconName::PriorityMedium,
         Priority::Low => IconName::PriorityLow,
-        Priority::None => IconName::Minus,
+        Priority::None => IconName::PriorityNone,
     }
 }
 

@@ -159,6 +159,15 @@ impl CalendarOptions {
     /// Whether a task shows on a day: on the days its date covers, and — for an open repeating
     /// task, with "Show All Repeat Cycle" — on each later date it comes back on.
     pub fn shows_task(&self, task: &Task, date: NaiveDate) -> bool {
+        self.shows_task_with_holidays(task, date, |_| false)
+    }
+
+    pub fn shows_task_with_holidays(
+        &self,
+        task: &Task,
+        date: NaiveDate,
+        is_holiday: impl Fn(NaiveDate) -> bool,
+    ) -> bool {
         if task.is_deleted() || (!self.show_completed && task.is_completed()) {
             return false;
         }
@@ -171,7 +180,7 @@ impl CalendarOptions {
         }
         let mut current = repeat.clone();
         while due < date {
-            let next = current.next_after(due);
+            let next = current.next_after_with_holidays(due, &is_holiday);
             if next <= due {
                 return false;
             }

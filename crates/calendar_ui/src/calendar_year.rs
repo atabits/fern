@@ -156,7 +156,7 @@ impl YearLayout {
     }
 }
 
-fn holiday_dates_in_range(
+pub(super) fn holiday_dates_in_range(
     countdowns: &[fern_core::Countdown],
     from: NaiveDate,
     until: NaiveDate,
@@ -368,16 +368,7 @@ impl CalendarView {
         ) else {
             return BTreeMap::new();
         };
-        let has_skip_holidays = self.options.show_repeats
-            && self
-                .tasks
-                .iter()
-                .any(|t| !t.is_closed() && t.repeat.as_ref().is_some_and(|r| r.skip_holidays));
-        let holidays = if has_skip_holidays {
-            holiday_dates_in_range(&self.countdowns, first, last, cx)
-        } else {
-            HashSet::new()
-        };
+        let holidays = self.repeat_holidays(last, cx);
         let mut counts: BTreeMap<_, _> = if self.options.show_countdowns {
             fern_core::agenda::agenda(&[], &self.countdowns, first, last)
                 .into_iter()
@@ -959,7 +950,7 @@ impl CalendarView {
     ) -> AnyElement {
         let strings = i18n::t(cx);
         let today = chrono::Local::now().date_naive();
-        let tasks = self.tasks_on(date);
+        let tasks = self.tasks_on(date, cx);
         let deadlines: Vec<_> = self
             .tasks
             .iter()

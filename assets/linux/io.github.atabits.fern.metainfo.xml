@@ -62,6 +62,11 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="0.4.5" date="2026-12-31">
+      <description>
+        <p>Protect unsaved drafts and task hierarchies, fix calendar navigation and event dragging, and prevent sticky note date pickers from reopening repeatedly.</p>
+      </description>
+    </release>
     <release version="0.4.4" date="2026-12-27">
       <description>
         <p>Open projects in browser-style tabs, keep completed tasks in place, scale the desktop interface and toggle the focus mini window from the timer. This update also keeps tasks when another device deletes their project or parent, and adds notes, lists, tags, limits and subtasks to fern-cli.</p>

@@ -1,5 +1,5 @@
 Name:           fern-tasks
-Version:        0.4.4
+Version:        0.4.5
 Release:        1%{?dist}
 Summary:        Tasks, horizons, calendar, habits, focus, and plugins in one native app
 
@@ -79,6 +79,9 @@ appstreamcli validate --no-net %{buildroot}%{_datadir}/metainfo/io.github.atabit
 %{_datadir}/icons/hicolor/scalable/apps/fern.svg
 
 %changelog
+* Thu Dec 31 2026 Fern contributors - 0.4.5-1
+- Protect unsaved drafts and task hierarchies, and fix calendar and sticky note popups
+
 * Sun Dec 27 2026 Fern contributors - 0.4.4-1
 - Add project tabs, completed task placement, interface zoom and focus mini window controls
 - Keep tasks when another device deletes their project or parent, and extend fern-cli with notes, lists, tags, limits and subtasks

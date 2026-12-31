@@ -288,6 +288,7 @@ pub(super) struct DetailPopup {
     note: WindowHandle<StickyNote>,
     detail: Entity<TaskDetail>,
     anchor: Anchor,
+    requested_size: Size<Pixels>,
     anchored: bool,
     replacing: bool,
     focus: FocusHandle,
@@ -299,7 +300,7 @@ impl DetailPopup {
     pub fn new(
         note: WindowHandle<StickyNote>,
         detail: Entity<TaskDetail>,
-        anchor: Anchor,
+        (anchor, requested_size): (Anchor, Size<Pixels>),
         anchored: bool,
         return_focus: Option<WeakFocusHandle>,
         window: &mut Window,
@@ -352,6 +353,7 @@ impl DetailPopup {
             note,
             detail,
             anchor,
+            requested_size,
             anchored,
             replacing: false,
             focus,
@@ -366,6 +368,12 @@ impl DetailPopup {
             return;
         }
         if fit_window(window, bounds, cx) || self.replacing { return; }
+        // The window manager can constrain the frame. The anchor stays fixed
+        // until dismissal, so retrying the same size would loop on first draw.
+        let requested = window.pixel_snap_bounds(self.anchor.bounds(self.requested_size));
+        if bounds.size == requested.size {
+            return;
+        }
         // A resize-only fallback leaves the origin at the old size's anchor.
         // Reopen at the measured bounds on backends without a positioner/move API.
         // The same entities retain drafts, text and selection; submenu hover does
@@ -385,7 +393,9 @@ impl DetailPopup {
                 if note.detail_popup != Some(previous) || !detail.read(cx).has_popup() { return; }
                 match open(owner, anchor, bounds.size, true, |anchored, window, cx| {
                     window.set_window_title(i18n::t(cx).more);
-                    let popup = cx.new(|cx| Self::new(note_handle, detail.clone(), anchor, anchored, return_focus.clone(), window, cx));
+                    let popup = cx.new(|cx| {
+                        Self::new(note_handle, detail.clone(), (anchor, bounds.size), anchored, return_focus.clone(), window, cx)
+                    });
                     if let Some(focus) = &focused { window.focus(focus, cx); }
                     popup
                 }, cx) {
@@ -543,6 +553,54 @@ impl Render for NoteTooltip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    #[cfg(debug_assertions)]
+    fn sticky_date_picker_accepts_native_size_adjustments(cx: &mut gpui::TestAppContext) {
+        let store = Rc::new(Store::open_in_memory().unwrap());
+        let draft = fern_core::TaskDraft {
+            kind: fern_core::Kind::Note,
+            due_date: chrono::NaiveDate::from_ymd_opt(2026, 11, 15),
+            ..Default::default()
+        };
+        let task = store.create_task(draft, false).unwrap();
+        let note = cx.update(|cx| {
+            theme::init(cx);
+            crate::open(store, task.id, cx);
+            cx.global::<OpenNotes>().0[0]
+        });
+        let mut owner = gpui::VisualTestContext::from_window(note.into(), cx);
+        let date = owner.debug_bounds("task-detail-due-date").unwrap().center();
+        owner.simulate_click(date, gpui::Modifiers::default());
+        let popup = cx.update(|cx| note.read(cx).unwrap().detail_popup.unwrap());
+        let mut picker = gpui::VisualTestContext::from_window(popup.into(), cx);
+        // TestPlatform accepts anchored popups. Exercise the macOS/X11 fallback
+        // and let the platform give it one extra device pixel.
+        let adjusted = popup
+            .update(cx, |popup, window, _| {
+                popup.anchored = false;
+                let mut size = window.bounds().size;
+                size.height += px(1. / window.scale_factor());
+                size
+            })
+            .unwrap();
+        picker.simulate_resize(adjusted);
+        cx.update(|cx| assert_eq!(note.read(cx).unwrap().detail_popup, Some(popup)));
+        assert!(picker.debug_bounds("due-popup-ok").is_some());
+
+        // Expanding the time options still needs a taller picker.
+        popup
+            .update(cx, |popup, _, cx| {
+                popup.detail.update(cx, |detail, cx| detail.dev_open_popup("due-time", cx));
+            })
+            .unwrap();
+        let expanded = cx.update(|cx| {
+            assert!(popup.read(cx).is_err());
+            assert_eq!(cx.windows().len(), 2);
+            note.read(cx).unwrap().detail_popup.unwrap()
+        });
+        expanded.update(cx, |_, window, _| assert!(window.bounds().size.height > adjusted.height)).unwrap();
+    }
 
     #[test]
     fn popup_placement_fits_each_screen_edge_including_a_left_hand_monitor() {

@@ -557,7 +557,9 @@ impl StickyNote {
             window.set_window_title(i18n::t(cx).more);
             #[cfg(windows)]
             popup::attach(owner, window, false);
-            cx.new(|cx| popup::DetailPopup::new(note, detail.clone(), anchor, anchored, return_focus.clone(), window, cx))
+            cx.new(|cx| {
+                popup::DetailPopup::new(note, detail.clone(), (anchor, measured), anchored, return_focus.clone(), window, cx)
+            })
         }, cx) {
             Ok(popup) => self.detail_popup = Some(popup),
             Err(err) => {

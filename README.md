@@ -203,7 +203,7 @@ English · Русский · 简体中文 · 繁體中文 · Deutsch · Español
 | Platform | What to use |
 | --- | --- |
 | **Windows** | x86-64 installer `.exe` or standalone `.zip` |
-| **macOS** | `.dmg` for Apple Silicon (`arm64`) or Intel (`x86_64`) |
+| **macOS** | `.dmg` for Apple Silicon (`arm64`) |
 | **Linux** | `.deb`, `.rpm`, AppImage or `.tar.gz` for x86-64 and ARM64 |
 | **Web** | [Web preview](https://fern.atabits.com/app/) with local storage in your browser's IndexedDB |
 
